@@ -3,6 +3,9 @@ const app = document.querySelector("#app");
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[ch]));
 const label = (key) => state.config?.labels?.[key] || key;
 const money = (cents) => new Intl.NumberFormat(undefined, {style:"currency", currency: state.config?.currency || "AUD"}).format((Number(cents) || 0) / 100);
+const cash = (cents) => `<span class="money">${esc(money(cents))}</span>`;
+const pill = (value) => `<span class="pill" data-status="${esc(String(value ?? "").toLowerCase())}">${esc(value)}</span>`;
+const empty = (text) => `<p class="empty">${esc(text)}</p>`;
 
 async function api(path, options = {}) {
   const headers = {"Accept": "application/json", ...(options.body ? {"Content-Type": "application/json"} : {}), ...(state.session?.csrf_token ? {"X-CSRF-Token": state.session.csrf_token} : {})};
@@ -14,10 +17,23 @@ async function api(path, options = {}) {
 
 function applyBrand() {
   const config = state.config;
+  const colours = config.colours || {};
+  const root = document.documentElement;
+  const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   document.title = config.business_name;
-  document.documentElement.style.setProperty("--navy", config.colours.navy || "#142033");
-  document.documentElement.style.setProperty("--blue", config.colours.blue || "#1f6f8b");
-  document.documentElement.style.setProperty("--gold", config.colours.gold || "#e0b15a");
+  const header = colours.navy || "#102033";
+  const primary = colours.blue || "#0f5f78";
+  const accent = colours.gold || "#b8882d";
+  root.style.setProperty("--navy", header);
+  root.style.setProperty("--blue", primary);
+  root.style.setProperty("--gold", accent);
+  root.style.setProperty("--header", header);
+  root.style.setProperty("--primary", primary);
+  root.style.setProperty("--accent", accent);
+  if (!dark && colours.ink) root.style.setProperty("--ink", colours.ink);
+  else root.style.removeProperty("--ink");
+  if (!dark && colours.paper) root.style.setProperty("--bg", colours.paper);
+  else root.style.removeProperty("--bg");
   document.querySelector("#brand-name").textContent = config.business_name;
   document.querySelector("#brand-tagline").textContent = config.tagline || "";
   document.querySelector("#brand-logo").src = config.logo || "/static/logo.svg";
@@ -91,7 +107,7 @@ async function loadPublicBooking() {
     }
     const options = data.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}">${esc(slot.occurrence_date)} ${esc(slot.start_time)} · ${esc(slot.title)} · ${esc(slot.remaining)} open</option>`).join("");
     box.innerHTML = `<h2>Book an open time</h2><p>${esc(policy.cancellation_policy || "")}</p><p>${esc(policy.noshow_policy || "")} Cancel window: ${esc(policy.cancel_window_hours)} hours.${deposit}</p>
-      ${options ? `<form id="public-book-form" class="stack"><label class="field">Open time<select class="input" name="slot" required>${options}</select></label><label class="field">Your name<input class="input" name="name" required></label><label class="field">Email<input class="input" name="email" type="email" required></label><label class="field">Phone<input class="input" name="phone" type="tel"></label><button class="button" type="submit">Book this time</button><p id="booking-result" role="status"></p><p class="error" id="booking-error" role="alert"></p></form>` : "<p>No open times in the next few weeks.</p>"}`;
+      ${options ? `<form id="public-book-form" class="stack"><label class="field">Open time<select class="input" name="slot" required>${options}</select></label><label class="field">Your name<input class="input" name="name" required></label><label class="field">Email<input class="input" name="email" type="email" required></label><label class="field">Phone<input class="input" name="phone" type="tel"></label><button class="button" type="submit">Book this time</button><p id="booking-result" role="status"></p><p class="error" id="booking-error" role="alert"></p></form>` : empty("No open times in the next few weeks.")}`;
     box.querySelector("#public-book-form")?.addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = new FormData(event.target);
@@ -184,7 +200,7 @@ function mfaView() {
 
 async function peopleView() {
   const data = await api("/api/participants");
-  app.innerHTML = shell(label("participant_plural"), `<div class="panel"><table class="table"><caption>${esc(label("participant_plural"))}</caption><thead><tr><th>Name</th><th>${esc(label("level"))}</th></tr></thead><tbody>${data.participants.map((person) => `<tr><td>${esc(person.first_name)} ${esc(person.last_name)}</td><td>${esc(person.level)}</td></tr>`).join("") || `<tr><td colspan="2">None yet.</td></tr>`}</tbody></table></div>`);
+  app.innerHTML = shell(label("participant_plural"), `<div class="panel"><table class="table"><caption>${esc(label("participant_plural"))}</caption><thead><tr><th>Name</th><th>${esc(label("level"))}</th></tr></thead><tbody>${data.participants.map((person) => `<tr><td>${esc(person.first_name)} ${esc(person.last_name)}</td><td>${esc(person.level)}</td></tr>`).join("") || `<tr><td colspan="2">${empty("None yet.")}</td></tr>`}</tbody></table></div>`);
 }
 
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -193,7 +209,7 @@ async function scheduleView() {
   const data = await api("/api/classes");
   const groups = WEEKDAYS.map((name, index) => {
     const rows = data.classes.filter((lesson) => lesson.weekday === index);
-    return `<section class="panel"><h2>${name}</h2>${rows.map((lesson) => `<p><strong>${esc(lesson.title)}</strong> · ${esc(lesson.start_time)} · ${esc(lesson.duration_minutes)} min · ${esc(money(lesson.price_cents))}</p>`).join("") || "<p>Nothing scheduled.</p>"}</section>`;
+    return `<section class="panel"><h2>${name}</h2>${rows.map((lesson) => `<p><strong>${esc(lesson.title)}</strong> · ${esc(lesson.start_time)} · ${esc(lesson.duration_minutes)} min · ${cash(lesson.price_cents)}</p>`).join("") || empty("Nothing scheduled.")}</section>`;
   }).join("");
   app.innerHTML = shell("Schedule", `<div class="schedule-list">${groups}</div>`);
 }
@@ -201,13 +217,13 @@ async function scheduleView() {
 async function enrolmentView() {
   const family = state.session.user.role === "family";
   const [people, classes, enrolments, waiting, dated, openTimes] = await Promise.all([api("/api/participants"), api("/api/classes"), api("/api/enrolments"), api("/api/waitlist"), api("/api/bookings"), api("/api/open-times")]);
-  const visitRows = dated.bookings.map((row) => `<article class="slot"><div><strong>${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(row.occurrence_date)} ${esc(row.start_time)}</p><p class="status">${esc(row.status)}</p></div><div class="row-actions">${row.status==="booked" ? `<button class="button secondary" type="button" data-cancel-booking="${row.id}">Cancel</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button" type="button" data-attend="${row.id}">Attended</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button secondary" type="button" data-noshow="${row.id}">No-show</button>` : ""}${row.payment_url ? `<a class="button secondary" href="${esc(row.payment_url)}">Pay</a>` : ""}</div></article>`).join("");
+  const visitRows = dated.bookings.map((row) => `<article class="slot"><div><strong>${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(row.occurrence_date)} ${esc(row.start_time)}</p>${pill(row.status)}</div><div class="row-actions">${row.status==="booked" ? `<button class="button secondary" type="button" data-cancel-booking="${row.id}">Cancel</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button" type="button" data-attend="${row.id}">Attended</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button danger" type="button" data-noshow="${row.id}">No-show</button>` : ""}${row.payment_url ? `<a class="button ghost" href="${esc(row.payment_url)}">Pay</a>` : ""}</div></article>`).join("");
   const slots = openTimes.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}">${esc(slot.occurrence_date)} ${esc(slot.start_time)} · ${esc(slot.title)} · ${esc(slot.remaining)} open</option>`).join("");
   app.innerHTML = shell("Bookings", `<div class="panel"><h2>Open times</h2><p>${esc(openTimes.policy.cancellation_policy || "")} Cancel window: ${esc(openTimes.policy.cancel_window_hours)} hours.</p>
-    <h2>Dated bookings</h2><div class="slot-list">${visitRows || "<p>No dated bookings yet.</p>"}</div>
+    <h2>Dated bookings</h2><div class="slot-list">${visitRows || empty("No dated bookings yet.")}</div>
     ${family && slots ? `<form id="visit-form"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)}</option>`).join("")}</select></label><label class="field">Open time<select class="input" name="slot">${slots}</select></label><button class="button" type="submit">Book this time</button><p class="error" id="visit-error" role="alert"></p></form>` : ""}
-    <h2>Term places</h2><table class="table"><caption>Bookings</caption><thead><tr><th>${esc(label("participant"))}</th><th>${esc(label("session"))}</th><th>Status</th><th></th></tr></thead><tbody>${enrolments.enrolments.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${esc(row.status)}</td><td>${row.status==="requested" && !family ? `<button class="button" type="button" data-confirm="${row.id}">Confirm</button>` : ""}${family ? `<button class="button secondary" type="button" data-rebook="${row.id}">Rebook</button>` : ""}</td></tr>`).join("")}</tbody></table>
-    <h2>Waitlist</h2><table class="table"><tbody>${waiting.waitlist.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${esc(row.status)}</td><td>${row.status==="waiting" && !family ? `<button class="button" type="button" data-book="${row.id}">Book</button>` : ""}</td></tr>`).join("") || "<tr><td>No one is waiting.</td></tr>"}</tbody></table>
+    <h2>Term places</h2><table class="table"><caption>Bookings</caption><thead><tr><th>${esc(label("participant"))}</th><th>${esc(label("session"))}</th><th>Status</th><th></th></tr></thead><tbody>${enrolments.enrolments.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${pill(row.status)}</td><td>${row.status==="requested" && !family ? `<button class="button" type="button" data-confirm="${row.id}">Confirm</button>` : ""}${family ? `<button class="button ghost" type="button" data-rebook="${row.id}">Rebook</button>` : ""}</td></tr>`).join("")}</tbody></table>
+    <h2>Waitlist</h2><table class="table"><tbody>${waiting.waitlist.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${pill(row.status)}</td><td>${row.status==="waiting" && !family ? `<button class="button" type="button" data-book="${row.id}">Book</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="4">${empty("No one is waiting.")}</td></tr>`}</tbody></table>
     ${family ? `<form id="enrol-form"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)}</option>`).join("")}</select></label><label class="field">${esc(label("session"))}<select class="input" name="class_id">${classes.classes.map((lesson) => `<option value="${lesson.id}">${esc(lesson.title)}</option>`).join("")}</select></label><button class="button" type="submit">Request a place</button><p class="error" id="enrol-error" role="alert"></p></form>` : ""}</div>`);
   app.querySelector("#visit-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -233,7 +249,7 @@ async function enrolmentView() {
 async function creditsView() {
   const data = await api("/api/credit-packs");
   const manage = state.session.user.role === "owner" || state.session.user.role === "manager";
-  app.innerHTML = shell("Credits", `<div class="panel"><table class="table"><caption>Packs and memberships</caption><thead><tr><th>Name</th><th>Kind</th><th>Left</th><th>Status</th></tr></thead><tbody>${data.packs.map((pack) => `<tr><td>${esc(pack.name)}</td><td>${esc(pack.kind)}</td><td>${esc(pack.sessions_remaining)} / ${esc(pack.sessions_total)}${pack.low ? " · low" : ""}</td><td>${esc(pack.status)}</td></tr>`).join("") || "<tr><td colspan=\"4\">No packs yet.</td></tr>"}</tbody></table>
+  app.innerHTML = shell("Credits", `<div class="panel"><table class="table"><caption>Packs and memberships</caption><thead><tr><th>Name</th><th>Kind</th><th>Left</th><th>Status</th></tr></thead><tbody>${data.packs.map((pack) => `<tr><td>${esc(pack.name)}</td><td>${esc(pack.kind)}</td><td class="money">${esc(pack.sessions_remaining)} / ${esc(pack.sessions_total)} ${pack.low ? pill("low") : ""}</td><td>${pill(pack.status)}</td></tr>`).join("") || `<tr><td colspan="4">${empty("No packs yet.")}</td></tr>`}</tbody></table>
     ${manage ? `<form id="pack-form"><label class="field">Family id<input class="input" name="family_id" type="number" required></label><label class="field">Name<input class="input" name="name" required></label><label class="field">Kind<select class="input" name="kind"><option value="pack">Pack</option><option value="membership">Membership</option></select></label><label class="field">Sessions<input class="input" name="sessions" type="number" min="1" value="8" required></label><label class="field">Warn at<input class="input" name="low_balance_at" type="number" min="0" value="2" required></label><label class="field">Invoice amount in cents, optional<input class="input" name="amount_cents" type="number" min="0"></label><button class="button" type="submit">Record pack</button><p class="error" id="pack-error" role="alert"></p></form>` : ""}</div>`);
   app.querySelector("#pack-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -283,7 +299,7 @@ async function intakeView() {
   const [form, submissions] = await Promise.all([api("/api/intake"), api("/api/intake/submissions")]);
   const manage = role === "owner" || role === "manager";
   const template = form.template;
-  app.innerHTML = shell("Intake", `<div class="panel">${submissions.submissions.map((item) => `<article><h2>${esc(item.name)} <span class="status">${esc(item.submitted_at)}</span></h2><p>${Object.entries(item.answers).map(([key, value]) => `${esc(key)}: ${esc(value)}`).join(" · ")}</p></article>`).join("") || "<p>No intake forms yet.</p>"}
+  app.innerHTML = shell("Intake", `<div class="panel">${submissions.submissions.map((item) => `<article class="slot"><div><h2>${esc(item.name)}</h2><p class="micro">${esc(item.submitted_at)}</p><p>${Object.entries(item.answers).map(([key, value]) => `${esc(key)}: ${esc(value)}`).join(" · ")}</p></div></article>`).join("") || empty("No intake forms yet.")}
     ${manage ? `<form id="template-form"><label class="field">Title<input class="input" name="title" value="${esc(template?.title || "Before your first visit")}" required></label><label class="field">Waiver<textarea class="textarea" name="waiver_text">${esc(template?.waiver_text || "")}</textarea></label><label class="field"><span>Required before the first booking</span><input type="checkbox" name="required_before_booking" ${template?.required_before_booking ? "checked" : ""}></label><label class="field">Add a field label<input class="input" name="new_label"></label><label class="field">Field type<select class="input" name="new_type"><option value="text">Text</option><option value="textarea">Long text</option><option value="checkbox">Checkbox</option><option value="date">Date</option></select></label><button class="button" type="submit">Save form</button><p class="micro">Saving keeps the current fields and adds the new one when the label is filled in.</p><p class="error" id="template-error" role="alert"></p></form>` : ""}</div>`);
   app.querySelector("#template-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -303,12 +319,12 @@ async function intakeView() {
 
 async function enquiryInbox() {
   const data = await api("/api/enquiries");
-  app.innerHTML = shell("Enquiries", `<div class="panel">${data.enquiries.map((item) => `<article><h2>${esc(item.name)} <span class="status">${esc(item.status)}</span></h2><p>${esc(item.email)} ${esc(item.phone || "")}</p><p>${esc(item.message)}</p></article>`).join("") || "<p>No enquiries yet.</p>"}</div>`);
+  app.innerHTML = shell("Enquiries", `<div class="panel">${data.enquiries.map((item) => `<article class="slot"><div><h2>${esc(item.name)} ${pill(item.status)}</h2><p>${esc(item.email)} ${esc(item.phone || "")}</p><p>${esc(item.message)}</p></div></article>`).join("") || empty("No enquiries yet.")}</div>`);
 }
 
 async function messageView() {
   const data = await api("/api/messages");
-  app.innerHTML = shell("Messages", `<div class="panel">${data.messages.map((row) => `<p><strong>${esc(row.created_at)}</strong> ${esc(row.body)}</p>`).join("") || "<p>No messages yet.</p>"}<form id="message-form"><label class="field">Message<textarea class="textarea" name="body" required></textarea></label><button class="button" type="submit">Send</button></form></div>`);
+  app.innerHTML = shell("Messages", `<div class="panel">${data.messages.map((row) => `<article class="slot"><p><strong>${esc(row.created_at)}</strong></p><p>${esc(row.body)}</p></article>`).join("") || empty("No messages yet.")}<form id="message-form"><label class="field">Message<textarea class="textarea" name="body" required></textarea></label><button class="button" type="submit">Send</button></form></div>`);
   app.querySelector("#message-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     await api("/api/messages", {method:"POST", body: JSON.stringify({body: new FormData(event.target).get("body")})});
@@ -319,8 +335,8 @@ async function messageView() {
 async function rosterView() {
   const data = await api("/api/roster");
   const manage = state.session.user.role !== "staff";
-  app.innerHTML = shell("Roster", `<div class="panel"><table class="table"><thead><tr><th>Date</th><th>Time</th><th>Status</th><th></th></tr></thead><tbody>${data.shifts.map((shift) => `<tr><td>${esc(shift.shift_date)}</td><td>${esc(shift.start_time)}–${esc(shift.end_time)}</td><td>${esc(shift.status)}</td><td>${shift.status==="draft" && manage ? `<button class="button" type="button" data-publish="${shift.id}">Publish</button>` : ""}</td></tr>`).join("")}</tbody></table>
-    <form id="clock-form" class="row-actions"><button class="button" name="action" value="in" type="submit">Clock in</button><button class="button secondary" name="action" value="out" type="submit">Clock out</button><span id="clock-result"></span></form></div>`);
+  app.innerHTML = shell("Roster", `<div class="panel"><table class="table"><thead><tr><th>Date</th><th>Time</th><th>Status</th><th></th></tr></thead><tbody>${data.shifts.map((shift) => `<tr><td>${esc(shift.shift_date)}</td><td>${esc(shift.start_time)}–${esc(shift.end_time)}</td><td>${pill(shift.status)}</td><td>${shift.status==="draft" && manage ? `<button class="button" type="button" data-publish="${shift.id}">Publish</button>` : ""}</td></tr>`).join("")}</tbody></table>
+    <form id="clock-form" class="row-actions"><button class="button" name="action" value="in" type="submit">Clock in</button><button class="button ghost" name="action" value="out" type="submit">Clock out</button><span id="clock-result"></span></form></div>`);
   app.querySelector("#clock-form").addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button) return;
@@ -364,12 +380,12 @@ async function notesView() {
 
 async function logView() {
   const data = await api("/api/lesson-log");
-  app.innerHTML = shell(`${label("session")} log`, `<div class="panel"><table class="table"><thead><tr><th>Date</th><th>${esc(label("session"))}</th><th>Present</th><th>Late</th><th>Absent</th></tr></thead><tbody>${data.entries.map((row) => `<tr><td>${esc(row.occurrence_date)}</td><td>${esc(row.title)}</td><td>${esc(row.present)}</td><td>${esc(row.late)}</td><td>${esc(row.absent)}</td></tr>`).join("") || `<tr><td colspan="5">No log yet.</td></tr>`}</tbody></table></div>`);
+  app.innerHTML = shell(`${label("session")} log`, `<div class="panel"><table class="table"><thead><tr><th>Date</th><th>${esc(label("session"))}</th><th>Present</th><th>Late</th><th>Absent</th></tr></thead><tbody>${data.entries.map((row) => `<tr><td>${esc(row.occurrence_date)}</td><td>${esc(row.title)}</td><td>${esc(row.present)}</td><td>${esc(row.late)}</td><td>${esc(row.absent)}</td></tr>`).join("") || `<tr><td colspan="5">${empty("No log yet.")}</td></tr>`}</tbody></table></div>`);
 }
 
 async function noticeView() {
   const data = await api("/api/notices");
-  app.innerHTML = shell("Notices", `<div class="panel">${data.notices.map((notice) => `<article><h3>${esc(notice.title)} <span class="status">${esc(notice.status)}</span></h3><p>${esc(notice.body)}</p>${notice.status==="held" ? `<button class="button" type="button" data-approve-notice="${notice.id}">Approve email</button>` : ""}</article>`).join("")}
+  app.innerHTML = shell("Notices", `<div class="panel">${data.notices.map((notice) => `<article class="slot"><div><h3>${esc(notice.title)} ${pill(notice.status)}</h3><p>${esc(notice.body)}</p>${notice.status==="held" ? `<button class="button" type="button" data-approve-notice="${notice.id}">Approve email</button>` : ""}</div></article>`).join("") || empty("No notices yet.")}
     <form id="notice-form"><label class="field">Title<input class="input" name="title" required></label><label class="field">Message<textarea class="textarea" name="body" required></textarea></label><label class="field">Audience<select class="input" name="audience"><option value="families">Families</option><option value="staff">Staff</option><option value="all">Everyone</option></select></label><label class="field">Channel<select class="input" name="channel"><option value="in_app">In app</option><option value="email">Email (held until approved)</option></select></label><button class="button" type="submit">Create notice</button></form></div>`);
   app.querySelector("#notice-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -382,7 +398,7 @@ async function noticeView() {
 async function financeView() {
   const data = await api("/api/invoices");
   app.innerHTML = shell("Finance", `<div class="panel"><p>${state.config.xero_enabled ? "Accounting integration is on. Sending still waits for approval." : "Accounting integration is off. Invoices still draft, approve and issue inside this portal."}</p>
-    <table class="table"><thead><tr><th>Description</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${data.invoices.map((invoice) => `<tr><td>${esc(invoice.description)}</td><td>${esc(money(invoice.amount_cents))}</td><td>${esc(invoice.status)}</td><td class="row-actions">${invoice.status==="draft" ? `<button class="button" type="button" data-approve-invoice="${invoice.id}">Approve</button>` : ""}${invoice.status==="approved" ? `<button class="button" type="button" data-send-invoice="${invoice.id}">Send</button>` : ""}${invoice.payment_url ? `<a class="button secondary" href="${esc(invoice.payment_url)}">Pay</a>` : ""}${data.payments_enabled && state.session.user.role!=="family" ? `<button class="button secondary" type="button" data-pay-link="${invoice.id}">Attach pay link</button>` : ""}</td></tr>`).join("")}</tbody></table>
+    <table class="table"><thead><tr><th>Description</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${data.invoices.map((invoice) => `<tr><td>${esc(invoice.description)}</td><td>${cash(invoice.amount_cents)}</td><td>${pill(invoice.status)}</td><td class="row-actions">${invoice.status==="draft" ? `<button class="button" type="button" data-approve-invoice="${invoice.id}">Approve</button>` : ""}${invoice.status==="approved" ? `<button class="button" type="button" data-send-invoice="${invoice.id}">Send</button>` : ""}${invoice.payment_url ? `<a class="button ghost" href="${esc(invoice.payment_url)}">Pay</a>` : ""}${data.payments_enabled && state.session.user.role!=="family" ? `<button class="button ghost" type="button" data-pay-link="${invoice.id}">Attach pay link</button>` : ""}</td></tr>`).join("")}</tbody></table>
     ${state.session.user.role==="family" ? "" : `<form id="invoice-form"><label class="field">Family id<input class="input" name="family_id" type="number" required></label><label class="field">Description<input class="input" name="description" required></label><label class="field">Amount in cents<input class="input" name="amount_cents" type="number" required></label><button class="button" type="submit">Draft invoice</button></form>`}</div>`);
   app.querySelector("#invoice-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -439,6 +455,8 @@ document.querySelector("#sign-out").addEventListener("click", async () => {
   state.view = "home";
   render();
 });
+
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (state.config) applyBrand(); });
 
 const config = await api("/api/public-config");
 state.config = config;
