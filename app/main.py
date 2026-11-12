@@ -1,8 +1,10 @@
 """Back-office HTTP API for a service business."""
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -14,6 +16,7 @@ from . import booking as booking_service
 from . import credits as credit_service
 from . import intake as intake_service
 from . import mailer as mailer_service
+from .i18n import LOCALES, LOCALE_NAMES, canonical, get_locale, resolve_locale, reset_locale, set_locale, t
 from .config import load_settings
 from .crypto import decrypt_text, encrypt_text, fernet_for
 from .db import Conflict, Database, audit
@@ -21,6 +24,14 @@ from .errors import PortalError
 from .payments import reject_card_material, resolve_link
 from .security import expires_iso, new_mfa_secret, new_token, now_iso, password_verify, session_digest, tokens_match, totp_ok
 from .presets import PRESETS
+
+COMMON_ZONES = (
+    "UTC", "Australia/Sydney", "Australia/Melbourne", "Australia/Brisbane", "Pacific/Auckland",
+    "Europe/London", "Europe/Dublin", "Europe/Paris", "Europe/Berlin", "Europe/Madrid",
+    "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
+    "America/Sao_Paulo", "America/Mexico_City", "America/Toronto",
+    "Asia/Shanghai", "Asia/Singapore", "Asia/Tokyo", "Asia/Kolkata",
+)
 from .seed import demo_directory, seed_if_empty
 from .xero import XeroIntegration, XeroNotConfigured
 
@@ -179,6 +190,13 @@ class SetupIn(BaseModel):
     owner_name: str = Field(min_length=2, max_length=80)
     owner_email: str = Field(min_length=3, max_length=254)
     owner_password: str = Field(min_length=12, max_length=200)
+    locale: str = "en"
+    country: str = "AU"
+    currency: str = "AUD"
+    time_zone: str = ""
+    week_start: int = Field(default=1, ge=0, le=1)
+    date_style: str = Field(default="medium", pattern=r"^(short|medium|long)$")
+    tax_label: str = Field(default="Tax", min_length=2, max_length=40)
 
     @field_validator("owner_email")
     @classmethod
@@ -187,6 +205,23 @@ class SetupIn(BaseModel):
         if lowered.count("@") != 1 or lowered.startswith("@") or lowered.endswith("@"):
             raise ValueError("Enter a valid email address")
         return lowered
+
+
+class RegionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    locale: str
+    country: str = Field(min_length=2, max_length=2)
+    currency: str = Field(min_length=3, max_length=3)
+    time_zone: str = Field(min_length=1, max_length=80)
+    week_start: int = Field(ge=0, le=1)
+    date_style: str = Field(pattern=r"^(short|medium|long)$")
+    tax_label: str = Field(min_length=2, max_length=40)
+
+
+class PreferencesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    locale: str = ""
+    time_zone: str = ""
 
 
 class DemoEnterIn(BaseModel):
@@ -310,6 +345,53 @@ def create_app():
         except PortalError as exc:
             raise HTTPException(exc.status, exc.detail) from exc
 
+    def region_settings(conn) -> dict:
+        stored = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM portal_settings").fetchall()}
+        week = stored.get("week_start", "1")
+        try:
+            week_start = int(week)
+        except ValueError:
+            week_start = 1
+        if week_start not in {0, 1}:
+            week_start = 1
+        date_style = stored.get("date_style") or "medium"
+        if date_style not in {"short", "medium", "long"}:
+            date_style = "medium"
+        return {
+            "locale": canonical(stored.get("locale")) or canonical(os.environ.get("KIT_DEFAULT_LOCALE")) or "en",
+            "country": (stored.get("country") or "AU").upper(),
+            "currency": (stored.get("currency") or settings.currency or "AUD").upper(),
+            "time_zone": stored.get("time_zone") or settings.timezone or "UTC",
+            "week_start": week_start,
+            "date_style": date_style,
+            "tax_label": stored.get("tax_label") or "Tax",
+        }
+
+    def resolve_request_locale(request: Request) -> str:
+        user_locale = ""
+        session_id = request.cookies.get("portal_session")
+        business = "en"
+        try:
+            with database.session() as conn:
+                business = region_settings(conn)["locale"]
+                if session_id:
+                    row = conn.execute(
+                        """SELECT p.locale FROM sessions s
+                           LEFT JOIN user_preferences p ON p.user_id=s.user_id
+                           WHERE s.id=?""",
+                        (session_digest(session_id),),
+                    ).fetchone()
+                    if row and row["locale"]:
+                        user_locale = row["locale"]
+        except Exception:
+            business = "en"
+        return resolve_locale(
+            user_locale=user_locale,
+            cookie=request.cookies.get("portal_locale"),
+            accept=request.headers.get("accept-language"),
+            business=business,
+        )
+
     def seal(value: str | None) -> str:
         return encrypt_text(cipher, value)
 
@@ -324,36 +406,46 @@ def create_app():
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["Referrer-Policy"] = "no-referrer"
             response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Content-Language"] = get_locale()
         return response
+
+    @app.middleware("http")
+    async def bind_locale(request: Request, call_next):
+        token = set_locale(resolve_request_locale(request))
+        try:
+            return await call_next(request)
+        finally:
+            reset_locale(token)
 
     def session_user(request: Request) -> dict:
         session_id = request.cookies.get("portal_session")
         if not session_id:
-            raise HTTPException(401, "Sign in required")
+            raise HTTPException(401, t("error.signInRequired"))
         with database.session() as conn:
             row = conn.execute(
                 """SELECT s.id AS session_id, s.csrf_token, s.expires_at, u.id, u.email, u.role, u.first_name, u.last_name,
-                          u.mfa_enabled, u.active
-                   FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?""",
+                          u.mfa_enabled, u.active, COALESCE(p.locale, '') AS locale, COALESCE(p.time_zone, '') AS time_zone
+                   FROM sessions s JOIN users u ON u.id=s.user_id
+                   LEFT JOIN user_preferences p ON p.user_id=u.id WHERE s.id=?""",
                 (session_digest(session_id),),
             ).fetchone()
         if not row or not row["active"] or row["expires_at"] < now_iso():
-            raise HTTPException(401, "Sign in required")
+            raise HTTPException(401, t("error.signInRequired"))
         if row["role"] in MANAGEMENT and not row["mfa_enabled"] and request.url.path not in MFA_OPEN:
-            raise HTTPException(403, "Two-factor authentication is required")
+            raise HTTPException(403, t("error.mfaRequired"))
         if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path != "/api/login":
             if not tokens_match(request.headers.get("x-csrf-token"), row["csrf_token"]):
-                raise HTTPException(403, "CSRF check failed")
+                raise HTTPException(403, t("error.csrf"))
         return row
 
     def management(user: dict = Depends(session_user)) -> dict:
         if user["role"] not in MANAGEMENT:
-            raise HTTPException(403, "Management access required")
+            raise HTTPException(403, t("error.management"))
         return user
 
     def staff_or_management(user: dict = Depends(session_user)) -> dict:
         if user["role"] not in MANAGEMENT and user["role"] != "staff":
-            raise HTTPException(403, "Staff access required")
+            raise HTTPException(403, t("error.staff"))
         return user
 
     def visible_participant(conn, user: dict, participant_id: int):
@@ -374,7 +466,8 @@ def create_app():
 
     def public_user(user: dict) -> dict:
         return {"id": user["id"], "email": user["email"], "role": user["role"], "first_name": user["first_name"],
-                "last_name": user["last_name"], "mfa_enabled": bool(user["mfa_enabled"])}
+                "last_name": user["last_name"], "mfa_enabled": bool(user["mfa_enabled"]),
+                "locale": user.get("locale") or "", "time_zone": user.get("time_zone") or ""}
 
     @app.get("/api/health")
     def health():
@@ -385,27 +478,50 @@ def create_app():
                 "mailer_configured": bool(settings.smtp_host and settings.smtp_from), "time": now_iso()}
 
     @app.get("/api/public-config")
-    def public_config():
+    def public_config(request: Request):
         payload = settings.public_config()
         with database.session() as conn:
             stored = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM portal_settings").fetchall()}
             user_count = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
-        if stored.get("business_name"):
-            payload["business_name"] = stored["business_name"]
-        if stored.get("tagline"):
-            payload["tagline"] = stored["tagline"]
-        if stored.get("labels"):
-            import json
-            payload["labels"] = {**payload["labels"], **json.loads(stored["labels"])}
-        payload["business_type"] = stored.get("business_type", "")
-        payload["needs_setup"] = user_count == 0 and not settings.demo
-        payload["presets"] = {key: value for key, value in PRESETS.items()}
+            if stored.get("business_name"):
+                payload["business_name"] = stored["business_name"]
+            if stored.get("tagline"):
+                payload["tagline"] = stored["tagline"]
+            if stored.get("labels"):
+                import json
+                payload["labels"] = {**payload["labels"], **json.loads(stored["labels"])}
+            payload["business_type"] = stored.get("business_type", "")
+            payload["needs_setup"] = user_count == 0 and not settings.demo
+            payload["presets"] = {key: value for key, value in PRESETS.items()}
+            region = region_settings(conn)
+            payload.update(region)
+            user_locale = ""
+            session_id = request.cookies.get("portal_session")
+            if session_id:
+                pref = conn.execute(
+                    "SELECT p.locale FROM sessions s LEFT JOIN user_preferences p ON p.user_id=s.user_id WHERE s.id=?",
+                    (session_digest(session_id),),
+                ).fetchone()
+                if pref and pref["locale"]:
+                    user_locale = pref["locale"]
+            zones = list(COMMON_ZONES)
+            if region["time_zone"] not in zones:
+                zones.insert(0, region["time_zone"])
+        payload["locale"] = resolve_locale(
+            user_locale=user_locale,
+            cookie=request.cookies.get("portal_locale"),
+            accept=request.headers.get("accept-language"),
+            business=region["locale"],
+        )
+        payload["business_locale"] = region["locale"]
+        payload["locales"] = [{"id": code, "name": LOCALE_NAMES[code]} for code in LOCALES]
+        payload["time_zones"] = zones
         return payload
 
     @app.get("/api/demo")
     def demo():
         if not settings.demo:
-            raise HTTPException(404, "Not found")
+            raise HTTPException(404, t("error.notFound"))
         return demo_directory()
 
     def note_attempt(email: str, success: int) -> None:
@@ -426,16 +542,16 @@ def create_app():
         if user and user.get("mfa_secret"):
             user["mfa_secret"] = unseal(user["mfa_secret"])
         if failures >= 8:
-            raise HTTPException(429, "Too many sign-in attempts. Wait and try again.")
+            raise HTTPException(429, t("error.tooManySignIns"))
         if not user or not password_verify(payload.password, user["password_hash"]):
             note_attempt(email, 0)
-            raise HTTPException(401, "Authentication failed")
+            raise HTTPException(401, t("error.authFailed"))
         if user["mfa_enabled"]:
             if not payload.code:
-                raise HTTPException(401, "Authenticator code required")
+                raise HTTPException(401, t("error.codeRequired"))
             if not user["mfa_secret"] or not totp_ok(user["mfa_secret"], payload.code):
                 note_attempt(email, 0)
-                raise HTTPException(401, "Authentication failed")
+                raise HTTPException(401, t("error.authFailed"))
         session_id, csrf = new_token(32), new_token(24)
         with database.session() as conn:
             conn.execute(
@@ -466,7 +582,7 @@ def create_app():
     @app.post("/api/mfa/setup")
     def mfa_setup(user: dict = Depends(session_user)):
         if user["role"] not in MANAGEMENT and user["role"] != "staff":
-            raise HTTPException(403, "Two-factor setup is for staff and management")
+            raise HTTPException(403, t("error.mfaStaff"))
         secret = new_mfa_secret()
         with database.session() as conn:
             conn.execute("UPDATE users SET mfa_secret=?, mfa_enabled=0 WHERE id=?", (seal(secret), user["id"]))
@@ -479,7 +595,7 @@ def create_app():
             row = conn.execute("SELECT mfa_secret FROM users WHERE id=?", (user["id"],)).fetchone()
             secret = unseal(row["mfa_secret"]) if row and row["mfa_secret"] else ""
             if not secret or not totp_ok(secret, payload.code):
-                raise HTTPException(400, "That authenticator code was not accepted")
+                raise HTTPException(400, t("error.codeRejected"))
             conn.execute("UPDATE users SET mfa_enabled=1 WHERE id=?", (user["id"],))
             audit(conn, user["id"], "mfa_confirm", "user", user["id"])
         return {"mfa_enabled": True}
@@ -487,7 +603,7 @@ def create_app():
     @app.post("/api/mfa/disable")
     def mfa_disable(user: dict = Depends(session_user)):
         if user["role"] in MANAGEMENT:
-            raise HTTPException(409, "Owner and manager two-factor authentication cannot be turned off")
+            raise HTTPException(409, t("error.mfaLocked"))
         with database.session() as conn:
             conn.execute("UPDATE users SET mfa_enabled=0, mfa_secret=NULL WHERE id=?", (user["id"],))
             audit(conn, user["id"], "mfa_disable", "user", user["id"])
@@ -519,14 +635,14 @@ def create_app():
     def create_participant(payload: ParticipantIn, user: dict = Depends(session_user)):
         family_id = user["id"] if user["role"] == "family" else payload.family_id
         if user["role"] == "family" and payload.family_id not in (None, user["id"]):
-            raise HTTPException(403, "You can only add people to your own account")
+            raise HTTPException(403, t("error.ownAccount"))
         if user["role"] == "staff":
-            raise HTTPException(403, "Staff cannot create family records")
+            raise HTTPException(403, t("error.staffNoFamily"))
         if user["role"] in MANAGEMENT and not family_id:
-            raise HTTPException(400, "family_id is required")
+            raise HTTPException(400, t("error.familyRequired"))
         with database.session() as conn:
             if user["role"] in MANAGEMENT and not conn.execute("SELECT 1 FROM users WHERE id=? AND role='family' AND active=1", (family_id,)).fetchone():
-                raise HTTPException(404, "Family account not found")
+                raise HTTPException(404, t("error.familyMissing"))
             ident = conn.execute(
                 "INSERT INTO participants(family_id,first_name,last_name,level,care_alert,active,created_at) VALUES(?,?,?,?,?,1,?)",
                 (family_id, payload.first_name, payload.last_name, payload.level, seal(payload.care_alert), now_iso()),
@@ -581,9 +697,9 @@ def create_app():
         with database.session() as conn:
             participant = visible_participant(conn, user, payload.participant_id)
             if not participant or (user["role"] == "staff"):
-                raise HTTPException(404, "Person not found")
+                raise HTTPException(404, t("error.personMissing"))
             if user["role"] == "family" and participant["family_id"] != user["id"]:
-                raise HTTPException(404, "Person not found")
+                raise HTTPException(404, t("error.personMissing"))
             if user["role"] == "family":
                 try:
                     intake_service.require_intake(conn, participant["family_id"])
@@ -591,7 +707,7 @@ def create_app():
                     raise HTTPException(exc.status, exc.detail) from exc
             lesson = conn.execute("SELECT id, capacity FROM classes WHERE id=? AND active=1", (payload.class_id,)).fetchone()
             if not lesson:
-                raise HTTPException(404, "Class not found")
+                raise HTTPException(404, t("error.classMissing"))
             taken = conn.execute(
                 "SELECT COUNT(*) AS n FROM enrolments WHERE class_id=? AND status='confirmed'",
                 (payload.class_id,),
@@ -609,7 +725,7 @@ def create_app():
                     (payload.participant_id, payload.class_id, "requested", now_iso()),
                 ).lastrowid
             except Conflict as exc:
-                raise HTTPException(409, "Could not save that enrolment") from exc
+                raise HTTPException(409, t("error.enrolmentSave")) from exc
             audit(conn, user["id"], "request_enrolment", "enrolment", ident)
         return {"id": ident, "status": "requested"}
 
@@ -618,11 +734,11 @@ def create_app():
         with database.session() as conn:
             row = conn.execute("SELECT * FROM enrolments WHERE id=?", (enrolment_id,)).fetchone()
             if not row:
-                raise HTTPException(404, "Enrolment not found")
+                raise HTTPException(404, t("error.enrolmentMissing"))
             if user["role"] == "staff":
                 lesson = conn.execute("SELECT instructor_id FROM classes WHERE id=?", (row["class_id"],)).fetchone()
                 if not lesson or lesson["instructor_id"] != user["id"]:
-                    raise HTTPException(404, "Enrolment not found")
+                    raise HTTPException(404, t("error.enrolmentMissing"))
             conn.execute("UPDATE enrolments SET status='confirmed' WHERE id=?", (enrolment_id,))
             audit(conn, user["id"], "confirm_enrolment", "enrolment", enrolment_id)
         return {"id": enrolment_id, "status": "confirmed"}
@@ -639,11 +755,11 @@ def create_app():
     @app.post("/api/roster")
     def create_shift(payload: RosterIn, user: dict = Depends(management)):
         if payload.end_time <= payload.start_time:
-            raise HTTPException(400, "A shift must end after it starts")
+            raise HTTPException(400, t("error.shiftOrder"))
         with database.session() as conn:
             staff = conn.execute("SELECT id, role FROM users WHERE id=? AND active=1", (payload.staff_id,)).fetchone()
             if not staff or staff["role"] not in {"staff", "manager", "owner"}:
-                raise HTTPException(404, "Staff member not found")
+                raise HTTPException(404, t("error.staffMissing"))
             ident = conn.execute(
                 "INSERT INTO rosters(staff_id,shift_date,start_time,end_time,status,created_at) VALUES(?,?,?,?, 'draft', ?)",
                 (payload.staff_id, payload.shift_date, payload.start_time, payload.end_time, now_iso()),
@@ -656,7 +772,7 @@ def create_app():
         with database.session() as conn:
             row = conn.execute("SELECT id FROM rosters WHERE id=?", (shift_id,)).fetchone()
             if not row:
-                raise HTTPException(404, "Shift not found")
+                raise HTTPException(404, t("error.shiftMissing"))
             conn.execute("UPDATE rosters SET status='published' WHERE id=?", (shift_id,))
             audit(conn, user["id"], "publish_shift", "roster", shift_id)
         return {"id": shift_id, "status": "published"}
@@ -667,18 +783,18 @@ def create_app():
             open_row = conn.execute("SELECT id FROM time_entries WHERE staff_id=? AND clock_out IS NULL", (user["id"],)).fetchone()
             if payload.action == "in":
                 if open_row:
-                    raise HTTPException(409, "You are already clocked in")
+                    raise HTTPException(409, t("error.alreadyIn"))
                 try:
                     ident = conn.execute(
                         "INSERT INTO time_entries(staff_id,clock_in,clock_out,status) VALUES(?,?,NULL,'open')",
                         (user["id"], now_iso()),
                     ).lastrowid
                 except Conflict as exc:
-                    raise HTTPException(409, "You are already clocked in") from exc
+                    raise HTTPException(409, t("error.alreadyIn")) from exc
                 audit(conn, user["id"], "clock_in", "time_entry", ident)
                 return {"id": ident, "status": "open"}
             if not open_row:
-                raise HTTPException(409, "You are not clocked in")
+                raise HTTPException(409, t("error.notIn"))
             conn.execute("UPDATE time_entries SET clock_out=?, status='closed' WHERE id=?", (now_iso(), open_row["id"]))
             audit(conn, user["id"], "clock_out", "time_entry", open_row["id"])
         return {"id": open_row["id"], "status": "closed"}
@@ -692,9 +808,9 @@ def create_app():
                 (payload.enrolment_id,),
             ).fetchone()
             if not enrolment:
-                raise HTTPException(404, "Enrolment not found")
+                raise HTTPException(404, t("error.enrolmentMissing"))
             if user["role"] == "staff" and enrolment["instructor_id"] != user["id"]:
-                raise HTTPException(404, "Enrolment not found")
+                raise HTTPException(404, t("error.enrolmentMissing"))
             conn.execute(
                 """INSERT INTO attendance(enrolment_id,occurrence_date,status,recorded_by,recorded_at) VALUES(?,?,?,?,?)
                    ON CONFLICT(enrolment_id, occurrence_date) DO UPDATE SET status=excluded.status, recorded_by=excluded.recorded_by, recorded_at=excluded.recorded_at""",
@@ -743,7 +859,7 @@ def create_app():
     def list_notes(participant_id: int, user: dict = Depends(staff_or_management)):
         with database.session() as conn:
             if not visible_participant(conn, user, participant_id):
-                raise HTTPException(404, "Person not found")
+                raise HTTPException(404, t("error.personMissing"))
             rows = conn.execute(
                 """SELECT n.id, n.note, n.flagged, n.created_at, u.first_name AS author_first, u.last_name AS author_last
                    FROM care_notes n JOIN users u ON u.id=n.author_id
@@ -758,7 +874,7 @@ def create_app():
     def add_note(participant_id: int, payload: NoteIn, user: dict = Depends(staff_or_management)):
         with database.session() as conn:
             if not visible_participant(conn, user, participant_id):
-                raise HTTPException(404, "Person not found")
+                raise HTTPException(404, t("error.personMissing"))
             ident = conn.execute(
                 "INSERT INTO care_notes(participant_id,author_id,note,flagged,created_at) VALUES(?,?,?,?,?)",
                 (participant_id, user["id"], seal(payload.note), 1 if payload.flagged else 0, now_iso()),
@@ -793,12 +909,12 @@ def create_app():
         with database.session() as conn:
             row = conn.execute("SELECT * FROM notices WHERE id=?", (notice_id,)).fetchone()
             if not row:
-                raise HTTPException(404, "Notice not found")
+                raise HTTPException(404, t("error.noticeMissing"))
             if row["channel"] != "email" or row["status"] != "held":
-                raise HTTPException(409, "Only a held email notice can be approved")
+                raise HTTPException(409, t("error.noticeApprove"))
             conn.execute("UPDATE notices SET status='queued' WHERE id=?", (notice_id,))
             audit(conn, user["id"], "approve_notice", "notice", notice_id)
-        return {"id": notice_id, "status": "queued", "delivery": "Held for a mail provider. Nothing was sent."}
+        return {"id": notice_id, "status": "queued", "delivery": t("mail.noticeHeld")}
 
     @app.get("/api/messages")
     def list_messages(user: dict = Depends(session_user)):
@@ -826,7 +942,7 @@ def create_app():
     def post_message(payload: MessageIn, user: dict = Depends(session_user)):
         with database.session() as conn:
             if payload.participant_id is not None and not visible_participant(conn, user, payload.participant_id):
-                raise HTTPException(404, "Person not found")
+                raise HTTPException(404, t("error.personMissing"))
             ident = conn.execute(
                 "INSERT INTO messages(participant_id,author_id,body,created_at) VALUES(?,?,?,?)",
                 (payload.participant_id, user["id"], payload.body, now_iso()),
@@ -837,7 +953,7 @@ def create_app():
     @app.get("/api/invoices")
     def list_invoices(user: dict = Depends(session_user)):
         if user["role"] == "staff":
-            raise HTTPException(403, "Invoices are limited to families and management")
+            raise HTTPException(403, t("error.invoicesLimited"))
         with database.session() as conn:
             if user["role"] == "family":
                 rows = conn.execute(
@@ -864,7 +980,7 @@ def create_app():
         with database.session() as conn:
             family = conn.execute("SELECT id FROM users WHERE id=? AND role='family' AND active=1", (payload.family_id,)).fetchone()
             if not family:
-                raise HTTPException(404, "Family account not found")
+                raise HTTPException(404, t("error.familyMissing"))
             ident = conn.execute(
                 """INSERT INTO invoices(family_id,description,amount_cents,status,created_by,created_at)
                    VALUES(?,?,?,'draft',?,?)""",
@@ -878,9 +994,9 @@ def create_app():
         with database.session() as conn:
             row = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
             if not row:
-                raise HTTPException(404, "Invoice not found")
+                raise HTTPException(404, t("error.invoiceMissing"))
             if row["status"] != "draft":
-                raise HTTPException(409, "Only a draft invoice can be approved")
+                raise HTTPException(409, t("error.invoiceDraft"))
             conn.execute("UPDATE invoices SET status='approved', approved_by=?, approved_at=? WHERE id=?", (user["id"], now_iso(), invoice_id))
             audit(conn, user["id"], "approve_invoice", "invoice", invoice_id)
         return {"id": invoice_id, "status": "approved"}
@@ -890,9 +1006,9 @@ def create_app():
         with database.session() as conn:
             row = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
             if not row:
-                raise HTTPException(404, "Invoice not found")
+                raise HTTPException(404, t("error.invoiceMissing"))
             if row["status"] != "approved":
-                raise HTTPException(409, "Approve the invoice before sending it")
+                raise HTTPException(409, t("error.invoiceApproveFirst"))
             family = conn.execute("SELECT id, email, first_name, last_name FROM users WHERE id=?", (row["family_id"],)).fetchone()
             try:
                 pushed = app.state.xero.push_approved_invoice(dict(row), dict(family))
@@ -924,6 +1040,12 @@ def create_app():
                 labels_map = {**labels.as_dict(), **json.loads(stored["labels"])}
             else:
                 labels_map = labels.as_dict()
+            kind = stored.get("business_type") or "general"
+            def word(key: str) -> str:
+                translated = t(f"labels.{kind}.{key}")
+                if translated.startswith("labels."):
+                    return labels_map.get(key, key)
+                return translated
             if user["role"] == "family":
                 people = conn.execute("SELECT COUNT(*) AS n FROM participants WHERE family_id=? AND active=1", (user["id"],)).fetchone()["n"]
                 places = conn.execute(
@@ -937,23 +1059,23 @@ def create_app():
                     (user["id"],),
                 ).fetchone()["n"]
                 metrics = [
-                    metric(labels_map["participant_plural"], people),
-                    metric("Confirmed places", places),
-                    metric("Waitlist", waiting),
+                    metric(word("participant_plural"), people),
+                    metric(t("home.confirmedPlaces"), places),
+                    metric(t("booking.waitlist"), waiting),
                 ]
             elif user["role"] == "staff":
                 metrics = [
-                    metric(labels_map["session_plural"], conn.execute("SELECT COUNT(*) AS n FROM classes WHERE instructor_id=? AND active=1", (user["id"],)).fetchone()["n"]),
-                    metric("Published shifts", conn.execute("SELECT COUNT(*) AS n FROM rosters WHERE staff_id=? AND status='published'", (user["id"],)).fetchone()["n"]),
-                    metric("Open clock", conn.execute("SELECT COUNT(*) AS n FROM time_entries WHERE staff_id=? AND clock_out IS NULL", (user["id"],)).fetchone()["n"]),
+                    metric(word("session_plural"), conn.execute("SELECT COUNT(*) AS n FROM classes WHERE instructor_id=? AND active=1", (user["id"],)).fetchone()["n"]),
+                    metric(t("home.publishedShifts"), conn.execute("SELECT COUNT(*) AS n FROM rosters WHERE staff_id=? AND status='published'", (user["id"],)).fetchone()["n"]),
+                    metric(t("home.openClock"), conn.execute("SELECT COUNT(*) AS n FROM time_entries WHERE staff_id=? AND clock_out IS NULL", (user["id"],)).fetchone()["n"]),
                 ]
             else:
                 metrics = [
-                    metric(labels_map["participant_plural"], conn.execute("SELECT COUNT(*) AS n FROM participants WHERE active=1").fetchone()["n"]),
-                    metric(labels_map["session_plural"], conn.execute("SELECT COUNT(*) AS n FROM classes WHERE active=1").fetchone()["n"]),
-                    metric("Draft invoices", conn.execute("SELECT COUNT(*) AS n FROM invoices WHERE status='draft'").fetchone()["n"]),
-                    metric("Held notices", conn.execute("SELECT COUNT(*) AS n FROM notices WHERE status='held'").fetchone()["n"]),
-                    metric("New enquiries", conn.execute("SELECT COUNT(*) AS n FROM enquiries WHERE status='new'").fetchone()["n"]),
+                    metric(word("participant_plural"), conn.execute("SELECT COUNT(*) AS n FROM participants WHERE active=1").fetchone()["n"]),
+                    metric(word("session_plural"), conn.execute("SELECT COUNT(*) AS n FROM classes WHERE active=1").fetchone()["n"]),
+                    metric(t("home.draftInvoices"), conn.execute("SELECT COUNT(*) AS n FROM invoices WHERE status='draft'").fetchone()["n"]),
+                    metric(t("home.heldNotices"), conn.execute("SELECT COUNT(*) AS n FROM notices WHERE status='held'").fetchone()["n"]),
+                    metric(t("home.newEnquiries"), conn.execute("SELECT COUNT(*) AS n FROM enquiries WHERE status='new'").fetchone()["n"]),
                 ]
         return {"metrics": metrics}
 
@@ -986,13 +1108,13 @@ def create_app():
         with database.session() as conn:
             entry = conn.execute("SELECT * FROM waitlist WHERE id=? AND status='waiting'", (entry_id,)).fetchone()
             if not entry:
-                raise HTTPException(404, "Waitlist entry not found")
+                raise HTTPException(404, t("error.waitlistMissing"))
             lesson = conn.execute("SELECT capacity, instructor_id FROM classes WHERE id=?", (entry["class_id"],)).fetchone()
             if user["role"] == "staff" and lesson["instructor_id"] != user["id"]:
-                raise HTTPException(404, "Waitlist entry not found")
+                raise HTTPException(404, t("error.waitlistMissing"))
             taken = conn.execute("SELECT COUNT(*) AS n FROM enrolments WHERE class_id=? AND status='confirmed'", (entry["class_id"],)).fetchone()["n"]
             if taken >= lesson["capacity"]:
-                raise HTTPException(409, "That time is still full")
+                raise HTTPException(409, t("error.stillFull"))
             enrolment_id = conn.execute(
                 "INSERT INTO enrolments(participant_id,class_id,status,created_at) VALUES(?,?, 'confirmed', ?)",
                 (entry["participant_id"], entry["class_id"], now_iso()),
@@ -1006,10 +1128,10 @@ def create_app():
         with database.session() as conn:
             row = conn.execute("SELECT * FROM enrolments WHERE id=?", (enrolment_id,)).fetchone()
             if not row:
-                raise HTTPException(404, "Enrolment not found")
+                raise HTTPException(404, t("error.enrolmentMissing"))
             participant = visible_participant(conn, user, row["participant_id"])
             if not participant or user["role"] == "staff":
-                raise HTTPException(404, "Enrolment not found")
+                raise HTTPException(404, t("error.enrolmentMissing"))
             if user["role"] == "family":
                 try:
                     intake_service.require_intake(conn, participant["family_id"])
@@ -1017,7 +1139,7 @@ def create_app():
                     raise HTTPException(exc.status, exc.detail) from exc
             lesson = conn.execute("SELECT capacity FROM classes WHERE id=? AND active=1", (row["class_id"],)).fetchone()
             if not lesson:
-                raise HTTPException(404, "Class not found")
+                raise HTTPException(404, t("error.classMissing"))
             taken = conn.execute("SELECT COUNT(*) AS n FROM enrolments WHERE class_id=? AND status='confirmed'", (row["class_id"],)).fetchone()["n"]
             if taken >= lesson["capacity"]:
                 ident = conn.execute(
@@ -1042,7 +1164,7 @@ def create_app():
                 (payload.email, cutoff),
             ).fetchone()["n"]
             if recent >= 5:
-                raise HTTPException(429, "Please wait before sending another enquiry")
+                raise HTTPException(429, t("error.enquiryWait"))
             ident = conn.execute(
                 "INSERT INTO enquiries(name,email,phone,message,status,created_at) VALUES(?,?,?,?, 'new', ?)",
                 (payload.name, payload.email, payload.phone, payload.message, now_iso()),
@@ -1059,12 +1181,12 @@ def create_app():
     @app.post("/api/setup")
     def setup(payload: SetupIn):
         if settings.demo:
-            raise HTTPException(409, "Demo mode already prepared this portal")
+            raise HTTPException(409, t("error.demoPrepared"))
         from .seed import add_user
         import json
         with database.session() as conn:
             if conn.execute("SELECT id FROM users LIMIT 1").fetchone():
-                raise HTTPException(409, "This portal is already set up")
+                raise HTTPException(409, t("error.alreadySetup"))
         labels = PRESETS[payload.business_type]
         first, _, last = payload.owner_name.partition(" ")
         add_user(
@@ -1072,11 +1194,28 @@ def create_app():
             first_name=first, last_name=last, iterations=settings.password_iterations,
         )
         with database.session() as conn:
+            locale = canonical(payload.locale) or "en"
+            country = payload.country.upper()
+            currency = payload.currency.upper()
+            zone = payload.time_zone or settings.timezone or "UTC"
+            try:
+                ZoneInfo(zone)
+            except Exception as exc:
+                raise HTTPException(400, t("error.timeZone")) from exc
+            if len(country) != 2 or not country.isalpha() or len(currency) != 3 or not currency.isalpha():
+                raise HTTPException(400, t("error.currency"))
             for key, value in {
                 "business_name": payload.business_name,
                 "business_type": payload.business_type,
                 "tagline": "Your schedule, your team, your clients.",
                 "labels": json.dumps(labels),
+                "locale": locale,
+                "country": country,
+                "currency": currency,
+                "time_zone": zone,
+                "week_start": str(payload.week_start),
+                "date_style": payload.date_style,
+                "tax_label": payload.tax_label,
             }.items():
                 conn.execute("INSERT INTO portal_settings(key, value) VALUES(?, ?)", (key, value))
             intake_service.install_defaults(conn, payload.business_type, required=True)
@@ -1086,7 +1225,7 @@ def create_app():
     @app.post("/api/demo/enter")
     def demo_enter(payload: DemoEnterIn):
         if not settings.demo:
-            raise HTTPException(404, "Not found")
+            raise HTTPException(404, t("error.notFound"))
         emails = {
             "owner": "rowan.blake@example.test",
             "manager": "quinn.adeyemi@example.test",
@@ -1096,7 +1235,7 @@ def create_app():
         with database.session() as conn:
             user = conn.execute("SELECT * FROM users WHERE email=? AND active=1", (emails[payload.role],)).fetchone()
         if not user:
-            raise HTTPException(404, "Demo account is not ready")
+            raise HTTPException(404, t("error.demoMissing"))
         session_id, csrf = new_token(32), new_token(24)
         with database.session() as conn:
             conn.execute(
@@ -1107,6 +1246,62 @@ def create_app():
         response = JSONResponse({"user": public_user(user), "csrf_token": csrf, "mfa_setup_required": False})
         response.set_cookie("portal_session", session_id, httponly=True, samesite="lax", secure=settings.cookie_secure, path="/", max_age=14 * 24 * 3600)
         return response
+
+    def save_setting(conn, key: str, value: str) -> None:
+        conn.execute(
+            """INSERT INTO portal_settings(key, value) VALUES(?, ?)
+               ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+            (key, value),
+        )
+
+    @app.put("/api/region")
+    def update_region(payload: RegionIn, user: dict = Depends(management)):
+        locale = canonical(payload.locale)
+        if not locale:
+            raise HTTPException(400, t("error.unknownLocale"))
+        country = payload.country.upper()
+        currency = payload.currency.upper()
+        if not country.isalpha() or not currency.isalpha():
+            raise HTTPException(400, t("error.currency"))
+        try:
+            ZoneInfo(payload.time_zone)
+        except Exception as exc:
+            raise HTTPException(400, t("error.timeZone")) from exc
+        with database.session() as conn:
+            for key, value in {
+                "locale": locale,
+                "country": country,
+                "currency": currency,
+                "time_zone": payload.time_zone,
+                "week_start": str(payload.week_start),
+                "date_style": payload.date_style,
+                "tax_label": payload.tax_label,
+            }.items():
+                save_setting(conn, key, value)
+            audit(conn, user["id"], "update_region", "portal", locale)
+        return {"ok": True, "locale": locale}
+
+    @app.post("/api/me/preferences")
+    def save_preferences(payload: PreferencesIn, user: dict = Depends(session_user)):
+        locale = ""
+        if payload.locale:
+            locale = canonical(payload.locale) or ""
+            if not locale:
+                raise HTTPException(400, t("error.unknownLocale"))
+        zone = payload.time_zone.strip()
+        if zone:
+            try:
+                ZoneInfo(zone)
+            except Exception as exc:
+                raise HTTPException(400, t("error.timeZone")) from exc
+        with database.session() as conn:
+            conn.execute(
+                """INSERT INTO user_preferences(user_id, locale, time_zone) VALUES(?,?,?)
+                   ON CONFLICT(user_id) DO UPDATE SET locale=excluded.locale, time_zone=excluded.time_zone""",
+                (user["id"], locale, zone),
+            )
+            audit(conn, user["id"], "update_preferences", "user", user["id"], locale)
+        return {"locale": locale, "time_zone": zone}
 
     def policy_payload(conn) -> dict:
         policy = booking_service.read_policy(conn)
@@ -1137,7 +1332,7 @@ def create_app():
     def public_open_times(weeks: int = 4):
         with database.session() as conn:
             policy = policy_payload(conn)
-            times = booking_service.open_times(conn, settings.timezone, weeks, policy)
+            times = booking_service.open_times(conn, region_settings(conn)["time_zone"], weeks, policy)
         return {"times": times, "policy": policy}
 
     @app.get("/api/open-times")
@@ -1146,7 +1341,7 @@ def create_app():
             policy = policy_payload(conn)
             listed = dict(policy)
             listed["public_enabled"] = True
-            times = booking_service.open_times(conn, settings.timezone, weeks, listed)
+            times = booking_service.open_times(conn, region_settings(conn)["time_zone"], weeks, listed)
         return {"times": times, "policy": policy}
 
     @app.post("/api/public/bookings")
@@ -1185,7 +1380,7 @@ def create_app():
     @app.get("/api/bookings")
     def get_bookings(user: dict = Depends(session_user)):
         with database.session() as conn:
-            rows = booking_service.list_bookings(conn, role=user["role"], user_id=user["id"])
+            rows = booking_service.list_bookings(conn, role=user["role"], user_id=user["id"], tz_name=region_settings(conn)["time_zone"])
         return {"bookings": rows}
 
     @app.post("/api/bookings")
@@ -1194,7 +1389,7 @@ def create_app():
             with database.session() as conn:
                 participant = visible_participant(conn, user, payload.participant_id)
                 if not participant or user["role"] == "staff":
-                    raise PortalError(404, "Person not found")
+                    raise PortalError(404, t("error.personMissing"))
                 if user["role"] == "family":
                     intake_service.require_intake(conn, participant["family_id"])
                 account = conn.execute(
@@ -1268,7 +1463,7 @@ def create_app():
     @app.get("/api/credit-packs")
     def get_packs(user: dict = Depends(session_user)):
         if user["role"] == "staff":
-            raise HTTPException(403, "Credits are limited to clients and management")
+            raise HTTPException(403, t("error.creditsLimited"))
         with database.session() as conn:
             family_id = user["id"] if user["role"] == "family" else None
             packs = credit_service.list_packs(conn, family_id)
@@ -1310,13 +1505,13 @@ def create_app():
     @app.post("/api/intake")
     def post_intake(payload: IntakeAnswerIn, user: dict = Depends(session_user)):
         if user["role"] != "family":
-            raise HTTPException(403, "Clients complete their own intake form")
+            raise HTTPException(403, t("error.intakeOwn"))
 
         def run():
             with database.session() as conn:
                 template = intake_service.active_template(conn)
                 if not template:
-                    raise PortalError(404, "No intake form is active")
+                    raise PortalError(404, t("error.intakeInactive"))
                 saved = intake_service.store_submission(
                     conn, template=template, family_id=user["id"], participant_id=payload.participant_id,
                     answers=payload.answers, waiver_accepted=payload.waiver_accepted, seal=seal,
@@ -1361,12 +1556,12 @@ def create_app():
             with database.session() as conn:
                 row = conn.execute("SELECT id FROM invoices WHERE id=?", (invoice_id,)).fetchone()
                 if not row:
-                    raise PortalError(404, "Invoice not found")
+                    raise PortalError(404, t("error.invoiceMissing"))
                 if payload.url:
                     if not settings.payments_enabled:
-                        raise PortalError(409, "Payments are off")
+                        raise PortalError(409, t("error.paymentsOff"))
                     if not payload.url.startswith("https://") or " " in payload.url:
-                        raise PortalError(400, "Payment link must start with https://")
+                        raise PortalError(400, t("error.paymentHttps"))
                     url, note = payload.url, payload.note
                 else:
                     url, note = resolve_link(settings)
