@@ -5,6 +5,7 @@ import json
 
 from .errors import PortalError
 from .security import now_iso
+from .i18n import t
 
 FIELD_TYPES = {"text", "textarea", "checkbox", "select", "date"}
 
@@ -75,7 +76,7 @@ def business_type(conn) -> str:
 
 def install_defaults(conn, kind: str, *, required: bool) -> int | None:
     if kind not in PACKS:
-        raise PortalError(400, "Unknown business type")
+        raise PortalError(400, t("error.unknownBusiness"))
     existing = conn.execute("SELECT id FROM intake_templates WHERE business_type=?", (kind,)).fetchone()
     if existing:
         return existing["id"]
@@ -138,17 +139,17 @@ def _replace_fields(conn, template_id: int, fields: list[dict]) -> None:
         label = str(field.get("label") or "").strip()
         field_type = str(field.get("field_type") or "text")
         if not key.replace("_", "").isalnum() or not key[0].isalpha() or len(key) > 40:
-            raise PortalError(400, "Field keys use short letters, numbers and underscores")
+            raise PortalError(400, t("error.fieldKey"))
         if key in seen:
-            raise PortalError(400, "Field keys must be unique")
+            raise PortalError(400, t("error.fieldUnique"))
         seen.add(key)
         if not label or len(label) > 80 or field_type not in FIELD_TYPES:
-            raise PortalError(400, "Check the field label and type")
+            raise PortalError(400, t("error.fieldShape"))
         options = field.get("options") or []
         if not isinstance(options, list) or any(not isinstance(item, str) or len(item) > 80 for item in options):
-            raise PortalError(400, "Select options must be short text")
+            raise PortalError(400, t("error.fieldOptions"))
         if field_type == "select" and not options:
-            raise PortalError(400, "A select field needs at least one option")
+            raise PortalError(400, t("error.fieldSelect"))
         conn.execute(
             """INSERT INTO intake_fields(template_id,field_key,label,field_type,required,options_json,sort_order)
                VALUES(?,?,?,?,?,?,?)""",
@@ -158,11 +159,11 @@ def _replace_fields(conn, template_id: int, fields: list[dict]) -> None:
 
 def save_template(conn, *, business_type_name: str, title: str, waiver_text: str, required: bool, fields: list[dict]) -> dict:
     if business_type_name not in PACKS:
-        raise PortalError(400, "Unknown business type")
+        raise PortalError(400, t("error.unknownBusiness"))
     if len(title) < 2 or len(title) > 120 or len(waiver_text) > 4000:
-        raise PortalError(400, "Check the form title and waiver text")
+        raise PortalError(400, t("error.waiverShape"))
     if len(fields) > 30:
-        raise PortalError(400, "Use 30 fields or fewer")
+        raise PortalError(400, t("error.tooManyFields"))
     row = conn.execute(
         "SELECT id FROM intake_templates WHERE business_type=? AND active=1 ORDER BY id DESC LIMIT 1",
         (business_type_name,),
@@ -182,7 +183,7 @@ def save_template(conn, *, business_type_name: str, title: str, waiver_text: str
     _replace_fields(conn, template_id, fields)
     template = active_template(conn, business_type_name)
     if template is None:
-        raise PortalError(500, "The intake form could not be saved")
+        raise PortalError(500, t("error.intakeSave"))
     return template
 
 
@@ -211,35 +212,35 @@ def submission_for(conn, template_id: int, family_id: int, unseal) -> dict | Non
 
 def validate_answers(template: dict, answers: dict, waiver_accepted: bool) -> dict:
     if not isinstance(answers, dict):
-        raise PortalError(400, "Answers must be a set of fields")
+        raise PortalError(400, t("error.answersShape"))
     if template["waiver_text"] and not waiver_accepted:
-        raise PortalError(400, "Accept the waiver before continuing")
+        raise PortalError(400, t("error.waiverAccept"))
     cleaned = {}
     known = {field["key"] for field in template["fields"]}
     extra = set(answers) - known
     if extra:
-        raise PortalError(400, "Unknown field on the intake form")
+        raise PortalError(400, t("error.unknownField"))
     for field in template["fields"]:
         raw = answers.get(field["key"])
         if field["field_type"] == "checkbox":
             checked = raw is True or raw == "true" or raw == "on"
             if field["required"] and not checked:
-                raise PortalError(400, f"{field['label']} is required")
+                raise PortalError(400, t("error.fieldRequired", label=field["label"]))
             cleaned[field["key"]] = checked
             continue
         text = "" if raw is None else str(raw).strip()
         if field["required"] and not text:
-            raise PortalError(400, f"{field['label']} is required")
+            raise PortalError(400, t("error.fieldRequired", label=field["label"]))
         if len(text) > 2000:
-            raise PortalError(400, f"{field['label']} is too long")
+            raise PortalError(400, t("error.fieldLong", label=field["label"]))
         if field["field_type"] == "select" and text and text not in field["options"]:
-            raise PortalError(400, f"{field['label']} is not one of the options")
+            raise PortalError(400, t("error.fieldOption", label=field["label"]))
         if field["field_type"] == "date" and text:
             from datetime import datetime
             try:
                 datetime.strptime(text, "%Y-%m-%d")
             except ValueError as exc:
-                raise PortalError(400, f"{field['label']} needs a real date") from exc
+                raise PortalError(400, t("error.fieldDate", label=field["label"])) from exc
         cleaned[field["key"]] = text
     return cleaned
 
@@ -252,7 +253,7 @@ def store_submission(conn, *, template: dict, family_id: int, participant_id: in
             (participant_id, family_id),
         ).fetchone()
         if not person:
-            raise PortalError(404, "Person not found")
+            raise PortalError(404, t("error.personMissing"))
     payload = seal(json.dumps(cleaned))
     existing = conn.execute(
         "SELECT id FROM intake_submissions WHERE template_id=? AND family_id=?",
@@ -284,7 +285,7 @@ def require_intake(conn, family_id: int) -> None:
         (template["id"], family_id),
     ).fetchone()
     if not done:
-        raise PortalError(409, "Complete the intake form before booking.")
+        raise PortalError(409, t("error.intakeFirst"))
 
 
 def list_submissions(conn, unseal, family_ids: set[int] | None = None) -> list[dict]:

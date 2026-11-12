@@ -4,13 +4,14 @@ from __future__ import annotations
 import re
 
 from .errors import PortalError
+from .i18n import t
 
 _CARDISH = re.compile(r"\d(?:[ -]?\d){12,18}")
 
 
 def reject_card_material(value: str) -> None:
     if value and _CARDISH.search(value):
-        raise PortalError(400, "Do not enter card numbers. Share a payment link instead.")
+        raise PortalError(400, t("error.noCard"))
 
 
 def _https(url: str, detail: str) -> str:
@@ -29,19 +30,19 @@ def resolve_link(settings) -> tuple[str, str]:
     https address plus an optional pay-by-bank note.
     """
     if not settings.payments_enabled or settings.payment_mode == "off":
-        raise PortalError(409, "Payments are off")
+        raise PortalError(409, t("error.paymentsOff"))
     if settings.payment_mode == "stripe":
-        return _https(settings.stripe_payment_link, "Add an https Stripe Payment Link before sharing one."), ""
+        return _https(settings.stripe_payment_link, t("error.stripeMissing")), ""
     if settings.payment_mode == "link":
         url = (settings.payment_link or "").strip()
         note = (settings.payment_instructions or "").strip()
         if url:
-            url = _https(url, "Payment link must start with https://")
+            url = _https(url, t("error.paymentHttps"))
         reject_card_material(note)
         if not url and not note:
-            raise PortalError(409, "Add a payment link or pay-by-bank note before sharing one.")
+            raise PortalError(409, t("error.paymentMissing"))
         return url, note
-    raise PortalError(409, "Payments are off")
+    raise PortalError(409, t("error.paymentsOff"))
 
 
 def deposit_attachment(settings, deposit_cents: int) -> tuple[int, str, str]:

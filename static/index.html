@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -15,7 +15,10 @@
     <div class="shell nav">
       <a class="brand" href="/"><img id="brand-logo" alt="" width="42" height="42" src="/static/logo.svg"><span id="brand-name">Client portal</span></a>
       <div class="nav-links"><span id="brand-tagline"></span></div>
-      <button class="button ghost" id="sign-out" type="button" hidden>Sign out</button>
+      <div class="nav-actions">
+        <label class="locale-picker"><span class="visually-hidden" id="locale-label">Language</span><select id="locale-select" aria-labelledby="locale-label"></select></label>
+        <button class="button ghost" id="sign-out" type="button" hidden>Sign out</button>
+      </div>
     </div>
   </header>
   <main id="app" class="shell portal"></main>
