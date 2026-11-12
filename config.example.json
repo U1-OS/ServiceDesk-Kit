@@ -1,0 +1,32 @@
+{
+  "business_name": "Northside Studio",
+  "tagline": "Book a time. We will take it from there.",
+  "logo": "/static/logo.svg",
+  "colours": {
+    "navy": "#142033",
+    "blue": "#1f6f8b",
+    "cyan": "#4aa3b5",
+    "gold": "#e0b15a",
+    "ink": "#1c2b3a",
+    "paper": "#f6f8fb"
+  },
+  "contact": {
+    "email": "hello@example.test",
+    "phone": "+61 400 000 000",
+    "address": "100 Example Street"
+  },
+  "currency": "AUD",
+  "timezone": "Australia/Sydney",
+  "labels": {
+    "participant": "Client",
+    "participant_plural": "Clients",
+    "level": "Service",
+    "session": "Appointment",
+    "session_plural": "Appointments",
+    "family": "Client",
+    "staff": "Staff",
+    "manager": "Manager",
+    "owner": "Owner"
+  },
+  "xero_enabled": false
+}

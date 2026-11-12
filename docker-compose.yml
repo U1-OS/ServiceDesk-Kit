@@ -1,0 +1,15 @@
+services:
+  portal:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      KIT_ENV: development
+      KIT_DEMO: "true"
+      KIT_CONFIG: /opt/kit/config.example.json
+      KIT_SQLITE_PATH: /data/portal.db
+      KIT_XERO_ENABLED: "false"
+    volumes:
+      - portal-data:/data
+volumes:
+  portal-data:
