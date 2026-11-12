@@ -56,6 +56,17 @@ class Settings:
     xero_enabled: bool
     xero_client_id: str
     xero_client_secret: str
+    smtp_host: str
+    smtp_port: int
+    smtp_username: str
+    smtp_password: str
+    smtp_from: str
+    smtp_tls: bool
+    payments_enabled: bool
+    payment_mode: str
+    payment_link: str
+    payment_instructions: str
+    stripe_payment_link: str
     database_url: str
     sqlite_path: Path
     session_secret: str
@@ -78,6 +89,8 @@ class Settings:
             "labels": self.labels.as_dict(),
             "xero_enabled": self.xero_enabled,
             "demo": self.demo,
+            "payments_enabled": self.payments_enabled,
+            "mailer_configured": bool(self.smtp_host and self.smtp_from),
         }
 
 
@@ -129,6 +142,13 @@ def load_settings() -> Settings:
         secret = secrets.token_urlsafe(32)
         generated_session_secret = True
     xero_enabled = _flag("KIT_XERO_ENABLED", "true" if raw.get("xero_enabled") else "false")
+    payment_mode = os.environ.get("KIT_PAYMENT_MODE", "off").strip().lower()
+    if payment_mode not in {"off", "stripe", "link"}:
+        payment_mode = "off"
+    try:
+        smtp_port = int(os.environ.get("KIT_SMTP_PORT", "587"))
+    except ValueError:
+        smtp_port = 587
     database_url = os.environ.get("KIT_DATABASE_URL") or os.environ.get("DATABASE_URL") or ""
     sqlite_path = Path(os.environ.get("KIT_SQLITE_PATH", ROOT / "data" / "portal.db"))
     iterations = int(os.environ.get("KIT_PASSWORD_ITERATIONS", "600000"))
@@ -146,6 +166,17 @@ def load_settings() -> Settings:
         xero_enabled=xero_enabled,
         xero_client_id=os.environ.get("KIT_XERO_CLIENT_ID", ""),
         xero_client_secret=os.environ.get("KIT_XERO_CLIENT_SECRET", ""),
+        smtp_host=os.environ.get("KIT_SMTP_HOST", "").strip(),
+        smtp_port=smtp_port,
+        smtp_username=os.environ.get("KIT_SMTP_USERNAME", "").strip(),
+        smtp_password=os.environ.get("KIT_SMTP_PASSWORD", ""),
+        smtp_from=os.environ.get("KIT_SMTP_FROM", "").strip(),
+        smtp_tls=_flag("KIT_SMTP_TLS", "true"),
+        payments_enabled=_flag("KIT_PAYMENTS_ENABLED", "false"),
+        payment_mode=payment_mode,
+        payment_link=os.environ.get("KIT_PAYMENT_LINK", "").strip(),
+        payment_instructions=os.environ.get("KIT_PAYMENT_INSTRUCTIONS", "").strip(),
+        stripe_payment_link=os.environ.get("KIT_STRIPE_PAYMENT_LINK", "").strip(),
         database_url=database_url,
         sqlite_path=sqlite_path,
         session_secret=secret,

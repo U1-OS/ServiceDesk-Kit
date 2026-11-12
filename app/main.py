@@ -10,9 +10,15 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from . import booking as booking_service
+from . import credits as credit_service
+from . import intake as intake_service
+from . import mailer as mailer_service
 from .config import load_settings
 from .crypto import decrypt_text, encrypt_text, fernet_for
 from .db import Conflict, Database, audit
+from .errors import PortalError
+from .payments import reject_card_material, resolve_link
 from .security import expires_iso, new_mfa_secret, new_token, now_iso, password_verify, session_digest, tokens_match, totp_ok
 from .presets import PRESETS
 from .seed import demo_directory, seed_if_empty
@@ -188,6 +194,96 @@ class DemoEnterIn(BaseModel):
     role: str = Field(pattern=r"^(family|staff|manager|owner)$")
 
 
+class BookingPolicyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    public_enabled: bool = True
+    cancel_window_hours: int = Field(ge=0, le=24 * 60)
+    reminder_hours: int = Field(ge=0, le=24 * 30)
+    cancellation_policy: str = Field(min_length=8, max_length=1000)
+    noshow_policy: str = Field(min_length=8, max_length=1000)
+    deposit_cents: int = Field(default=0, ge=0, le=10_000_000)
+
+
+class PublicBookingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    class_id: int
+    occurrence_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    name: str = Field(min_length=2, max_length=100)
+    email: str = Field(min_length=3, max_length=254)
+    phone: str = Field(default="", max_length=30)
+
+    @field_validator("email")
+    @classmethod
+    def email_shape(cls, value: str) -> str:
+        lowered = value.lower()
+        if lowered.count("@") != 1 or lowered.startswith("@") or lowered.endswith("@"):
+            raise ValueError("Enter a valid email address")
+        return lowered
+
+    @field_validator("occurrence_date")
+    @classmethod
+    def real_date(cls, value: str) -> str:
+        return _day(value)
+
+
+class CancelTokenIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    cancel_token: str = Field(min_length=10, max_length=200)
+
+
+class PortalBookingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    participant_id: int
+    class_id: int
+    occurrence_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+    @field_validator("occurrence_date")
+    @classmethod
+    def real_date(cls, value: str) -> str:
+        return _day(value)
+
+
+class CreditPackIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    family_id: int
+    name: str = Field(min_length=2, max_length=120)
+    kind: str = Field(pattern=r"^(pack|membership)$")
+    sessions: int = Field(ge=1, le=500)
+    low_balance_at: int = Field(default=2, ge=0, le=500)
+    amount_cents: int | None = Field(default=None, ge=0, le=10_000_000)
+
+
+class IntakeAnswerIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    participant_id: int | None = None
+    waiver_accepted: bool = False
+    answers: dict[str, str | bool] = Field(default_factory=dict)
+
+
+class IntakeFieldIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    key: str = Field(min_length=1, max_length=40)
+    label: str = Field(min_length=1, max_length=80)
+    field_type: str = Field(pattern=r"^(text|textarea|checkbox|select|date)$")
+    required: bool = False
+    options: list[str] = Field(default_factory=list)
+
+
+class IntakeTemplateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    business_type: str = Field(pattern=r"^(general|tutoring|music|fitness|clinic|dance)$")
+    title: str = Field(min_length=2, max_length=120)
+    waiver_text: str = Field(default="", max_length=4000)
+    required_before_booking: bool = True
+    fields: list[IntakeFieldIn] = Field(default_factory=list)
+
+
+class PaymentLinkIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    note: str = Field(default="", max_length=500)
+    url: str = Field(default="", max_length=500)
+
+
 def create_app():
     settings = load_settings()
     cipher = fernet_for(settings.data_key)
@@ -205,6 +301,14 @@ def create_app():
     app.state.cipher = cipher
     database = app.state.db
     app.state.xero = XeroIntegration(settings)
+    app.state.mailer = mailer_service.Mailer(settings)
+    app.state.sms_transport = None
+
+    def http_call(func):
+        try:
+            return func()
+        except PortalError as exc:
+            raise HTTPException(exc.status, exc.detail) from exc
 
     def seal(value: str | None) -> str:
         return encrypt_text(cipher, value)
@@ -277,7 +381,8 @@ def create_app():
         with database.session() as conn:
             conn.execute("SELECT 1 AS ok").fetchone()
         return {"status": "ok", "database": database.backend, "xero_enabled": settings.xero_enabled,
-                "demo": settings.demo, "time": now_iso()}
+                "demo": settings.demo, "payments_enabled": settings.payments_enabled,
+                "mailer_configured": bool(settings.smtp_host and settings.smtp_from), "time": now_iso()}
 
     @app.get("/api/public-config")
     def public_config():
@@ -479,6 +584,11 @@ def create_app():
                 raise HTTPException(404, "Person not found")
             if user["role"] == "family" and participant["family_id"] != user["id"]:
                 raise HTTPException(404, "Person not found")
+            if user["role"] == "family":
+                try:
+                    intake_service.require_intake(conn, participant["family_id"])
+                except PortalError as exc:
+                    raise HTTPException(exc.status, exc.detail) from exc
             lesson = conn.execute("SELECT id, capacity FROM classes WHERE id=? AND active=1", (payload.class_id,)).fetchone()
             if not lesson:
                 raise HTTPException(404, "Class not found")
@@ -605,8 +715,16 @@ def create_app():
                 (enrolment["class_id"], payload.occurrence_date, enrolment["instructor_id"], counts["present"], counts["late"],
                  counts["absent"], counts["excused"], now_iso()),
             )
+            attendance_row = conn.execute(
+                "SELECT id FROM attendance WHERE enrolment_id=? AND occurrence_date=?",
+                (payload.enrolment_id, payload.occurrence_date),
+            ).fetchone()
+            credit_state = credit_service.apply_attendance(
+                conn, enrolment_id=payload.enrolment_id, attendance_id=attendance_row["id"],
+                status=payload.status, actor_id=user["id"],
+            )
             audit(conn, user["id"], "mark_attendance", "enrolment", payload.enrolment_id, payload.status)
-        return {"ok": True, "counts": counts}
+        return {"ok": True, "counts": counts, "credits": credit_state}
 
     @app.get("/api/lesson-log")
     def lesson_log(user: dict = Depends(staff_or_management)):
@@ -722,10 +840,24 @@ def create_app():
             raise HTTPException(403, "Invoices are limited to families and management")
         with database.session() as conn:
             if user["role"] == "family":
-                rows = conn.execute("SELECT id,description,amount_cents,status,created_at,sent_at FROM invoices WHERE family_id=? ORDER BY id DESC", (user["id"],)).fetchall()
+                rows = conn.execute(
+                    """SELECT i.id, i.description, i.amount_cents, i.status, i.created_at, i.sent_at,
+                              COALESCE(p.payment_url, '') AS payment_url, COALESCE(p.payment_note, '') AS payment_note
+                       FROM invoices i LEFT JOIN invoice_payments p ON p.invoice_id=i.id
+                       WHERE i.family_id=? ORDER BY i.id DESC""",
+                    (user["id"],),
+                ).fetchall()
             else:
-                rows = conn.execute("SELECT * FROM invoices ORDER BY id DESC").fetchall()
-        return {"invoices": rows, "currency": settings.currency}
+                rows = conn.execute(
+                    """SELECT i.*, COALESCE(p.payment_url, '') AS payment_url, COALESCE(p.payment_note, '') AS payment_note
+                       FROM invoices i LEFT JOIN invoice_payments p ON p.invoice_id=i.id
+                       ORDER BY i.id DESC"""
+                ).fetchall()
+            if not settings.payments_enabled:
+                for row in rows:
+                    row["payment_url"] = ""
+                    row["payment_note"] = ""
+        return {"invoices": rows, "currency": settings.currency, "payments_enabled": settings.payments_enabled}
 
     @app.post("/api/invoices")
     def create_invoice(payload: InvoiceIn, user: dict = Depends(management)):
@@ -878,6 +1010,11 @@ def create_app():
             participant = visible_participant(conn, user, row["participant_id"])
             if not participant or user["role"] == "staff":
                 raise HTTPException(404, "Enrolment not found")
+            if user["role"] == "family":
+                try:
+                    intake_service.require_intake(conn, participant["family_id"])
+                except PortalError as exc:
+                    raise HTTPException(exc.status, exc.detail) from exc
             lesson = conn.execute("SELECT capacity FROM classes WHERE id=? AND active=1", (row["class_id"],)).fetchone()
             if not lesson:
                 raise HTTPException(404, "Class not found")
@@ -942,6 +1079,7 @@ def create_app():
                 "labels": json.dumps(labels),
             }.items():
                 conn.execute("INSERT INTO portal_settings(key, value) VALUES(?, ?)", (key, value))
+            intake_service.install_defaults(conn, payload.business_type, required=True)
             audit(conn, None, "first_run_setup", "portal", payload.business_type)
         return {"ok": True, "labels": labels}
 
@@ -969,6 +1107,279 @@ def create_app():
         response = JSONResponse({"user": public_user(user), "csrf_token": csrf, "mfa_setup_required": False})
         response.set_cookie("portal_session", session_id, httponly=True, samesite="lax", secure=settings.cookie_secure, path="/", max_age=14 * 24 * 3600)
         return response
+
+    def policy_payload(conn) -> dict:
+        policy = booking_service.read_policy(conn)
+        policy["payments_enabled"] = settings.payments_enabled
+        policy["mailer_configured"] = bool(settings.smtp_host and settings.smtp_from)
+        return policy
+
+    def deliver_due(conn) -> dict:
+        return mailer_service.process_due(conn, app.state.mailer, app.state.sms_transport)
+
+    @app.get("/api/booking-policy")
+    def booking_policy():
+        with database.session() as conn:
+            return policy_payload(conn)
+
+    @app.put("/api/booking-policy")
+    def update_booking_policy(payload: BookingPolicyIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                saved = booking_service.save_policy(conn, payload.model_dump())
+                audit(conn, user["id"], "update_booking_policy", "portal", None, str(saved["cancel_window_hours"]))
+                saved["payments_enabled"] = settings.payments_enabled
+                saved["mailer_configured"] = bool(settings.smtp_host and settings.smtp_from)
+                return saved
+        return http_call(run)
+
+    @app.get("/api/public/open-times")
+    def public_open_times(weeks: int = 4):
+        with database.session() as conn:
+            policy = policy_payload(conn)
+            times = booking_service.open_times(conn, settings.timezone, weeks, policy)
+        return {"times": times, "policy": policy}
+
+    @app.get("/api/open-times")
+    def member_open_times(weeks: int = 4, user: dict = Depends(session_user)):
+        with database.session() as conn:
+            policy = policy_payload(conn)
+            listed = dict(policy)
+            listed["public_enabled"] = True
+            times = booking_service.open_times(conn, settings.timezone, weeks, listed)
+        return {"times": times, "policy": policy}
+
+    @app.post("/api/public/bookings")
+    def public_book(payload: PublicBookingIn):
+        def run():
+            with database.session() as conn:
+                family = conn.execute(
+                    "SELECT id, phone FROM users WHERE email=? AND role='family' AND active=1",
+                    (payload.email,),
+                ).fetchone()
+                if family:
+                    intake_service.require_intake(conn, family["id"])
+                result = booking_service.create_booking(
+                    conn, settings, class_id=payload.class_id, occurrence_date=payload.occurrence_date,
+                    name=payload.name, email=payload.email,
+                    phone=payload.phone or (family["phone"] if family else ""),
+                    participant_id=None, family_id=family["id"] if family else None, enforce_public=True,
+                )
+                delivery = deliver_due(conn)
+                audit(conn, family["id"] if family else None, "public_booking", "booking", result["id"])
+                result["delivery"] = delivery["delivery"]
+                return result
+        return http_call(run)
+
+    @app.post("/api/public/bookings/cancel")
+    def public_cancel(payload: CancelTokenIn):
+        def run():
+            with database.session() as conn:
+                result = booking_service.cancel_with_token(conn, settings, payload.cancel_token)
+                delivery = deliver_due(conn)
+                audit(conn, None, "cancel_booking", "booking", result["id"], "token")
+                result["delivery"] = delivery["delivery"]
+                return result
+        return http_call(run)
+
+    @app.get("/api/bookings")
+    def get_bookings(user: dict = Depends(session_user)):
+        with database.session() as conn:
+            rows = booking_service.list_bookings(conn, role=user["role"], user_id=user["id"])
+        return {"bookings": rows}
+
+    @app.post("/api/bookings")
+    def portal_book(payload: PortalBookingIn, user: dict = Depends(session_user)):
+        def run():
+            with database.session() as conn:
+                participant = visible_participant(conn, user, payload.participant_id)
+                if not participant or user["role"] == "staff":
+                    raise PortalError(404, "Person not found")
+                if user["role"] == "family":
+                    intake_service.require_intake(conn, participant["family_id"])
+                account = conn.execute(
+                    "SELECT email, phone FROM users WHERE id=?",
+                    (participant["family_id"],),
+                ).fetchone()
+                result = booking_service.create_booking(
+                    conn, settings, class_id=payload.class_id, occurrence_date=payload.occurrence_date,
+                    name=f"{participant['first_name']} {participant['last_name']}".strip(),
+                    email=account["email"] if account else "",
+                    phone=(account["phone"] if account else "") or "",
+                    participant_id=participant["id"], family_id=participant["family_id"], enforce_public=False,
+                )
+                delivery = deliver_due(conn)
+                audit(conn, user["id"], "create_booking", "booking", result["id"])
+                result["delivery"] = delivery["delivery"]
+                return result
+        return http_call(run)
+
+    @app.post("/api/bookings/{booking_id}/cancel")
+    def portal_cancel(booking_id: int, user: dict = Depends(session_user)):
+        def run():
+            with database.session() as conn:
+                result = booking_service.cancel_booking(conn, settings, booking_id, user)
+                delivery = deliver_due(conn)
+                audit(conn, user["id"], "cancel_booking", "booking", booking_id)
+                result["delivery"] = delivery["delivery"]
+                return result
+        return http_call(run)
+
+    @app.post("/api/bookings/{booking_id}/no-show")
+    def booking_no_show(booking_id: int, user: dict = Depends(staff_or_management)):
+        def run():
+            with database.session() as conn:
+                result = booking_service.set_outcome(conn, booking_id, user, "no_show")
+                result["credits"] = credit_service.apply_booking(
+                    conn, booking_id=booking_id, family_id=result.get("family_id"), present=False, actor_id=user["id"],
+                )
+                audit(conn, user["id"], "booking_no_show", "booking", booking_id)
+                return result
+        return http_call(run)
+
+    @app.post("/api/bookings/{booking_id}/attend")
+    def booking_attend(booking_id: int, user: dict = Depends(staff_or_management)):
+        def run():
+            with database.session() as conn:
+                result = booking_service.set_outcome(conn, booking_id, user, "attended")
+                result["credits"] = credit_service.apply_booking(
+                    conn, booking_id=booking_id, family_id=result.get("family_id"), present=True, actor_id=user["id"],
+                )
+                audit(conn, user["id"], "booking_attended", "booking", booking_id)
+                return result
+        return http_call(run)
+
+    @app.get("/api/outbound")
+    def list_outbound(user: dict = Depends(management)):
+        with database.session() as conn:
+            rows = conn.execute(
+                """SELECT id, channel, kind, to_address, subject, status, booking_id, scheduled_for, created_at, sent_at, detail
+                   FROM outbound_messages ORDER BY id DESC LIMIT 200"""
+            ).fetchall()
+        return {"messages": rows, "mailer_configured": bool(settings.smtp_host and settings.smtp_from)}
+
+    @app.post("/api/outbound/process")
+    def process_outbound(user: dict = Depends(management)):
+        with database.session() as conn:
+            summary = deliver_due(conn)
+            audit(conn, user["id"], "process_outbound", "outbound", None, summary["delivery"][:200])
+        return summary
+
+    @app.get("/api/credit-packs")
+    def get_packs(user: dict = Depends(session_user)):
+        if user["role"] == "staff":
+            raise HTTPException(403, "Credits are limited to clients and management")
+        with database.session() as conn:
+            family_id = user["id"] if user["role"] == "family" else None
+            packs = credit_service.list_packs(conn, family_id)
+        return {"packs": packs}
+
+    @app.post("/api/credit-packs")
+    def post_pack(payload: CreditPackIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                payment_url, payment_note = "", ""
+                if payload.amount_cents and settings.payments_enabled:
+                    try:
+                        payment_url, payment_note = resolve_link(settings)
+                    except PortalError:
+                        payment_url, payment_note = "", ""
+                created = credit_service.create_pack(
+                    conn, family_id=payload.family_id, name=payload.name, kind=payload.kind,
+                    sessions=payload.sessions, low_balance_at=payload.low_balance_at, actor_id=user["id"],
+                    amount_cents=payload.amount_cents, payment_url=payment_url, payment_note=payment_note,
+                )
+                audit(conn, user["id"], "record_credit_pack", "credit_pack", created["pack_id"], payload.kind)
+                return created
+        return http_call(run)
+
+    @app.get("/api/intake")
+    def get_intake(user: dict = Depends(session_user)):
+        with database.session() as conn:
+            template = intake_service.active_template(conn)
+            submission = None
+            if template and user["role"] == "family":
+                submission = intake_service.submission_for(conn, template["id"], user["id"], unseal)
+        return {
+            "required": bool(template and template["required_before_booking"]),
+            "submitted": bool(submission),
+            "template": template,
+            "submission": submission,
+        }
+
+    @app.post("/api/intake")
+    def post_intake(payload: IntakeAnswerIn, user: dict = Depends(session_user)):
+        if user["role"] != "family":
+            raise HTTPException(403, "Clients complete their own intake form")
+
+        def run():
+            with database.session() as conn:
+                template = intake_service.active_template(conn)
+                if not template:
+                    raise PortalError(404, "No intake form is active")
+                saved = intake_service.store_submission(
+                    conn, template=template, family_id=user["id"], participant_id=payload.participant_id,
+                    answers=payload.answers, waiver_accepted=payload.waiver_accepted, seal=seal,
+                )
+                audit(conn, user["id"], "submit_intake", "intake", saved["id"])
+                return saved
+        return http_call(run)
+
+    @app.put("/api/intake/template")
+    def put_intake_template(payload: IntakeTemplateIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                saved = intake_service.save_template(
+                    conn, business_type_name=payload.business_type, title=payload.title,
+                    waiver_text=payload.waiver_text, required=payload.required_before_booking,
+                    fields=[field.model_dump() for field in payload.fields],
+                )
+                audit(conn, user["id"], "save_intake_template", "intake", saved["id"], payload.business_type)
+                return saved
+        return http_call(run)
+
+    @app.get("/api/intake/submissions")
+    def get_intake_submissions(user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            family_ids = None
+            if user["role"] == "staff":
+                linked = conn.execute(
+                    """SELECT DISTINCT p.family_id FROM participants p
+                       JOIN enrolments e ON e.participant_id=p.id AND e.status='confirmed'
+                       JOIN classes c ON c.id=e.class_id AND c.instructor_id=?""",
+                    (user["id"],),
+                ).fetchall()
+                family_ids = {row["family_id"] for row in linked}
+            items = intake_service.list_submissions(conn, unseal, family_ids)
+        return {"submissions": items}
+
+    @app.post("/api/invoices/{invoice_id}/payment-link")
+    def attach_payment_link(invoice_id: int, payload: PaymentLinkIn, user: dict = Depends(management)):
+        def run():
+            reject_card_material(payload.note)
+            reject_card_material(payload.url)
+            with database.session() as conn:
+                row = conn.execute("SELECT id FROM invoices WHERE id=?", (invoice_id,)).fetchone()
+                if not row:
+                    raise PortalError(404, "Invoice not found")
+                if payload.url:
+                    if not settings.payments_enabled:
+                        raise PortalError(409, "Payments are off")
+                    if not payload.url.startswith("https://") or " " in payload.url:
+                        raise PortalError(400, "Payment link must start with https://")
+                    url, note = payload.url, payload.note
+                else:
+                    url, note = resolve_link(settings)
+                    if payload.note:
+                        note = payload.note
+                conn.execute(
+                    """INSERT INTO invoice_payments(invoice_id,payment_url,payment_note,created_at) VALUES(?,?,?,?)
+                       ON CONFLICT(invoice_id) DO UPDATE SET payment_url=excluded.payment_url, payment_note=excluded.payment_note""",
+                    (invoice_id, url, note, now_iso()),
+                )
+                audit(conn, user["id"], "attach_payment_link", "invoice", invoice_id, settings.payment_mode)
+            return {"id": invoice_id, "payment_url": url, "payment_note": note}
+        return http_call(run)
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 

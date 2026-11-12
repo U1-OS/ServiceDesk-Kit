@@ -181,6 +181,105 @@ CREATE TABLE IF NOT EXISTS portal_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bookings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id INTEGER NOT NULL REFERENCES classes(id),
+  occurrence_date TEXT NOT NULL,
+  participant_id INTEGER REFERENCES participants(id),
+  family_id INTEGER REFERENCES users(id),
+  guest_name TEXT NOT NULL DEFAULT '',
+  guest_email TEXT NOT NULL DEFAULT '',
+  guest_phone TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK (status IN ('booked','cancelled','no_show','attended')),
+  cancel_token_hash TEXT NOT NULL,
+  deposit_cents INTEGER NOT NULL DEFAULT 0,
+  payment_url TEXT NOT NULL DEFAULT '',
+  payment_note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  cancelled_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_bookings_slot ON bookings(class_id, occurrence_date, status);
+CREATE INDEX IF NOT EXISTS idx_bookings_family ON bookings(family_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_guest_booking ON bookings(class_id, occurrence_date, guest_email) WHERE status='booked' AND guest_email<>'';
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_participant_booking ON bookings(class_id, occurrence_date, participant_id) WHERE status='booked' AND participant_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS outbound_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel TEXT NOT NULL CHECK (channel IN ('email','sms')),
+  kind TEXT NOT NULL,
+  to_address TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued','sent','failed','skipped')),
+  booking_id INTEGER REFERENCES bookings(id),
+  scheduled_for TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  sent_at TEXT,
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_outbound_due ON outbound_messages(status, scheduled_for);
+CREATE TABLE IF NOT EXISTS credit_packs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  family_id INTEGER NOT NULL REFERENCES users(id),
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('pack','membership')),
+  sessions_total INTEGER NOT NULL,
+  sessions_remaining INTEGER NOT NULL,
+  low_balance_at INTEGER NOT NULL DEFAULT 2,
+  status TEXT NOT NULL CHECK (status IN ('active','exhausted','void')),
+  invoice_id INTEGER REFERENCES invoices(id),
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_credit_packs_family ON credit_packs(family_id, status);
+CREATE TABLE IF NOT EXISTS credit_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pack_id INTEGER NOT NULL REFERENCES credit_packs(id),
+  attendance_id INTEGER,
+  booking_id INTEGER REFERENCES bookings(id),
+  delta INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  actor_id INTEGER,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_attendance ON credit_ledger(attendance_id) WHERE attendance_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_booking ON credit_ledger(booking_id) WHERE booking_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS intake_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  waiver_text TEXT NOT NULL DEFAULT '',
+  required_before_booking INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_intake_type ON intake_templates(business_type) WHERE active=1;
+CREATE TABLE IF NOT EXISTS intake_fields (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  template_id INTEGER NOT NULL REFERENCES intake_templates(id),
+  field_key TEXT NOT NULL,
+  label TEXT NOT NULL,
+  field_type TEXT NOT NULL CHECK (field_type IN ('text','textarea','checkbox','select','date')),
+  required INTEGER NOT NULL DEFAULT 0,
+  options_json TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_intake_fields_template ON intake_fields(template_id, sort_order);
+CREATE TABLE IF NOT EXISTS intake_submissions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  template_id INTEGER NOT NULL REFERENCES intake_templates(id),
+  family_id INTEGER NOT NULL REFERENCES users(id),
+  participant_id INTEGER REFERENCES participants(id),
+  answers TEXT NOT NULL,
+  waiver_accepted INTEGER NOT NULL DEFAULT 0,
+  submitted_at TEXT NOT NULL,
+  UNIQUE (template_id, family_id)
+);
+CREATE TABLE IF NOT EXISTS invoice_payments (
+  invoice_id INTEGER PRIMARY KEY REFERENCES invoices(id),
+  payment_url TEXT NOT NULL DEFAULT '',
+  payment_note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 """
 
 
@@ -291,8 +390,9 @@ class Database:
         from .security import now_iso
         with self.session() as conn:
             conn.executescript(SCHEMA)
-            if not conn.execute("SELECT version FROM schema_migrations WHERE version=1").fetchone():
-                conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES(1, ?)", (now_iso(),))
+            for version in (1, 2):
+                if not conn.execute("SELECT version FROM schema_migrations WHERE version=?", (version,)).fetchone():
+                    conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)", (version, now_iso()))
 
 
 def audit(conn, user_id: int | None, action: str, entity_type: str, entity_id=None, detail: str = "") -> None:
