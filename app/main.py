@@ -1,0 +1,979 @@
+"""Back-office HTTP API for a service business."""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .config import load_settings
+from .crypto import decrypt_text, encrypt_text, fernet_for
+from .db import Conflict, Database, audit
+from .security import expires_iso, new_mfa_secret, new_token, now_iso, password_verify, session_digest, tokens_match, totp_ok
+from .presets import PRESETS
+from .seed import demo_directory, seed_if_empty
+from .xero import XeroIntegration, XeroNotConfigured
+
+ROOT = Path(__file__).resolve().parent.parent
+MANAGEMENT = {"owner", "manager"}
+MFA_OPEN = {"/api/me", "/api/logout", "/api/mfa/setup", "/api/mfa/confirm"}
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def _clock(value: str) -> str:
+    hour, minute = (int(part) for part in value.split(":", 1))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError("Use a real 24-hour time")
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _day(value: str) -> str:
+    datetime.strptime(value, "%Y-%m-%d")
+    return value
+
+
+class LoginIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=200)
+    code: str | None = Field(default=None, max_length=6)
+
+    @field_validator("email")
+    @classmethod
+    def email_shape(cls, value: str) -> str:
+        lowered = value.lower()
+        if lowered.count("@") != 1 or lowered.startswith("@") or lowered.endswith("@") or " " in lowered:
+            raise ValueError("Enter a valid email address")
+        return lowered
+
+
+class ParticipantIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    first_name: str = Field(min_length=1, max_length=80)
+    last_name: str = Field(default="", max_length=80)
+    level: str = Field(default="", max_length=80)
+    care_alert: str = Field(default="", max_length=300)
+    family_id: int | None = None
+
+
+class ClassIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=2, max_length=120)
+    level: str = Field(default="", max_length=80)
+    weekday: int = Field(ge=0, le=6)
+    start_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+    duration_minutes: int = Field(ge=10, le=240)
+    capacity: int = Field(ge=1, le=100)
+    price_cents: int = Field(ge=0, le=1_000_000)
+    instructor_id: int | None = None
+
+    @field_validator("start_time")
+    @classmethod
+    def real_start(cls, value: str) -> str:
+        return _clock(value)
+
+
+class EnrolmentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    participant_id: int
+    class_id: int
+
+
+class RosterIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    staff_id: int
+    shift_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    start_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+    end_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+
+    @field_validator("start_time", "end_time")
+    @classmethod
+    def real_shift_time(cls, value: str) -> str:
+        return _clock(value)
+
+    @field_validator("shift_date")
+    @classmethod
+    def real_shift_date(cls, value: str) -> str:
+        return _day(value)
+
+
+class ClockIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: str = Field(pattern=r"^(in|out)$")
+
+
+class AttendanceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    enrolment_id: int
+    occurrence_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    status: str = Field(pattern=r"^(present|late|absent|excused)$")
+
+    @field_validator("occurrence_date")
+    @classmethod
+    def real_occurrence(cls, value: str) -> str:
+        return _day(value)
+
+
+class NoteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    note: str = Field(min_length=2, max_length=1000)
+    flagged: bool = False
+
+
+class NoticeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    audience: str = Field(pattern=r"^(families|staff|all)$")
+    title: str = Field(min_length=2, max_length=140)
+    body: str = Field(min_length=2, max_length=2000)
+    channel: str = Field(pattern=r"^(in_app|email)$")
+
+
+class MessageIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    body: str = Field(min_length=2, max_length=2000)
+    participant_id: int | None = None
+
+
+class InvoiceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    family_id: int
+    description: str = Field(min_length=2, max_length=200)
+    amount_cents: int = Field(ge=1, le=10_000_000)
+
+
+class CodeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    code: str = Field(min_length=6, max_length=6)
+
+
+class EnquiryIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=2, max_length=100)
+    email: str = Field(min_length=3, max_length=254)
+    phone: str = Field(default="", max_length=30)
+    message: str = Field(min_length=2, max_length=2000)
+
+    @field_validator("email")
+    @classmethod
+    def email_shape(cls, value: str) -> str:
+        lowered = value.lower()
+        if lowered.count("@") != 1 or lowered.startswith("@") or lowered.endswith("@"):
+            raise ValueError("Enter a valid email address")
+        return lowered
+
+
+class SetupIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    business_type: str = Field(pattern=r"^(general|tutoring|music|fitness|clinic|dance)$")
+    business_name: str = Field(min_length=2, max_length=80)
+    owner_name: str = Field(min_length=2, max_length=80)
+    owner_email: str = Field(min_length=3, max_length=254)
+    owner_password: str = Field(min_length=12, max_length=200)
+
+    @field_validator("owner_email")
+    @classmethod
+    def email_shape(cls, value: str) -> str:
+        lowered = value.lower()
+        if lowered.count("@") != 1 or lowered.startswith("@") or lowered.endswith("@"):
+            raise ValueError("Enter a valid email address")
+        return lowered
+
+
+class DemoEnterIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: str = Field(pattern=r"^(family|staff|manager|owner)$")
+
+
+def create_app():
+    settings = load_settings()
+    cipher = fernet_for(settings.data_key)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.db.init()
+        if app.state.settings.demo:
+            seed_if_empty(app.state.db, app.state.settings)
+        yield
+
+    app = FastAPI(title=settings.business_name, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.settings = settings
+    app.state.db = Database(settings)
+    app.state.cipher = cipher
+    database = app.state.db
+    app.state.xero = XeroIntegration(settings)
+
+    def seal(value: str | None) -> str:
+        return encrypt_text(cipher, value)
+
+    def unseal(value: str | None) -> str:
+        return decrypt_text(cipher, value)
+
+    @app.middleware("http")
+    async def private_api_cache(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    def session_user(request: Request) -> dict:
+        session_id = request.cookies.get("portal_session")
+        if not session_id:
+            raise HTTPException(401, "Sign in required")
+        with database.session() as conn:
+            row = conn.execute(
+                """SELECT s.id AS session_id, s.csrf_token, s.expires_at, u.id, u.email, u.role, u.first_name, u.last_name,
+                          u.mfa_enabled, u.active
+                   FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?""",
+                (session_digest(session_id),),
+            ).fetchone()
+        if not row or not row["active"] or row["expires_at"] < now_iso():
+            raise HTTPException(401, "Sign in required")
+        if row["role"] in MANAGEMENT and not row["mfa_enabled"] and request.url.path not in MFA_OPEN:
+            raise HTTPException(403, "Two-factor authentication is required")
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path != "/api/login":
+            if not tokens_match(request.headers.get("x-csrf-token"), row["csrf_token"]):
+                raise HTTPException(403, "CSRF check failed")
+        return row
+
+    def management(user: dict = Depends(session_user)) -> dict:
+        if user["role"] not in MANAGEMENT:
+            raise HTTPException(403, "Management access required")
+        return user
+
+    def staff_or_management(user: dict = Depends(session_user)) -> dict:
+        if user["role"] not in MANAGEMENT and user["role"] != "staff":
+            raise HTTPException(403, "Staff access required")
+        return user
+
+    def visible_participant(conn, user: dict, participant_id: int):
+        row = conn.execute("SELECT * FROM participants WHERE id=? AND active=1", (participant_id,)).fetchone()
+        if not row:
+            return None
+        if user["role"] in MANAGEMENT:
+            return row
+        if user["role"] == "family" and row["family_id"] == user["id"]:
+            return row
+        if user["role"] == "staff" and conn.execute(
+            """SELECT 1 FROM enrolments e JOIN classes c ON c.id=e.class_id
+               WHERE e.participant_id=? AND e.status='confirmed' AND c.instructor_id=? LIMIT 1""",
+            (participant_id, user["id"]),
+        ).fetchone():
+            return row
+        return None
+
+    def public_user(user: dict) -> dict:
+        return {"id": user["id"], "email": user["email"], "role": user["role"], "first_name": user["first_name"],
+                "last_name": user["last_name"], "mfa_enabled": bool(user["mfa_enabled"])}
+
+    @app.get("/api/health")
+    def health():
+        with database.session() as conn:
+            conn.execute("SELECT 1 AS ok").fetchone()
+        return {"status": "ok", "database": database.backend, "xero_enabled": settings.xero_enabled,
+                "demo": settings.demo, "time": now_iso()}
+
+    @app.get("/api/public-config")
+    def public_config():
+        payload = settings.public_config()
+        with database.session() as conn:
+            stored = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM portal_settings").fetchall()}
+            user_count = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
+        if stored.get("business_name"):
+            payload["business_name"] = stored["business_name"]
+        if stored.get("tagline"):
+            payload["tagline"] = stored["tagline"]
+        if stored.get("labels"):
+            import json
+            payload["labels"] = {**payload["labels"], **json.loads(stored["labels"])}
+        payload["business_type"] = stored.get("business_type", "")
+        payload["needs_setup"] = user_count == 0 and not settings.demo
+        payload["presets"] = {key: value for key, value in PRESETS.items()}
+        return payload
+
+    @app.get("/api/demo")
+    def demo():
+        if not settings.demo:
+            raise HTTPException(404, "Not found")
+        return demo_directory()
+
+    def note_attempt(email: str, success: int) -> None:
+        with database.session() as conn:
+            conn.execute("INSERT INTO login_attempts(email,success,created_at) VALUES(?,?,?)", (email, success, now_iso()))
+
+    @app.post("/api/login")
+    def login(payload: LoginIn):
+        email = payload.email.lower()
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
+        with database.session() as conn:
+            failures = conn.execute(
+                "SELECT COUNT(*) AS n FROM login_attempts WHERE email=? AND success=0 AND created_at>?",
+                (email, cutoff),
+            ).fetchone()["n"]
+            user = conn.execute("SELECT * FROM users WHERE email=? AND active=1", (email,)).fetchone()
+            user = dict(user) if user else None
+        if user and user.get("mfa_secret"):
+            user["mfa_secret"] = unseal(user["mfa_secret"])
+        if failures >= 8:
+            raise HTTPException(429, "Too many sign-in attempts. Wait and try again.")
+        if not user or not password_verify(payload.password, user["password_hash"]):
+            note_attempt(email, 0)
+            raise HTTPException(401, "Authentication failed")
+        if user["mfa_enabled"]:
+            if not payload.code:
+                raise HTTPException(401, "Authenticator code required")
+            if not user["mfa_secret"] or not totp_ok(user["mfa_secret"], payload.code):
+                note_attempt(email, 0)
+                raise HTTPException(401, "Authentication failed")
+        session_id, csrf = new_token(32), new_token(24)
+        with database.session() as conn:
+            conn.execute(
+                "INSERT INTO sessions(id,user_id,csrf_token,created_at,expires_at) VALUES(?,?,?,?,?)",
+                (session_digest(session_id), user["id"], csrf, now_iso(), expires_iso()),
+            )
+            conn.execute("INSERT INTO login_attempts(email,success,created_at) VALUES(?,1,?)", (email, now_iso()))
+            audit(conn, user["id"], "login", "user", user["id"])
+        response_user = public_user(user)
+        response = JSONResponse({"user": response_user, "csrf_token": csrf, "mfa_setup_required": user["role"] in MANAGEMENT and not user["mfa_enabled"]})
+        response.set_cookie("portal_session", session_id, httponly=True, samesite="lax", secure=settings.cookie_secure, path="/", max_age=14 * 24 * 3600)
+        return response
+
+    @app.post("/api/logout")
+    def logout(request: Request, user: dict = Depends(session_user)):
+        with database.session() as conn:
+            conn.execute("DELETE FROM sessions WHERE id=?", (user["session_id"],))
+            audit(conn, user["id"], "logout", "user", user["id"])
+        response = JSONResponse({"ok": True})
+        response.delete_cookie("portal_session", path="/")
+        return response
+
+    @app.get("/api/me")
+    def me(user: dict = Depends(session_user)):
+        return {"user": public_user(user), "labels": settings.labels.as_dict(),
+                "mfa_setup_required": user["role"] in MANAGEMENT and not user["mfa_enabled"]}
+
+    @app.post("/api/mfa/setup")
+    def mfa_setup(user: dict = Depends(session_user)):
+        if user["role"] not in MANAGEMENT and user["role"] != "staff":
+            raise HTTPException(403, "Two-factor setup is for staff and management")
+        secret = new_mfa_secret()
+        with database.session() as conn:
+            conn.execute("UPDATE users SET mfa_secret=?, mfa_enabled=0 WHERE id=?", (seal(secret), user["id"]))
+            audit(conn, user["id"], "mfa_setup", "user", user["id"])
+        return {"secret": secret, "issuer": settings.business_name}
+
+    @app.post("/api/mfa/confirm")
+    def mfa_confirm(payload: CodeIn, user: dict = Depends(session_user)):
+        with database.session() as conn:
+            row = conn.execute("SELECT mfa_secret FROM users WHERE id=?", (user["id"],)).fetchone()
+            secret = unseal(row["mfa_secret"]) if row and row["mfa_secret"] else ""
+            if not secret or not totp_ok(secret, payload.code):
+                raise HTTPException(400, "That authenticator code was not accepted")
+            conn.execute("UPDATE users SET mfa_enabled=1 WHERE id=?", (user["id"],))
+            audit(conn, user["id"], "mfa_confirm", "user", user["id"])
+        return {"mfa_enabled": True}
+
+    @app.post("/api/mfa/disable")
+    def mfa_disable(user: dict = Depends(session_user)):
+        if user["role"] in MANAGEMENT:
+            raise HTTPException(409, "Owner and manager two-factor authentication cannot be turned off")
+        with database.session() as conn:
+            conn.execute("UPDATE users SET mfa_enabled=0, mfa_secret=NULL WHERE id=?", (user["id"],))
+            audit(conn, user["id"], "mfa_disable", "user", user["id"])
+        return {"mfa_enabled": False}
+
+    @app.get("/api/participants")
+    def list_participants(user: dict = Depends(session_user)):
+        with database.session() as conn:
+            if user["role"] == "family":
+                rows = conn.execute("SELECT * FROM participants WHERE family_id=? AND active=1 ORDER BY id", (user["id"],)).fetchall()
+            elif user["role"] == "staff":
+                rows = conn.execute(
+                    """SELECT DISTINCT p.* FROM participants p
+                       JOIN enrolments e ON e.participant_id=p.id AND e.status='confirmed'
+                       JOIN classes c ON c.id=e.class_id AND c.instructor_id=?
+                       WHERE p.active=1 ORDER BY p.id""",
+                    (user["id"],),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM participants WHERE active=1 ORDER BY id").fetchall()
+        for row in rows:
+            if user["role"] == "family":
+                row.pop("care_alert", None)
+            else:
+                row["care_alert"] = unseal(row.get("care_alert"))
+        return {"participants": rows}
+
+    @app.post("/api/participants")
+    def create_participant(payload: ParticipantIn, user: dict = Depends(session_user)):
+        family_id = user["id"] if user["role"] == "family" else payload.family_id
+        if user["role"] == "family" and payload.family_id not in (None, user["id"]):
+            raise HTTPException(403, "You can only add people to your own account")
+        if user["role"] == "staff":
+            raise HTTPException(403, "Staff cannot create family records")
+        if user["role"] in MANAGEMENT and not family_id:
+            raise HTTPException(400, "family_id is required")
+        with database.session() as conn:
+            if user["role"] in MANAGEMENT and not conn.execute("SELECT 1 FROM users WHERE id=? AND role='family' AND active=1", (family_id,)).fetchone():
+                raise HTTPException(404, "Family account not found")
+            ident = conn.execute(
+                "INSERT INTO participants(family_id,first_name,last_name,level,care_alert,active,created_at) VALUES(?,?,?,?,?,1,?)",
+                (family_id, payload.first_name, payload.last_name, payload.level, seal(payload.care_alert), now_iso()),
+            ).lastrowid
+            audit(conn, user["id"], "create_participant", "participant", ident)
+        return {"id": ident}
+
+    @app.get("/api/classes")
+    def list_classes(user: dict = Depends(session_user)):
+        with database.session() as conn:
+            rows = conn.execute("SELECT id,title,level,weekday,start_time,duration_minutes,capacity,price_cents,instructor_id,active FROM classes WHERE active=1 ORDER BY weekday, start_time").fetchall()
+        return {"classes": rows}
+
+    @app.post("/api/classes")
+    def create_class(payload: ClassIn, user: dict = Depends(management)):
+        with database.session() as conn:
+            ident = conn.execute(
+                """INSERT INTO classes(title,level,weekday,start_time,duration_minutes,capacity,price_cents,instructor_id,active)
+                   VALUES(?,?,?,?,?,?,?,?,1)""",
+                (payload.title, payload.level, payload.weekday, payload.start_time, payload.duration_minutes,
+                 payload.capacity, payload.price_cents, payload.instructor_id),
+            ).lastrowid
+            audit(conn, user["id"], "create_class", "class", ident)
+        return {"id": ident}
+
+    @app.get("/api/enrolments")
+    def list_enrolments(user: dict = Depends(session_user)):
+        with database.session() as conn:
+            if user["role"] == "family":
+                rows = conn.execute(
+                    """SELECT e.*, p.first_name, p.last_name, c.title, c.start_time, c.weekday FROM enrolments e
+                       JOIN participants p ON p.id=e.participant_id JOIN classes c ON c.id=e.class_id
+                       WHERE p.family_id=? ORDER BY e.id DESC""",
+                    (user["id"],),
+                ).fetchall()
+            elif user["role"] == "staff":
+                rows = conn.execute(
+                    """SELECT e.*, p.first_name, p.last_name, c.title, c.start_time, c.weekday FROM enrolments e
+                       JOIN participants p ON p.id=e.participant_id JOIN classes c ON c.id=e.class_id
+                       WHERE c.instructor_id=? ORDER BY e.id DESC""",
+                    (user["id"],),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT e.*, p.first_name, p.last_name, c.title FROM enrolments e
+                       JOIN participants p ON p.id=e.participant_id JOIN classes c ON c.id=e.class_id ORDER BY e.id DESC"""
+                ).fetchall()
+        return {"enrolments": rows}
+
+    @app.post("/api/enrolments")
+    def request_enrolment(payload: EnrolmentIn, user: dict = Depends(session_user)):
+        with database.session() as conn:
+            participant = visible_participant(conn, user, payload.participant_id)
+            if not participant or (user["role"] == "staff"):
+                raise HTTPException(404, "Person not found")
+            if user["role"] == "family" and participant["family_id"] != user["id"]:
+                raise HTTPException(404, "Person not found")
+            lesson = conn.execute("SELECT id, capacity FROM classes WHERE id=? AND active=1", (payload.class_id,)).fetchone()
+            if not lesson:
+                raise HTTPException(404, "Class not found")
+            taken = conn.execute(
+                "SELECT COUNT(*) AS n FROM enrolments WHERE class_id=? AND status='confirmed'",
+                (payload.class_id,),
+            ).fetchone()["n"]
+            if taken >= lesson["capacity"]:
+                ident = conn.execute(
+                    "INSERT INTO waitlist(participant_id,class_id,status,created_at) VALUES(?,?,'waiting',?)",
+                    (payload.participant_id, payload.class_id, now_iso()),
+                ).lastrowid
+                audit(conn, user["id"], "join_waitlist", "waitlist", ident)
+                return {"id": ident, "status": "waitlist"}
+            try:
+                ident = conn.execute(
+                    "INSERT INTO enrolments(participant_id,class_id,status,created_at) VALUES(?,?,?,?)",
+                    (payload.participant_id, payload.class_id, "requested", now_iso()),
+                ).lastrowid
+            except Conflict as exc:
+                raise HTTPException(409, "Could not save that enrolment") from exc
+            audit(conn, user["id"], "request_enrolment", "enrolment", ident)
+        return {"id": ident, "status": "requested"}
+
+    @app.post("/api/enrolments/{enrolment_id}/confirm")
+    def confirm_enrolment(enrolment_id: int, user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            row = conn.execute("SELECT * FROM enrolments WHERE id=?", (enrolment_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Enrolment not found")
+            if user["role"] == "staff":
+                lesson = conn.execute("SELECT instructor_id FROM classes WHERE id=?", (row["class_id"],)).fetchone()
+                if not lesson or lesson["instructor_id"] != user["id"]:
+                    raise HTTPException(404, "Enrolment not found")
+            conn.execute("UPDATE enrolments SET status='confirmed' WHERE id=?", (enrolment_id,))
+            audit(conn, user["id"], "confirm_enrolment", "enrolment", enrolment_id)
+        return {"id": enrolment_id, "status": "confirmed"}
+
+    @app.get("/api/roster")
+    def roster(user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            if user["role"] == "staff":
+                rows = conn.execute("SELECT * FROM rosters WHERE staff_id=? AND status='published' ORDER BY shift_date", (user["id"],)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM rosters ORDER BY shift_date, id").fetchall()
+        return {"shifts": rows}
+
+    @app.post("/api/roster")
+    def create_shift(payload: RosterIn, user: dict = Depends(management)):
+        if payload.end_time <= payload.start_time:
+            raise HTTPException(400, "A shift must end after it starts")
+        with database.session() as conn:
+            staff = conn.execute("SELECT id, role FROM users WHERE id=? AND active=1", (payload.staff_id,)).fetchone()
+            if not staff or staff["role"] not in {"staff", "manager", "owner"}:
+                raise HTTPException(404, "Staff member not found")
+            ident = conn.execute(
+                "INSERT INTO rosters(staff_id,shift_date,start_time,end_time,status,created_at) VALUES(?,?,?,?, 'draft', ?)",
+                (payload.staff_id, payload.shift_date, payload.start_time, payload.end_time, now_iso()),
+            ).lastrowid
+            audit(conn, user["id"], "create_shift", "roster", ident)
+        return {"id": ident, "status": "draft"}
+
+    @app.post("/api/roster/{shift_id}/publish")
+    def publish_shift(shift_id: int, user: dict = Depends(management)):
+        with database.session() as conn:
+            row = conn.execute("SELECT id FROM rosters WHERE id=?", (shift_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Shift not found")
+            conn.execute("UPDATE rosters SET status='published' WHERE id=?", (shift_id,))
+            audit(conn, user["id"], "publish_shift", "roster", shift_id)
+        return {"id": shift_id, "status": "published"}
+
+    @app.post("/api/clock")
+    def clock(payload: ClockIn, user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            open_row = conn.execute("SELECT id FROM time_entries WHERE staff_id=? AND clock_out IS NULL", (user["id"],)).fetchone()
+            if payload.action == "in":
+                if open_row:
+                    raise HTTPException(409, "You are already clocked in")
+                try:
+                    ident = conn.execute(
+                        "INSERT INTO time_entries(staff_id,clock_in,clock_out,status) VALUES(?,?,NULL,'open')",
+                        (user["id"], now_iso()),
+                    ).lastrowid
+                except Conflict as exc:
+                    raise HTTPException(409, "You are already clocked in") from exc
+                audit(conn, user["id"], "clock_in", "time_entry", ident)
+                return {"id": ident, "status": "open"}
+            if not open_row:
+                raise HTTPException(409, "You are not clocked in")
+            conn.execute("UPDATE time_entries SET clock_out=?, status='closed' WHERE id=?", (now_iso(), open_row["id"]))
+            audit(conn, user["id"], "clock_out", "time_entry", open_row["id"])
+        return {"id": open_row["id"], "status": "closed"}
+
+    @app.post("/api/attendance")
+    def mark_attendance(payload: AttendanceIn, user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            enrolment = conn.execute(
+                """SELECT e.id, e.class_id, c.instructor_id FROM enrolments e JOIN classes c ON c.id=e.class_id
+                   WHERE e.id=? AND e.status='confirmed'""",
+                (payload.enrolment_id,),
+            ).fetchone()
+            if not enrolment:
+                raise HTTPException(404, "Enrolment not found")
+            if user["role"] == "staff" and enrolment["instructor_id"] != user["id"]:
+                raise HTTPException(404, "Enrolment not found")
+            conn.execute(
+                """INSERT INTO attendance(enrolment_id,occurrence_date,status,recorded_by,recorded_at) VALUES(?,?,?,?,?)
+                   ON CONFLICT(enrolment_id, occurrence_date) DO UPDATE SET status=excluded.status, recorded_by=excluded.recorded_by, recorded_at=excluded.recorded_at""",
+                (payload.enrolment_id, payload.occurrence_date, payload.status, user["id"], now_iso()),
+            )
+            counts = {name: 0 for name in ("present", "late", "absent", "excused")}
+            for row in conn.execute(
+                """SELECT a.status, COUNT(*) AS n FROM attendance a JOIN enrolments e ON e.id=a.enrolment_id
+                   WHERE e.class_id=? AND a.occurrence_date=? GROUP BY a.status""",
+                (enrolment["class_id"], payload.occurrence_date),
+            ).fetchall():
+                counts[row["status"]] = row["n"]
+            conn.execute(
+                """INSERT INTO lesson_logs(class_id,occurrence_date,instructor_id,present,late,absent,excused,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?)
+                   ON CONFLICT(class_id, occurrence_date) DO UPDATE SET
+                     present=excluded.present, late=excluded.late, absent=excluded.absent, excused=excluded.excused, updated_at=excluded.updated_at""",
+                (enrolment["class_id"], payload.occurrence_date, enrolment["instructor_id"], counts["present"], counts["late"],
+                 counts["absent"], counts["excused"], now_iso()),
+            )
+            audit(conn, user["id"], "mark_attendance", "enrolment", payload.enrolment_id, payload.status)
+        return {"ok": True, "counts": counts}
+
+    @app.get("/api/lesson-log")
+    def lesson_log(user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            if user["role"] == "staff":
+                rows = conn.execute(
+                    """SELECT l.*, c.title FROM lesson_logs l JOIN classes c ON c.id=l.class_id
+                       WHERE l.instructor_id=? OR c.instructor_id=? ORDER BY l.occurrence_date DESC""",
+                    (user["id"], user["id"]),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT l.*, c.title FROM lesson_logs l JOIN classes c ON c.id=l.class_id ORDER BY l.occurrence_date DESC").fetchall()
+        return {"entries": rows}
+
+    @app.get("/api/participants/{participant_id}/notes")
+    def list_notes(participant_id: int, user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            if not visible_participant(conn, user, participant_id):
+                raise HTTPException(404, "Person not found")
+            rows = conn.execute(
+                """SELECT n.id, n.note, n.flagged, n.created_at, u.first_name AS author_first, u.last_name AS author_last
+                   FROM care_notes n JOIN users u ON u.id=n.author_id
+                   WHERE n.participant_id=? AND n.archived_at IS NULL ORDER BY n.flagged DESC, n.id DESC""",
+                (participant_id,),
+            ).fetchall()
+        for row in rows:
+            row["note"] = unseal(row["note"])
+        return {"notes": rows, "visibility": "Staff and management only."}
+
+    @app.post("/api/participants/{participant_id}/notes")
+    def add_note(participant_id: int, payload: NoteIn, user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            if not visible_participant(conn, user, participant_id):
+                raise HTTPException(404, "Person not found")
+            ident = conn.execute(
+                "INSERT INTO care_notes(participant_id,author_id,note,flagged,created_at) VALUES(?,?,?,?,?)",
+                (participant_id, user["id"], seal(payload.note), 1 if payload.flagged else 0, now_iso()),
+            ).lastrowid
+            audit(conn, user["id"], "add_care_note", "participant", participant_id)
+        return {"id": ident}
+
+    @app.get("/api/notices")
+    def list_notices(user: dict = Depends(session_user)):
+        with database.session() as conn:
+            if user["role"] in MANAGEMENT:
+                rows = conn.execute("SELECT * FROM notices ORDER BY id DESC").fetchall()
+            elif user["role"] == "staff":
+                rows = conn.execute("SELECT * FROM notices WHERE status='published' AND audience IN ('staff','all') ORDER BY id DESC").fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM notices WHERE status='published' AND audience IN ('families','all') ORDER BY id DESC").fetchall()
+        return {"notices": rows}
+
+    @app.post("/api/notices")
+    def create_notice(payload: NoticeIn, user: dict = Depends(management)):
+        status = "published" if payload.channel == "in_app" else "held"
+        with database.session() as conn:
+            ident = conn.execute(
+                "INSERT INTO notices(audience,title,body,channel,status,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                (payload.audience, payload.title, payload.body, payload.channel, status, user["id"], now_iso()),
+            ).lastrowid
+            audit(conn, user["id"], "create_notice", "notice", ident, payload.channel)
+        return {"id": ident, "status": status}
+
+    @app.post("/api/notices/{notice_id}/approve")
+    def approve_notice(notice_id: int, user: dict = Depends(management)):
+        with database.session() as conn:
+            row = conn.execute("SELECT * FROM notices WHERE id=?", (notice_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Notice not found")
+            if row["channel"] != "email" or row["status"] != "held":
+                raise HTTPException(409, "Only a held email notice can be approved")
+            conn.execute("UPDATE notices SET status='queued' WHERE id=?", (notice_id,))
+            audit(conn, user["id"], "approve_notice", "notice", notice_id)
+        return {"id": notice_id, "status": "queued", "delivery": "Held for a mail provider. Nothing was sent."}
+
+    @app.get("/api/messages")
+    def list_messages(user: dict = Depends(session_user)):
+        with database.session() as conn:
+            if user["role"] == "family":
+                rows = conn.execute(
+                    """SELECT m.* FROM messages m LEFT JOIN participants p ON p.id=m.participant_id
+                       WHERE m.author_id=? OR p.family_id=? ORDER BY m.id""",
+                    (user["id"], user["id"]),
+                ).fetchall()
+            elif user["role"] == "staff":
+                rows = conn.execute(
+                    """SELECT DISTINCT m.* FROM messages m
+                       LEFT JOIN participants p ON p.id=m.participant_id
+                       LEFT JOIN enrolments e ON e.participant_id=p.id AND e.status='confirmed'
+                       LEFT JOIN classes c ON c.id=e.class_id
+                       WHERE m.author_id=? OR c.instructor_id=? ORDER BY m.id""",
+                    (user["id"], user["id"]),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM messages ORDER BY id").fetchall()
+        return {"messages": rows}
+
+    @app.post("/api/messages")
+    def post_message(payload: MessageIn, user: dict = Depends(session_user)):
+        with database.session() as conn:
+            if payload.participant_id is not None and not visible_participant(conn, user, payload.participant_id):
+                raise HTTPException(404, "Person not found")
+            ident = conn.execute(
+                "INSERT INTO messages(participant_id,author_id,body,created_at) VALUES(?,?,?,?)",
+                (payload.participant_id, user["id"], payload.body, now_iso()),
+            ).lastrowid
+            audit(conn, user["id"], "post_message", "message", ident)
+        return {"id": ident}
+
+    @app.get("/api/invoices")
+    def list_invoices(user: dict = Depends(session_user)):
+        if user["role"] == "staff":
+            raise HTTPException(403, "Invoices are limited to families and management")
+        with database.session() as conn:
+            if user["role"] == "family":
+                rows = conn.execute("SELECT id,description,amount_cents,status,created_at,sent_at FROM invoices WHERE family_id=? ORDER BY id DESC", (user["id"],)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM invoices ORDER BY id DESC").fetchall()
+        return {"invoices": rows, "currency": settings.currency}
+
+    @app.post("/api/invoices")
+    def create_invoice(payload: InvoiceIn, user: dict = Depends(management)):
+        with database.session() as conn:
+            family = conn.execute("SELECT id FROM users WHERE id=? AND role='family' AND active=1", (payload.family_id,)).fetchone()
+            if not family:
+                raise HTTPException(404, "Family account not found")
+            ident = conn.execute(
+                """INSERT INTO invoices(family_id,description,amount_cents,status,created_by,created_at)
+                   VALUES(?,?,?,'draft',?,?)""",
+                (payload.family_id, payload.description, payload.amount_cents, user["id"], now_iso()),
+            ).lastrowid
+            audit(conn, user["id"], "draft_invoice", "invoice", ident)
+        return {"id": ident, "status": "draft"}
+
+    @app.post("/api/invoices/{invoice_id}/approve")
+    def approve_invoice(invoice_id: int, user: dict = Depends(management)):
+        with database.session() as conn:
+            row = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Invoice not found")
+            if row["status"] != "draft":
+                raise HTTPException(409, "Only a draft invoice can be approved")
+            conn.execute("UPDATE invoices SET status='approved', approved_by=?, approved_at=? WHERE id=?", (user["id"], now_iso(), invoice_id))
+            audit(conn, user["id"], "approve_invoice", "invoice", invoice_id)
+        return {"id": invoice_id, "status": "approved"}
+
+    @app.post("/api/invoices/{invoice_id}/send")
+    def send_invoice(invoice_id: int, user: dict = Depends(management)):
+        with database.session() as conn:
+            row = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Invoice not found")
+            if row["status"] != "approved":
+                raise HTTPException(409, "Approve the invoice before sending it")
+            family = conn.execute("SELECT id, email, first_name, last_name FROM users WHERE id=?", (row["family_id"],)).fetchone()
+            try:
+                pushed = app.state.xero.push_approved_invoice(dict(row), dict(family))
+            except XeroNotConfigured as exc:
+                raise HTTPException(409, str(exc)) from exc
+            conn.execute(
+                "UPDATE invoices SET status='issued', sent_at=?, provider=?, provider_id=? WHERE id=?",
+                (now_iso(), pushed["provider"], pushed["provider_id"], invoice_id),
+            )
+            audit(conn, user["id"], "send_invoice", "invoice", invoice_id, pushed["provider_status"])
+        return {"id": invoice_id, "status": "issued", **pushed}
+
+    @app.get("/api/audit")
+    def audit_feed(user: dict = Depends(management)):
+        with database.session() as conn:
+            rows = conn.execute("SELECT id,user_id,action,entity_type,entity_id,detail,created_at FROM audit_log ORDER BY id DESC LIMIT 100").fetchall()
+        return {"events": rows}
+
+    @app.get("/api/dashboard")
+    def dashboard(user: dict = Depends(session_user)):
+        def metric(label: str, value: int) -> dict:
+            return {"label": label, "value": value}
+
+        labels = settings.labels
+        with database.session() as conn:
+            stored = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM portal_settings").fetchall()}
+            if stored.get("labels"):
+                import json
+                labels_map = {**labels.as_dict(), **json.loads(stored["labels"])}
+            else:
+                labels_map = labels.as_dict()
+            if user["role"] == "family":
+                people = conn.execute("SELECT COUNT(*) AS n FROM participants WHERE family_id=? AND active=1", (user["id"],)).fetchone()["n"]
+                places = conn.execute(
+                    """SELECT COUNT(*) AS n FROM enrolments e JOIN participants p ON p.id=e.participant_id
+                       WHERE p.family_id=? AND e.status='confirmed'""",
+                    (user["id"],),
+                ).fetchone()["n"]
+                waiting = conn.execute(
+                    """SELECT COUNT(*) AS n FROM waitlist w JOIN participants p ON p.id=w.participant_id
+                       WHERE p.family_id=? AND w.status='waiting'""",
+                    (user["id"],),
+                ).fetchone()["n"]
+                metrics = [
+                    metric(labels_map["participant_plural"], people),
+                    metric("Confirmed places", places),
+                    metric("Waitlist", waiting),
+                ]
+            elif user["role"] == "staff":
+                metrics = [
+                    metric(labels_map["session_plural"], conn.execute("SELECT COUNT(*) AS n FROM classes WHERE instructor_id=? AND active=1", (user["id"],)).fetchone()["n"]),
+                    metric("Published shifts", conn.execute("SELECT COUNT(*) AS n FROM rosters WHERE staff_id=? AND status='published'", (user["id"],)).fetchone()["n"]),
+                    metric("Open clock", conn.execute("SELECT COUNT(*) AS n FROM time_entries WHERE staff_id=? AND clock_out IS NULL", (user["id"],)).fetchone()["n"]),
+                ]
+            else:
+                metrics = [
+                    metric(labels_map["participant_plural"], conn.execute("SELECT COUNT(*) AS n FROM participants WHERE active=1").fetchone()["n"]),
+                    metric(labels_map["session_plural"], conn.execute("SELECT COUNT(*) AS n FROM classes WHERE active=1").fetchone()["n"]),
+                    metric("Draft invoices", conn.execute("SELECT COUNT(*) AS n FROM invoices WHERE status='draft'").fetchone()["n"]),
+                    metric("Held notices", conn.execute("SELECT COUNT(*) AS n FROM notices WHERE status='held'").fetchone()["n"]),
+                    metric("New enquiries", conn.execute("SELECT COUNT(*) AS n FROM enquiries WHERE status='new'").fetchone()["n"]),
+                ]
+        return {"metrics": metrics}
+
+    @app.get("/api/waitlist")
+    def list_waitlist(user: dict = Depends(session_user)):
+        with database.session() as conn:
+            if user["role"] == "family":
+                rows = conn.execute(
+                    """SELECT w.*, p.first_name, p.last_name, c.title FROM waitlist w
+                       JOIN participants p ON p.id=w.participant_id JOIN classes c ON c.id=w.class_id
+                       WHERE p.family_id=? ORDER BY w.id""",
+                    (user["id"],),
+                ).fetchall()
+            elif user["role"] == "staff":
+                rows = conn.execute(
+                    """SELECT w.*, p.first_name, p.last_name, c.title FROM waitlist w
+                       JOIN participants p ON p.id=w.participant_id JOIN classes c ON c.id=w.class_id
+                       WHERE c.instructor_id=? ORDER BY w.id""",
+                    (user["id"],),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT w.*, p.first_name, p.last_name, c.title FROM waitlist w
+                       JOIN participants p ON p.id=w.participant_id JOIN classes c ON c.id=w.class_id ORDER BY w.id"""
+                ).fetchall()
+        return {"waitlist": rows}
+
+    @app.post("/api/waitlist/{entry_id}/book")
+    def book_waitlist(entry_id: int, user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            entry = conn.execute("SELECT * FROM waitlist WHERE id=? AND status='waiting'", (entry_id,)).fetchone()
+            if not entry:
+                raise HTTPException(404, "Waitlist entry not found")
+            lesson = conn.execute("SELECT capacity, instructor_id FROM classes WHERE id=?", (entry["class_id"],)).fetchone()
+            if user["role"] == "staff" and lesson["instructor_id"] != user["id"]:
+                raise HTTPException(404, "Waitlist entry not found")
+            taken = conn.execute("SELECT COUNT(*) AS n FROM enrolments WHERE class_id=? AND status='confirmed'", (entry["class_id"],)).fetchone()["n"]
+            if taken >= lesson["capacity"]:
+                raise HTTPException(409, "That time is still full")
+            enrolment_id = conn.execute(
+                "INSERT INTO enrolments(participant_id,class_id,status,created_at) VALUES(?,?, 'confirmed', ?)",
+                (entry["participant_id"], entry["class_id"], now_iso()),
+            ).lastrowid
+            conn.execute("UPDATE waitlist SET status='booked' WHERE id=?", (entry_id,))
+            audit(conn, user["id"], "book_waitlist", "waitlist", entry_id)
+        return {"id": entry_id, "enrolment_id": enrolment_id, "status": "booked"}
+
+    @app.post("/api/enrolments/{enrolment_id}/rebook")
+    def rebook(enrolment_id: int, user: dict = Depends(session_user)):
+        with database.session() as conn:
+            row = conn.execute("SELECT * FROM enrolments WHERE id=?", (enrolment_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Enrolment not found")
+            participant = visible_participant(conn, user, row["participant_id"])
+            if not participant or user["role"] == "staff":
+                raise HTTPException(404, "Enrolment not found")
+            lesson = conn.execute("SELECT capacity FROM classes WHERE id=? AND active=1", (row["class_id"],)).fetchone()
+            if not lesson:
+                raise HTTPException(404, "Class not found")
+            taken = conn.execute("SELECT COUNT(*) AS n FROM enrolments WHERE class_id=? AND status='confirmed'", (row["class_id"],)).fetchone()["n"]
+            if taken >= lesson["capacity"]:
+                ident = conn.execute(
+                    "INSERT INTO waitlist(participant_id,class_id,status,created_at) VALUES(?,?,'waiting',?)",
+                    (row["participant_id"], row["class_id"], now_iso()),
+                ).lastrowid
+                audit(conn, user["id"], "rebook_waitlist", "waitlist", ident)
+                return {"id": ident, "status": "waitlist"}
+            ident = conn.execute(
+                "INSERT INTO enrolments(participant_id,class_id,status,created_at) VALUES(?,?, 'requested', ?)",
+                (row["participant_id"], row["class_id"], now_iso()),
+            ).lastrowid
+            audit(conn, user["id"], "rebook", "enrolment", ident)
+        return {"id": ident, "status": "requested"}
+
+    @app.post("/api/enquiries")
+    def create_enquiry(payload: EnquiryIn):
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        with database.session() as conn:
+            recent = conn.execute(
+                "SELECT COUNT(*) AS n FROM enquiries WHERE email=? AND created_at>?",
+                (payload.email, cutoff),
+            ).fetchone()["n"]
+            if recent >= 5:
+                raise HTTPException(429, "Please wait before sending another enquiry")
+            ident = conn.execute(
+                "INSERT INTO enquiries(name,email,phone,message,status,created_at) VALUES(?,?,?,?, 'new', ?)",
+                (payload.name, payload.email, payload.phone, payload.message, now_iso()),
+            ).lastrowid
+            audit(conn, None, "create_enquiry", "enquiry", ident)
+        return {"id": ident, "status": "new"}
+
+    @app.get("/api/enquiries")
+    def list_enquiries(user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            rows = conn.execute("SELECT * FROM enquiries ORDER BY id DESC").fetchall()
+        return {"enquiries": rows}
+
+    @app.post("/api/setup")
+    def setup(payload: SetupIn):
+        if settings.demo:
+            raise HTTPException(409, "Demo mode already prepared this portal")
+        from .seed import add_user
+        import json
+        with database.session() as conn:
+            if conn.execute("SELECT id FROM users LIMIT 1").fetchone():
+                raise HTTPException(409, "This portal is already set up")
+        labels = PRESETS[payload.business_type]
+        first, _, last = payload.owner_name.partition(" ")
+        add_user(
+            database, email=payload.owner_email, password=payload.owner_password, role="owner",
+            first_name=first, last_name=last, iterations=settings.password_iterations,
+        )
+        with database.session() as conn:
+            for key, value in {
+                "business_name": payload.business_name,
+                "business_type": payload.business_type,
+                "tagline": "Your schedule, your team, your clients.",
+                "labels": json.dumps(labels),
+            }.items():
+                conn.execute("INSERT INTO portal_settings(key, value) VALUES(?, ?)", (key, value))
+            audit(conn, None, "first_run_setup", "portal", payload.business_type)
+        return {"ok": True, "labels": labels}
+
+    @app.post("/api/demo/enter")
+    def demo_enter(payload: DemoEnterIn):
+        if not settings.demo:
+            raise HTTPException(404, "Not found")
+        emails = {
+            "owner": "rowan.blake@example.test",
+            "manager": "quinn.adeyemi@example.test",
+            "staff": "jordan.hale@example.test",
+            "family": "priya.shah@example.test",
+        }
+        with database.session() as conn:
+            user = conn.execute("SELECT * FROM users WHERE email=? AND active=1", (emails[payload.role],)).fetchone()
+        if not user:
+            raise HTTPException(404, "Demo account is not ready")
+        session_id, csrf = new_token(32), new_token(24)
+        with database.session() as conn:
+            conn.execute(
+                "INSERT INTO sessions(id,user_id,csrf_token,created_at,expires_at) VALUES(?,?,?,?,?)",
+                (session_digest(session_id), user["id"], csrf, now_iso(), expires_iso()),
+            )
+            audit(conn, user["id"], "demo_enter", "user", user["id"], payload.role)
+        response = JSONResponse({"user": public_user(user), "csrf_token": csrf, "mfa_setup_required": False})
+        response.set_cookie("portal_session", session_id, httponly=True, samesite="lax", secure=settings.cookie_secure, path="/", max_age=14 * 24 * 3600)
+        return response
+
+    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+
+    @app.get("/")
+    def home():
+        return FileResponse(ROOT / "static" / "index.html")
+
+    return app

@@ -1,0 +1,303 @@
+"""SQLite by default, PostgreSQL when a database URL is set."""
+from __future__ import annotations
+
+import re
+import sqlite3
+from contextlib import contextmanager
+from typing import Iterator
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('family','staff','manager','owner')),
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  mfa_secret TEXT,
+  mfa_enabled INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  csrf_token TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS login_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL,
+  success INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS participants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  family_id INTEGER NOT NULL REFERENCES users(id),
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL DEFAULT '',
+  level TEXT NOT NULL DEFAULT '',
+  care_alert TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS classes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  level TEXT NOT NULL DEFAULT '',
+  weekday INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+  start_time TEXT NOT NULL,
+  duration_minutes INTEGER NOT NULL,
+  capacity INTEGER NOT NULL,
+  price_cents INTEGER NOT NULL,
+  instructor_id INTEGER REFERENCES users(id),
+  active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS enrolments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  participant_id INTEGER NOT NULL REFERENCES participants(id),
+  class_id INTEGER NOT NULL REFERENCES classes(id),
+  status TEXT NOT NULL CHECK (status IN ('requested','confirmed','cancelled')),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rosters (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  staff_id INTEGER NOT NULL REFERENCES users(id),
+  shift_date TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('draft','published')),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS time_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  staff_id INTEGER NOT NULL REFERENCES users(id),
+  clock_in TEXT NOT NULL,
+  clock_out TEXT,
+  status TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attendance (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  enrolment_id INTEGER NOT NULL REFERENCES enrolments(id),
+  occurrence_date TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('present','late','absent','excused')),
+  recorded_by INTEGER NOT NULL REFERENCES users(id),
+  recorded_at TEXT NOT NULL,
+  UNIQUE (enrolment_id, occurrence_date)
+);
+CREATE TABLE IF NOT EXISTS care_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  participant_id INTEGER NOT NULL REFERENCES participants(id),
+  author_id INTEGER NOT NULL REFERENCES users(id),
+  note TEXT NOT NULL,
+  flagged INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  archived_at TEXT
+);
+CREATE TABLE IF NOT EXISTS lesson_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id INTEGER NOT NULL REFERENCES classes(id),
+  occurrence_date TEXT NOT NULL,
+  instructor_id INTEGER REFERENCES users(id),
+  present INTEGER NOT NULL DEFAULT 0,
+  late INTEGER NOT NULL DEFAULT 0,
+  absent INTEGER NOT NULL DEFAULT 0,
+  excused INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  UNIQUE (class_id, occurrence_date)
+);
+CREATE TABLE IF NOT EXISTS notices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  audience TEXT NOT NULL CHECK (audience IN ('families','staff','all')),
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  channel TEXT NOT NULL CHECK (channel IN ('in_app','email')),
+  status TEXT NOT NULL CHECK (status IN ('published','held','queued')),
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  participant_id INTEGER REFERENCES participants(id),
+  author_id INTEGER NOT NULL REFERENCES users(id),
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invoices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  family_id INTEGER NOT NULL REFERENCES users(id),
+  description TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('draft','approved','issued')),
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  approved_by INTEGER REFERENCES users(id),
+  approved_at TEXT,
+  sent_at TEXT,
+  provider TEXT,
+  provider_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER,
+  action TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_open_clock ON time_entries(staff_id) WHERE clock_out IS NULL;
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_participants_family ON participants(family_id);
+CREATE INDEX IF NOT EXISTS idx_enrolments_participant ON enrolments(participant_id, status);
+CREATE INDEX IF NOT EXISTS idx_enrolments_class ON enrolments(class_id, status);
+CREATE INDEX IF NOT EXISTS idx_classes_instructor ON classes(instructor_id, active);
+CREATE INDEX IF NOT EXISTS idx_rosters_staff ON rosters(staff_id, shift_date);
+CREATE INDEX IF NOT EXISTS idx_care_notes_participant ON care_notes(participant_id, archived_at);
+CREATE INDEX IF NOT EXISTS idx_login_attempts_email ON login_attempts(email, created_at);
+CREATE TABLE IF NOT EXISTS waitlist (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  participant_id INTEGER NOT NULL REFERENCES participants(id),
+  class_id INTEGER NOT NULL REFERENCES classes(id),
+  status TEXT NOT NULL CHECK (status IN ('waiting','booked','withdrawn')),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_waitlist_class ON waitlist(class_id, status);
+CREATE TABLE IF NOT EXISTS enquiries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('new','contacted','closed')),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS portal_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+"""
+
+
+class Conflict(Exception):
+    pass
+
+
+class Result:
+    def __init__(self, rows: list[dict], lastrowid: int | None = None):
+        self._rows = rows
+        self.lastrowid = lastrowid
+
+    def fetchone(self):
+        return self._rows.pop(0) if self._rows else None
+
+    def fetchall(self):
+        rows = self._rows
+        self._rows = []
+        return rows
+
+
+class SqliteConn:
+    def __init__(self, raw: sqlite3.Connection):
+        self.raw = raw
+        self.backend = "sqlite"
+
+    def execute(self, sql: str, params: tuple = ()):
+        try:
+            cursor = self.raw.execute(sql, params)
+        except sqlite3.IntegrityError as exc:
+            raise Conflict(str(exc)) from exc
+        rows = [dict(row) for row in cursor.fetchall()] if cursor.description else []
+        return Result(rows, cursor.lastrowid)
+
+    def executescript(self, sql: str) -> None:
+        self.raw.executescript(sql)
+
+
+class PostgresConn:
+    def __init__(self, raw):
+        self.raw = raw
+        self.backend = "postgresql"
+
+    def execute(self, sql: str, params: tuple = ()):
+        import psycopg
+        statement = sql.replace("?", "%s")
+        upper = statement.lstrip().upper()
+        insert = re.match(r"INSERT INTO\s+(\w+)", statement, re.I)
+        returning = bool(insert) and "RETURNING" not in upper
+        if returning:
+            has_id = self.raw.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=%s AND column_name='id'",
+                (insert.group(1),),
+            ).fetchone()
+            if has_id:
+                statement += " RETURNING id"
+            else:
+                returning = False
+        try:
+            cursor = self.raw.execute(statement, params or None)
+        except psycopg.IntegrityError as exc:
+            raise Conflict(str(exc).split("\n")[0]) from exc
+        rows = []
+        if cursor.description:
+            columns = [item.name for item in cursor.description]
+            rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
+        last = rows[0].get("id") if returning and rows else None
+        return Result([] if returning else rows, last)
+
+    def executescript(self, sql: str) -> None:
+        adapted = sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY")
+        adapted = re.sub(r"\b((?:\w+_id)|created_by|approved_by|recorded_by) INTEGER", r"\1 BIGINT", adapted)
+        for statement in adapted.split(";"):
+            if statement.strip():
+                self.execute(statement)
+
+
+class Database:
+    def __init__(self, settings):
+        self.settings = settings
+        self.backend = "postgresql" if settings.database_url.startswith(("postgres://", "postgresql://")) else "sqlite"
+
+    def connect(self):
+        if self.backend == "postgresql":
+            import psycopg
+            from psycopg.rows import tuple_row
+            raw = psycopg.connect(self.settings.database_url, row_factory=tuple_row)
+            return PostgresConn(raw)
+        self.settings.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+        raw = sqlite3.connect(self.settings.sqlite_path, timeout=15)
+        raw.row_factory = sqlite3.Row
+        raw.execute("PRAGMA foreign_keys=ON")
+        return SqliteConn(raw)
+
+    @contextmanager
+    def session(self) -> Iterator:
+        conn = self.connect()
+        try:
+            yield conn
+            conn.raw.commit()
+        except Exception:
+            conn.raw.rollback()
+            raise
+        finally:
+            conn.raw.close()
+
+    def init(self) -> None:
+        from .security import now_iso
+        with self.session() as conn:
+            conn.executescript(SCHEMA)
+            if not conn.execute("SELECT version FROM schema_migrations WHERE version=1").fetchone():
+                conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES(1, ?)", (now_iso(),))
+
+
+def audit(conn, user_id: int | None, action: str, entity_type: str, entity_id=None, detail: str = "") -> None:
+    from .security import now_iso
+    conn.execute(
+        "INSERT INTO audit_log(user_id,action,entity_type,entity_id,detail,created_at) VALUES(?,?,?,?,?,?)",
+        (user_id, action, entity_type, None if entity_id is None else str(entity_id), detail[:500], now_iso()),
+    )

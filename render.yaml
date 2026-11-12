@@ -1,0 +1,25 @@
+# Generic Render blueprint. Replace the service name.
+# In the dashboard, set KIT_SESSION_SECRET and KIT_DATABASE_URL as secrets.
+services:
+  - type: web
+    name: lesson-portal
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: KIT_ENV
+        value: production
+      - key: KIT_DEMO
+        value: "false"
+      - key: KIT_XERO_ENABLED
+        value: "false"
+      - key: KIT_COOKIE_SECURE
+        value: "true"
+      - key: KIT_SESSION_SECRET
+        sync: false
+      - key: KIT_DATABASE_URL
+        sync: false
+      - key: KIT_XERO_CLIENT_ID
+        sync: false
+      - key: KIT_XERO_CLIENT_SECRET
+        sync: false

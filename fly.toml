@@ -1,0 +1,26 @@
+# Generic host example. Replace the app name before use.
+# Set secrets in the host dashboard, not in this file:
+#   KIT_SESSION_SECRET, KIT_DATABASE_URL, KIT_XERO_CLIENT_ID, KIT_XERO_CLIENT_SECRET
+app = "lesson-portal"
+primary_region = "syd"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+
+[env]
+  KIT_ENV = "production"
+  KIT_DEMO = "false"
+  KIT_XERO_ENABLED = "false"
+  KIT_COOKIE_SECURE = "true"
+  KIT_CONFIG = "/opt/kit/config.example.json"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

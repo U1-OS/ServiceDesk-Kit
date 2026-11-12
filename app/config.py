@@ -1,0 +1,158 @@
+"""Buyer configuration. Branding and words come from one JSON file plus the environment."""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PLACEHOLDER_SECRETS = {
+    "",
+    "replace-me",
+    "changeme",
+    "replace-with-a-unique-secret-at-least-32-chars",
+    "replace-me-for-any-shared-deploy",
+}
+
+
+@dataclass
+class Labels:
+    participant: str = "Client"
+    participant_plural: str = "Clients"
+    level: str = "Service"
+    session: str = "Appointment"
+    session_plural: str = "Appointments"
+    family: str = "Client"
+    staff: str = "Staff"
+    manager: str = "Manager"
+    owner: str = "Owner"
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "participant": self.participant,
+            "participant_plural": self.participant_plural,
+            "level": self.level,
+            "session": self.session,
+            "session_plural": self.session_plural,
+            "family": self.family,
+            "staff": self.staff,
+            "manager": self.manager,
+            "owner": self.owner,
+        }
+
+
+@dataclass
+class Settings:
+    business_name: str
+    tagline: str
+    logo: str
+    colours: dict
+    contact: dict
+    currency: str
+    timezone: str
+    labels: Labels
+    xero_enabled: bool
+    xero_client_id: str
+    xero_client_secret: str
+    database_url: str
+    sqlite_path: Path
+    session_secret: str
+    demo: bool
+    environment: str
+    cookie_secure: bool
+    data_key: str
+    password_iterations: int = 600_000
+    config_path: Path = field(default=ROOT / "config.example.json")
+
+    def public_config(self) -> dict:
+        return {
+            "business_name": self.business_name,
+            "tagline": self.tagline,
+            "logo": self.logo,
+            "colours": self.colours,
+            "contact": self.contact,
+            "currency": self.currency,
+            "timezone": self.timezone,
+            "labels": self.labels.as_dict(),
+            "xero_enabled": self.xero_enabled,
+            "demo": self.demo,
+        }
+
+
+def _flag(name: str, default: str = "false") -> bool:
+    return os.environ.get(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _data_key(environment: str, secret: str, generated_session_secret: bool, sqlite_path: Path) -> str:
+    explicit = os.environ.get("KIT_DATA_KEY", "").strip()
+    if environment == "production":
+        if explicit in PLACEHOLDER_SECRETS or len(explicit) < 32:
+            raise RuntimeError("Set KIT_DATA_KEY to a unique value of at least 32 characters and keep a backup. It encrypts care notes.")
+        return explicit
+    if explicit and explicit not in PLACEHOLDER_SECRETS and len(explicit) >= 16:
+        return explicit
+    if secret and not generated_session_secret:
+        return "derived-from-session:" + secret
+    key_path = sqlite_path.with_name(sqlite_path.name + ".data-key")
+    if key_path.is_file():
+        stored = key_path.read_text().strip()
+        if len(stored) >= 16:
+            return stored
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    generated = secrets.token_urlsafe(32)
+    key_path.write_text(generated + "\n")
+    try:
+        key_path.chmod(0o600)
+    except OSError:
+        pass
+    return generated
+
+
+def load_settings() -> Settings:
+    config_path = Path(os.environ.get("KIT_CONFIG", ROOT / "config.example.json"))
+    if not config_path.is_file():
+        raise RuntimeError(f"Config file not found: {config_path}")
+    raw = json.loads(config_path.read_text())
+    labels = Labels(**{**Labels().as_dict(), **(raw.get("labels") or {})})
+    environment = os.environ.get("KIT_ENV", "development").strip().lower()
+    demo = _flag("KIT_DEMO", "false")
+    if environment == "production" and demo:
+        raise RuntimeError("Demo mode cannot run when KIT_ENV=production")
+    secret = os.environ.get("KIT_SESSION_SECRET", "")
+    generated_session_secret = False
+    if environment == "production" or not demo:
+        if secret in PLACEHOLDER_SECRETS or len(secret) < 32:
+            raise RuntimeError("Set KIT_SESSION_SECRET to a unique value of at least 32 characters")
+    elif secret in PLACEHOLDER_SECRETS:
+        secret = secrets.token_urlsafe(32)
+        generated_session_secret = True
+    xero_enabled = _flag("KIT_XERO_ENABLED", "true" if raw.get("xero_enabled") else "false")
+    database_url = os.environ.get("KIT_DATABASE_URL") or os.environ.get("DATABASE_URL") or ""
+    sqlite_path = Path(os.environ.get("KIT_SQLITE_PATH", ROOT / "data" / "portal.db"))
+    iterations = int(os.environ.get("KIT_PASSWORD_ITERATIONS", "600000"))
+    if iterations < 100_000 and environment == "production":
+        raise RuntimeError("Production password hashing must use at least 100000 iterations")
+    return Settings(
+        business_name=os.environ.get("KIT_BUSINESS_NAME", raw.get("business_name") or "Lesson Studio"),
+        tagline=raw.get("tagline") or "",
+        logo=raw.get("logo") or "/static/logo.svg",
+        colours=raw.get("colours") or {},
+        contact=raw.get("contact") or {},
+        currency=os.environ.get("KIT_CURRENCY", raw.get("currency") or "AUD"),
+        timezone=os.environ.get("KIT_TIMEZONE", raw.get("timezone") or "UTC"),
+        labels=labels,
+        xero_enabled=xero_enabled,
+        xero_client_id=os.environ.get("KIT_XERO_CLIENT_ID", ""),
+        xero_client_secret=os.environ.get("KIT_XERO_CLIENT_SECRET", ""),
+        database_url=database_url,
+        sqlite_path=sqlite_path,
+        session_secret=secret,
+        demo=demo,
+        environment=environment,
+        cookie_secure=_flag("KIT_COOKIE_SECURE", "true" if environment == "production" else "false"),
+        data_key=_data_key(environment, secret, generated_session_secret, sqlite_path),
+        password_iterations=iterations,
+        config_path=config_path,
+    )
