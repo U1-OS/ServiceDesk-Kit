@@ -1,0 +1,126 @@
+"""Outbound email queue with an optional SMTP transport, plus an SMS hook.
+
+Messages are always written to the queue first. When SMTP is not configured,
+email stays queued and nothing is sent. SMS stays queued until the process
+attaches ``app.state.sms_transport``, a callable ``(phone, body) -> None``.
+"""
+from __future__ import annotations
+
+import smtplib
+from email.message import EmailMessage
+
+from .security import now_iso
+
+
+class Mailer:
+    def __init__(self, settings, transport=None):
+        self.settings = settings
+        self.transport = transport
+
+    def configured(self) -> bool:
+        return bool(self.settings.smtp_host and self.settings.smtp_from)
+
+    def deliver(self, message: dict) -> None:
+        payload = {
+            "from": self.settings.smtp_from,
+            "to": message["to_address"],
+            "subject": message["subject"],
+            "body": message["body"],
+        }
+        if self.transport is not None:
+            self.transport(payload)
+            return
+        _smtp_send(self.settings, payload)
+
+
+def enqueue(conn, *, channel: str, kind: str, to_address: str, subject: str, body: str, booking_id: int | None, scheduled_for: str) -> int:
+    if channel not in {"email", "sms"}:
+        raise ValueError("channel")
+    return conn.execute(
+        """INSERT INTO outbound_messages(channel,kind,to_address,subject,body,status,booking_id,scheduled_for,created_at,detail)
+           VALUES(?,?,?,?,?,'queued',?,?,?,'')""",
+        (channel, kind, to_address, subject, body, booking_id, scheduled_for, now_iso()),
+    ).lastrowid
+
+
+def skip_queued(conn, booking_id: int, detail: str) -> None:
+    conn.execute(
+        "UPDATE outbound_messages SET status='skipped', detail=? WHERE booking_id=? AND status='queued'",
+        (detail[:500], booking_id),
+    )
+
+
+def process_due(conn, mailer: Mailer, sms_transport, now: str | None = None) -> dict:
+    moment = now or now_iso()
+    rows = conn.execute(
+        """SELECT * FROM outbound_messages
+           WHERE status='queued' AND scheduled_for<=?
+           ORDER BY id""",
+        (moment,),
+    ).fetchall()
+    sent = failed = email_held = sms_held = 0
+    for row in rows:
+        if row["channel"] == "email":
+            if not mailer.configured():
+                email_held += 1
+                continue
+            try:
+                mailer.deliver(row)
+            except Exception as exc:
+                failed += 1
+                conn.execute(
+                    "UPDATE outbound_messages SET status='failed', detail=? WHERE id=?",
+                    (str(exc)[:200], row["id"]),
+                )
+                continue
+            sent += 1
+            conn.execute(
+                "UPDATE outbound_messages SET status='sent', sent_at=?, detail='' WHERE id=?",
+                (moment, row["id"]),
+            )
+            continue
+        if sms_transport is None:
+            sms_held += 1
+            continue
+        try:
+            sms_transport(row["to_address"], row["body"])
+        except Exception as exc:
+            failed += 1
+            conn.execute(
+                "UPDATE outbound_messages SET status='failed', detail=? WHERE id=?",
+                (str(exc)[:200], row["id"]),
+            )
+            continue
+        sent += 1
+        conn.execute(
+            "UPDATE outbound_messages SET status='sent', sent_at=?, detail='' WHERE id=?",
+            (moment, row["id"]),
+        )
+    parts = []
+    if sent:
+        parts.append(f"Sent {sent}.")
+    if email_held and sent == 0:
+        parts.append("No mailer configured. Nothing was sent.")
+    elif email_held:
+        parts.append("Email stayed queued because no mailer is configured.")
+    if sms_held:
+        parts.append("SMS stayed queued until a provider is attached.")
+    if failed:
+        parts.append(f"Failed {failed}.")
+    if not parts:
+        parts.append("Nothing was due.")
+    return {"sent": sent, "held": email_held + sms_held, "failed": failed, "delivery": " ".join(parts)}
+
+
+def _smtp_send(settings, message: dict) -> None:
+    email = EmailMessage()
+    email["From"] = message["from"]
+    email["To"] = message["to"]
+    email["Subject"] = message["subject"]
+    email.set_content(message["body"])
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as client:
+        if settings.smtp_tls:
+            client.starttls()
+        if settings.smtp_username:
+            client.login(settings.smtp_username, settings.smtp_password)
+        client.send_message(email)

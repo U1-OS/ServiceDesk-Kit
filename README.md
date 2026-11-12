@@ -29,6 +29,11 @@ Pictures are not included yet. See [docs/screenshots/README.md](docs/screenshots
 - In-app notices publish immediately. Email notices stay held until a manager approves them, and this kit does not send mail by itself.
 - Invoices are drafted, approved, and only then sent.
 - Xero is off unless you enable it. The portal still drafts, approves, and issues invoices with no accounting provider.
+- Public self-booking into open times, with an owner-set cancel window and a cancellation / no-show policy. A full time is refused. Standing confirmed places still hold a seat every week.
+- Booking confirmations and reminders are queued. Email is sent only when SMTP is configured. SMS stays queued until a provider is attached.
+- Session packs and memberships. Attendance spends one credit, the balance shows in the client portal, and a low balance is flagged.
+- Intake forms and waivers, with a field pack for each business type. When a form is required, a client account completes it before the first portal booking.
+- Optional deposits and payment links. Off by default. Use a Stripe Payment Link or a plain pay-by-bank link. Card numbers are rejected and never stored.
 - Health and audit for the owner and manager.
 - A first-run wizard when the database has no accounts, plus one-click demo sign-in while demo mode is on. Demo mode refuses to run in production.
 
@@ -81,6 +86,12 @@ Environment variables override the file for secrets and switches:
 | `KIT_DATABASE_URL` or `DATABASE_URL` | PostgreSQL URL. When set, SQLite is not used. |
 | `KIT_XERO_ENABLED` | `false` by default. |
 | `KIT_XERO_CLIENT_ID` / `KIT_XERO_CLIENT_SECRET` | Buyer credentials. Leave empty until Xero is wanted. |
+| `KIT_SMTP_HOST` / `KIT_SMTP_PORT` / `KIT_SMTP_FROM` | Leave the host empty to keep mail queued. Nothing is sent until a host and from address are set. |
+| `KIT_SMTP_USERNAME` / `KIT_SMTP_PASSWORD` / `KIT_SMTP_TLS` | Optional SMTP login. `KIT_SMTP_TLS` defaults to true. |
+| `KIT_PAYMENTS_ENABLED` | `false` by default. Bookings and invoices work with no payment step. |
+| `KIT_PAYMENT_MODE` | `off`, `stripe`, or `link`. |
+| `KIT_STRIPE_PAYMENT_LINK` | An https Payment Link created in Stripe. The portal does not call Stripe and does not take card details. |
+| `KIT_PAYMENT_LINK` / `KIT_PAYMENT_INSTRUCTIONS` | Plain https link and a pay-by-bank note, used when mode is `link`. |
 | `KIT_COOKIE_SECURE` | Set `true` behind HTTPS. |
 | `KIT_BUSINESS_NAME`, `KIT_CURRENCY`, `KIT_TIMEZONE` | Optional overrides. |
 
@@ -93,6 +104,18 @@ Leave `KIT_XERO_ENABLED=false`. Invoices still move from draft, to approved, to 
 Turn it on only after you have the buyer's Xero app credentials. Sending is a separate step from approval: `POST /api/invoices/{id}/send` returns an error until the invoice is approved. The kit does not call Xero's network API by itself. Attach a transport on `app.state.xero` that accepts the approved invoice and the family contact and returns `{"provider_id": "..."}`. That keeps the provider replaceable and keeps unapproved invoices out of the accounting system.
 
 If Xero is enabled but no transport or credentials are attached, send is refused and the local invoice stays approved.
+
+## Booking, mail, credits, intake and payments
+
+Open times come from active services. Each upcoming date shows the seats left after confirmed term places and dated bookings. The public page can book a free seat. A client who already has an account can book the same times after sign-in. The owner sets the cancel window in hours, the reminder lead time, and the cancellation and no-show text under Settings. Clients can cancel until that window closes. Staff can cancel later, mark the visit attended, or record a no-show.
+
+Creating a booking queues a confirmation and a reminder. `POST /api/outbound/process` sends email that is due when `KIT_SMTP_HOST` and `KIT_SMTP_FROM` are set. Otherwise the rows stay `queued` and the response says nothing was sent. SMS rows use the same queue. Attach `app.state.sms_transport` to a callable `(phone, body)` when an SMS provider is ready. Until then those rows stay queued.
+
+Packs and memberships are a balance of sessions. Recording one does not require a payment. If you pass an amount, the portal also drafts an invoice. Marking someone present or late spends one credit from the oldest active pack. Changing that mark to absent or excused puts the credit back. The client portal shows the balance and a low-balance warning.
+
+The first-run wizard installs an intake form for the chosen business type and requires it before that account's first portal booking. Owners can change the fields, the waiver text, and whether it is required. Answers are encrypted at rest, same as private notes. Public booking by someone who does not yet have an account is not blocked by that form.
+
+Payments stay off until `KIT_PAYMENTS_ENABLED=true`. Stripe mode stores only the Payment Link URL you created in Stripe. Link mode stores an https address and a pay-by-bank note. A deposit on a booking is copied from the booking settings only while payments are on. The portal rejects values that look like card numbers.
 
 ## Deploy
 
@@ -149,6 +172,6 @@ After the split, the new repository root is this folder. Install, configure, and
 
 - Replace `LICENSE` before any sale or public distribution. It is a placeholder on purpose. It is not a commercial licence and not an open-source licence.
 - Add the screenshots listed in `docs/screenshots/README.md`.
-- Choose a mail provider if approved email notices should actually leave the building. They stay queued until then.
+- Approved email notices still wait for a mail provider of their own. Booking mail uses the SMTP settings above and stays queued when those settings are empty.
 - Add field encryption only if you replace the included note encryption. Private notes and authenticator secrets are encrypted at rest with `KIT_DATA_KEY` (or a key file in local demo). Back up that key with the database. Changing it makes existing notes unreadable.
 - Connect the Xero transport with the buyer's own app, or leave the integration off.

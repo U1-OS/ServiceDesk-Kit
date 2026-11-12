@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .crypto import encrypt_text, fernet_for
 from .db import audit
+from .intake import install_defaults, store_submission, active_template
 from .security import now_iso, password_hash
 
 DEMO_PASSWORD = "DemoPortal!26"
@@ -99,6 +100,23 @@ def seed_if_empty(db, settings) -> bool:
                VALUES(?,?,?,'draft',?,?)""",
             (family, "November term, two classes a week", 48000, owner, created),
         )
+        pack_id = conn.execute(
+            """INSERT INTO credit_packs(family_id,name,kind,sessions_total,sessions_remaining,low_balance_at,status,invoice_id,created_by,created_at)
+               VALUES(?,?,?,?,?,?, 'active', NULL, ?, ?)""",
+            (family, "8 session pack", "pack", 8, 2, 2, owner, created),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO credit_ledger(pack_id,delta,reason,actor_id,created_at) VALUES(?,?,?,?,?)",
+            (pack_id, 8, "recorded", owner, created),
+        )
+        install_defaults(conn, "general", required=False)
+        template = active_template(conn, "general")
+        if template:
+            store_submission(
+                conn, template=template, family_id=family, participant_id=leo,
+                answers={"phone": "+61 400 000 001", "emergency_contact": "Avery Shah", "goals": "A weekly time that fits after school."},
+                waiver_accepted=True, seal=lambda value: encrypt_text(cipher, value),
+            )
         conn.execute(
             """INSERT INTO lesson_logs(class_id,occurrence_date,instructor_id,present,late,absent,excused,updated_at)
                VALUES(?,?,?,?,?,?,?,?)""",

@@ -29,6 +29,11 @@ def make_client(tmp_path_factory, monkeypatch):
         monkeypatch.setenv("KIT_PASSWORD_ITERATIONS", "120000")
         monkeypatch.delenv("KIT_DATABASE_URL", raising=False)
         monkeypatch.delenv("DATABASE_URL", raising=False)
+        for name in (
+            "KIT_SMTP_HOST", "KIT_SMTP_PORT", "KIT_SMTP_USERNAME", "KIT_SMTP_PASSWORD", "KIT_SMTP_FROM", "KIT_SMTP_TLS",
+            "KIT_PAYMENTS_ENABLED", "KIT_PAYMENT_MODE", "KIT_PAYMENT_LINK", "KIT_PAYMENT_INSTRUCTIONS", "KIT_STRIPE_PAYMENT_LINK",
+        ):
+            monkeypatch.delenv(name, raising=False)
         for key, value in env.items():
             monkeypatch.setenv(key, value)
         from app.main import create_app
