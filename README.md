@@ -34,6 +34,7 @@ Pictures are not included yet. See [docs/screenshots/README.md](docs/screenshots
 - Session packs and memberships. Attendance spends one credit, the balance shows in the client portal, and a low balance is flagged.
 - Intake forms and waivers, with a field pack for each business type. When a form is required, a client account completes it before the first portal booking.
 - Optional deposits and payment links. Off by default. Use a Stripe Payment Link or a plain pay-by-bank link. Card numbers are rejected and never stored.
+- Languages: English, Spanish, French, German, Brazilian Portuguese and simplified Chinese. A signed-in language choice wins over the browser, which wins over the business default. Wording packs follow the active language.
 - Health and audit for the owner and manager.
 - A first-run wizard when the database has no accounts, plus one-click demo sign-in while demo mode is on. Demo mode refuses to run in production.
 
@@ -93,6 +94,7 @@ Environment variables override the file for secrets and switches:
 | `KIT_STRIPE_PAYMENT_LINK` | An https Payment Link created in Stripe. The portal does not call Stripe and does not take card details. |
 | `KIT_PAYMENT_LINK` / `KIT_PAYMENT_INSTRUCTIONS` | Plain https link and a pay-by-bank note, used when mode is `link`. |
 | `KIT_COOKIE_SECURE` | Set `true` behind HTTPS. |
+| `KIT_DEFAULT_LOCALE` | Fallback language before setup saves one. `en`, `es`, `fr`, `de`, `pt` (Brazilian Portuguese) or `zh-Hans`. |
 | `KIT_BUSINESS_NAME`, `KIT_CURRENCY`, `KIT_TIMEZONE` | Optional overrides. |
 
 Production will not start with demo mode, a short secret, or a placeholder secret.
@@ -116,6 +118,16 @@ Packs and memberships are a balance of sessions. Recording one does not require 
 The first-run wizard installs an intake form for the chosen business type and requires it before that account's first portal booking. Owners can change the fields, the waiver text, and whether it is required. Answers are encrypted at rest, same as private notes. Public booking by someone who does not yet have an account is not blocked by that form.
 
 Payments stay off until `KIT_PAYMENTS_ENABLED=true`. Stripe mode stores only the Payment Link URL you created in Stripe. Link mode stores an https address and a pay-by-bank note. A deposit on a booking is copied from the booking settings only while payments are on. The portal rejects values that look like card numbers.
+
+## Languages
+
+Catalogs live in `static/i18n/`. English (`en.json`) is the source. Spanish, French, German, Brazilian Portuguese (`pt.json`) and simplified Chinese (`zh-Hans.json`) are machine translations. Review them before a sale. Each file has `"review": "machine"` except English, which is `"review": "source"`.
+
+Add a language by copying `en.json`, translating every key, and adding the code to `LOCALES` in `app/i18n.py` and `ALIASES` in both `app/i18n.py` and `static/i18n.js`. `python scripts/check_i18n.py` fails if a catalog is missing a key, has an extra key, or if the code calls a key that is not in English.
+
+The active language is chosen in this order: the language saved on the account, the language chosen in the header (stored in the `portal_locale` cookie), the browser `Accept-Language` header, then the business default. Setup and Settings store the business locale, country, currency, time zone, week start, date style and tax label. Times are stored in UTC and shown in the business time zone, or in a personal time zone when the account has one. Wording packs (client, service, appointment and the other business types) are translated in every catalog.
+
+The layout uses logical CSS properties so a future right-to-left language can be added without flipping every rule by hand. No right-to-left language is included yet.
 
 ## Deploy
 
@@ -145,6 +157,7 @@ Render example: use `render.yaml` and `./scripts/deploy.sh render`. The command 
 ```sh
 python -m pip install -r requirements-dev.txt
 python scripts/check_unbranded.py
+python scripts/check_i18n.py
 python -m pytest tests -q
 ```
 
