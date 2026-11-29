@@ -2,7 +2,7 @@
 # In the dashboard, set KIT_SESSION_SECRET and KIT_DATABASE_URL as secrets.
 services:
   - type: web
-    name: lesson-portal
+    name: service-portal-change-me
     runtime: docker
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
