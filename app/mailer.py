@@ -119,6 +119,12 @@ def _smtp_send(settings, message: dict) -> None:
     email["To"] = message["to"]
     email["Subject"] = message["subject"]
     email.set_content(message["body"])
+    if getattr(settings, "smtp_ssl", False):
+        with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=20) as client:
+            if settings.smtp_username:
+                client.login(settings.smtp_username, settings.smtp_password)
+            client.send_message(email)
+        return
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as client:
         if settings.smtp_tls:
             client.starttls()

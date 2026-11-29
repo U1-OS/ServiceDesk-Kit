@@ -74,6 +74,21 @@ class Settings:
     environment: str
     cookie_secure: bool
     data_key: str
+    smtp_ssl: bool = False
+    sms_provider: str = "off"
+    sms_channel: str = "sms"
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from: str = ""
+    sms_webhook_url: str = ""
+    sms_webhook_secret: str = ""
+    outbound_interval_seconds: int = 60
+    public_url: str = ""
+    xero_redirect_uri: str = ""
+    xero_account_code: str = "200"
+    xero_tax_type_taxable: str = ""
+    xero_tax_type_free: str = ""
+    xero_invoice_status: str = "DRAFT"
     password_iterations: int = 600_000
     config_path: Path = field(default=ROOT / "config.example.json")
 
@@ -152,6 +167,20 @@ def load_settings() -> Settings:
     database_url = os.environ.get("KIT_DATABASE_URL") or os.environ.get("DATABASE_URL") or ""
     sqlite_path = Path(os.environ.get("KIT_SQLITE_PATH", ROOT / "data" / "portal.db"))
     iterations = int(os.environ.get("KIT_PASSWORD_ITERATIONS", "600000"))
+    sms_provider = os.environ.get("KIT_SMS_PROVIDER", "off").strip().lower()
+    if sms_provider not in {"off", "twilio", "webhook"}:
+        sms_provider = "off"
+    sms_channel = os.environ.get("KIT_SMS_CHANNEL", "sms").strip().lower()
+    if sms_channel not in {"sms", "whatsapp"}:
+        sms_channel = "sms"
+    try:
+        interval = max(0, int(os.environ.get("KIT_OUTBOUND_INTERVAL_SECONDS", "60")))
+    except ValueError:
+        interval = 60
+    public_url = os.environ.get("KIT_PUBLIC_URL", "").strip().rstrip("/")
+    xero_status = os.environ.get("KIT_XERO_INVOICE_STATUS", "DRAFT").strip().upper()
+    if xero_status not in {"DRAFT", "SUBMITTED", "AUTHORISED"}:
+        xero_status = "DRAFT"
     if iterations < 100_000 and environment == "production":
         raise RuntimeError("Production password hashing must use at least 100000 iterations")
     return Settings(
@@ -184,6 +213,21 @@ def load_settings() -> Settings:
         environment=environment,
         cookie_secure=_flag("KIT_COOKIE_SECURE", "true" if environment == "production" else "false"),
         data_key=_data_key(environment, secret, generated_session_secret, sqlite_path),
+        smtp_ssl=_flag("KIT_SMTP_SSL", "true" if smtp_port == 465 else "false"),
+        sms_provider=sms_provider,
+        sms_channel=sms_channel,
+        twilio_account_sid=os.environ.get("KIT_TWILIO_ACCOUNT_SID", "").strip(),
+        twilio_auth_token=os.environ.get("KIT_TWILIO_AUTH_TOKEN", "").strip(),
+        twilio_from=os.environ.get("KIT_TWILIO_FROM", "").strip(),
+        sms_webhook_url=os.environ.get("KIT_SMS_WEBHOOK_URL", "").strip(),
+        sms_webhook_secret=os.environ.get("KIT_SMS_WEBHOOK_SECRET", ""),
+        outbound_interval_seconds=interval,
+        public_url=public_url,
+        xero_redirect_uri=os.environ.get("KIT_XERO_REDIRECT_URI", "").strip() or (public_url + "/xero/callback" if public_url else ""),
+        xero_account_code=os.environ.get("KIT_XERO_ACCOUNT_CODE", "200").strip() or "200",
+        xero_tax_type_taxable=os.environ.get("KIT_XERO_TAX_TYPE_TAXABLE", "").strip(),
+        xero_tax_type_free=os.environ.get("KIT_XERO_TAX_TYPE_FREE", "").strip(),
+        xero_invoice_status=xero_status,
         password_iterations=iterations,
         config_path=config_path,
     )
