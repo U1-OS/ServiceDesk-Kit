@@ -937,30 +937,33 @@ def create_app():
 
     @app.get("/api/roster")
     def roster(user: dict = Depends(staff_or_management)):
+        from .books import staffing
         with database.session() as conn:
+            staffing.ensure_employee_codes(conn)
             if user["role"] == "staff":
                 rows = conn.execute(
-                    "SELECT r.*, u.first_name AS staff_first_name, u.last_name AS staff_last_name, u.role AS staff_role "
-                    "FROM rosters r LEFT JOIN users u ON u.id=r.staff_id "
+                    "SELECT r.*, u.first_name AS staff_first_name, u.last_name AS staff_last_name, u.role AS staff_role, "
+                    "p.employee_code AS staff_code "
+                    "FROM rosters r LEFT JOIN users u ON u.id=r.staff_id LEFT JOIN staff_profiles p ON p.user_id=r.staff_id "
                     "WHERE r.staff_id=? AND r.status='published' ORDER BY r.shift_date, r.start_time",
                     (user["id"],),
                 ).fetchall()
-                staff = []
+                staff = [w for w in staffing.list_workers(conn) if w["id"] == user["id"]]
+                leave = staffing.list_leave(conn, staff_id=user["id"])
             else:
                 rows = conn.execute(
-                    "SELECT r.*, u.first_name AS staff_first_name, u.last_name AS staff_last_name, u.role AS staff_role "
-                    "FROM rosters r LEFT JOIN users u ON u.id=r.staff_id "
+                    "SELECT r.*, u.first_name AS staff_first_name, u.last_name AS staff_last_name, u.role AS staff_role, "
+                    "p.employee_code AS staff_code "
+                    "FROM rosters r LEFT JOIN users u ON u.id=r.staff_id LEFT JOIN staff_profiles p ON p.user_id=r.staff_id "
                     "ORDER BY r.shift_date, r.start_time, r.id"
                 ).fetchall()
-                staff = conn.execute(
-                    "SELECT id, first_name, last_name, role FROM users "
-                    "WHERE active=1 AND role IN ('owner','manager','staff') ORDER BY first_name, last_name"
-                ).fetchall()
+                staff = staffing.list_workers(conn)
+                leave = staffing.list_leave(conn)
             open_clock = conn.execute(
                 "SELECT id, clock_in FROM time_entries WHERE staff_id=? AND clock_out IS NULL ORDER BY id DESC LIMIT 1",
                 (user["id"],),
             ).fetchone()
-        return {"shifts": rows, "staff": staff, "clocked_in": open_clock}
+        return {"shifts": rows, "staff": staff, "leave": leave, "clocked_in": open_clock}
 
     @app.post("/api/roster")
     def create_shift(payload: RosterIn, user: dict = Depends(management)):

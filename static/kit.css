@@ -2411,3 +2411,197 @@ body[data-role="public"] .topbar {
   gap: 12px;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
 }
+
+/* ==========================================================================
+   V5.3 Worker Profiles Directory & Visual Weekly Staff Roster Calendar
+   ========================================================================== */
+.worker-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+}
+.worker-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  box-shadow: var(--elev-1);
+}
+.worker-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.worker-avatar-wrap {
+  position: relative;
+  flex: none;
+}
+.worker-avatar-wrap .avatar,
+.worker-avatar-wrap .bk-face {
+  width: 52px;
+  height: 52px;
+  font-size: 16px;
+}
+.worker-photo-btn {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-solid);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: var(--elev-1);
+}
+.worker-photo-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.worker-photo-btn svg { width: 12px; height: 12px; }
+.worker-title { min-width: 0; flex: 1; }
+.worker-title h3 { margin: 0; font-size: 0.95rem; font-weight: 650; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.emp-code {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  color: var(--primary-text);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.worker-sub { font-size: var(--text-xs); color: var(--muted); margin-top: 2px; }
+.worker-meta {
+  display: grid;
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-xs);
+}
+.worker-meta div { display: flex; justify-content: space-between; gap: 10px; }
+.worker-meta span { color: var(--muted); }
+.worker-meta strong { color: var(--ink); font-weight: 560; text-align: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.worker-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; }
+
+/* Weekly Staff Roster Calendar Matrix */
+.roster-cal-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.roster-week-nav { display: inline-flex; align-items: center; gap: 6px; }
+.roster-week-label { font-family: var(--font-display); font-size: 0.95rem; font-weight: 650; margin-inline: 8px; }
+.roster-cal-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+.roster-cal {
+  width: 100%;
+  min-width: 820px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.roster-cal th, .roster-cal td {
+  border-bottom: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
+  vertical-align: top;
+  padding: 8px;
+}
+.roster-cal th:last-child, .roster-cal td:last-child { border-inline-end: 0; }
+.roster-cal tr:last-child td { border-bottom: 0; }
+.roster-cal thead th {
+  background: var(--surface-2);
+  text-align: center;
+  padding: 10px 6px;
+  font-size: var(--text-xs);
+  font-weight: 650;
+  color: var(--muted);
+}
+.roster-cal thead th.is-today {
+  background: color-mix(in srgb, var(--primary) 10%, var(--surface-2));
+  color: var(--primary-text);
+}
+.roster-cal thead th:first-child { width: 196px; text-align: start; padding-inline-start: 12px; }
+.roster-cal td.cal-worker {
+  background: var(--surface-solid);
+  padding: 10px 12px;
+}
+.cal-worker-box { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.cal-worker-box > div { min-width: 0; display: grid; gap: 2px; }
+.cal-worker-box b { font-size: var(--text-xs); font-weight: 640; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-cell { display: grid; gap: 5px; min-height: 54px; }
+.cal-shift {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--success) 35%, var(--line));
+  background: var(--success-bg);
+  color: var(--ink);
+  font-size: 11.5px;
+}
+.cal-shift.is-draft {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--warning) 55%, var(--line));
+  background: var(--warning-bg);
+}
+.cal-shift b { font-family: var(--mono); font-size: 11px; font-weight: 700; }
+.cal-shift small { font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
+.cal-shift-pub {
+  border: 0;
+  background: var(--primary);
+  color: #fff;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.cal-leave {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 650;
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+}
+.cal-leave.is-annual {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary-text);
+  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+}
+.cal-leave.is-pending {
+  border-style: dashed;
+  background: var(--warning-bg);
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+}
+.cal-add {
+  width: 100%;
+  min-height: 24px;
+  border: 1px dashed transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 13px;
+  cursor: pointer;
+  opacity: 0.35;
+  transition: opacity var(--fast), border-color var(--fast), background var(--fast), color var(--fast);
+}
+.cal-cell:hover .cal-add, .cal-add:focus-visible {
+  opacity: 1;
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  color: var(--primary-text);
+}

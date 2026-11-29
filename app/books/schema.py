@@ -111,6 +111,28 @@ CREATE TABLE IF NOT EXISTS catalog_items (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_catalog_active ON catalog_items(active, name);
+CREATE TABLE IF NOT EXISTS staff_profiles (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id),
+  employee_code TEXT NOT NULL UNIQUE,
+  date_of_birth TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  job_title TEXT NOT NULL DEFAULT '',
+  emergency_contact TEXT NOT NULL DEFAULT '',
+  hourly_rate_cents INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS staff_leave (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  staff_id INTEGER NOT NULL REFERENCES users(id),
+  leave_type TEXT NOT NULL CHECK (leave_type IN ('annual','sick','personal','unpaid')),
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','declined')),
+  reviewed_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_staff_leave_dates ON staff_leave(start_date, end_date, staff_id);
 """
 
 

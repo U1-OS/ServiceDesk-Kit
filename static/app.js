@@ -220,7 +220,7 @@ function navItems() {
   const items = [["home", t("nav.home")], ["people", label("participant_plural")], ["schedule", t("nav.schedule")], ["enrolments", t("nav.bookings")]];
   if (role !== "staff") items.push(["credits", t("nav.credits")]);
   items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
-  if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["safety", t("nav.safety")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
+  if (role !== "family") items.push(["staff", t("nav.staff")], ["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["safety", t("nav.safety")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
   if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["security", t("nav.security")]);
   if (role === "staff") items.push(["security", t("nav.security")]);
   if ((role === "owner" || role === "manager") && state.onboarding && !state.onboarding.finished) items.unshift(["guide", t("nav.guide")]);
@@ -718,7 +718,7 @@ function setupView() {
 
 const NAV_SECTIONS = () => [
   [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
-  [t("nav.sectionTeam"), ["roster", "attendance", "notes", "safety", "log", "enquiries"]],
+  [t("nav.sectionTeam"), ["staff", "roster", "attendance", "notes", "safety", "log", "enquiries"]],
   [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "statement", "settings", "security", "brand", "audit"]],
   [t("nav.sectionBooks"), ["treasury", "chasing", "expenses", "bank", "tax"]],
 ];
@@ -883,7 +883,7 @@ async function render() {
     app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
     wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
   }
-  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, safety: safetyView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
+  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, staff: staffView, roster: rosterView, attendance: attendanceView, notes: notesView, safety: safetyView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
   try {
     await (views[state.view] || homeView)();
   } catch (err) {
@@ -1230,19 +1230,195 @@ function shiftHours(start, end) {
   return `${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)}h`;
 }
 
+async function staffView() {
+  const data = await api("/api/staff");
+  const workers = data.workers || [];
+  const manage = Boolean(data.can_manage);
+
+  const openWorkerModal = (w = null) => {
+    playSound("tap");
+    const isEdit = Boolean(w);
+    openDialog(`<h2>${esc(isEdit ? `${t("staff.editWorker")} (${w.employee_code})` : t("staff.addWorker"))}</h2>
+      <div class="grid-2">
+        <label class="field">${esc(t("staff.firstName"))}<input class="input" name="first_name" value="${esc(w?.first_name || "")}" maxlength="80" required></label>
+        <label class="field">${esc(t("staff.lastName"))}<input class="input" name="last_name" value="${esc(w?.last_name || "")}" maxlength="80"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" value="${esc(w?.email || "")}" required></label>
+        <label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel" value="${esc(w?.phone || "")}" maxlength="40"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("staff.dob"))}<input class="input" name="date_of_birth" type="date" value="${esc(w?.date_of_birth || "")}"></label>
+        <label class="field">${esc(t("staff.jobTitle"))}<input class="input" name="job_title" value="${esc(w?.job_title || "")}" maxlength="80" placeholder="e.g. Senior Coach, Reception"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("safety.emergencyContact"))}<input class="input" name="emergency_contact" value="${esc(w?.emergency_contact || "")}" maxlength="160"></label>
+        ${!isEdit ? `<label class="field">${esc(t("safety.personRole"))}<select class="input" name="role"><option value="staff">Staff</option><option value="manager">Manager</option></select></label>` : `<label class="field">${esc(t("staff.hourlyRate"))}<input class="input" name="hourly_rate" inputmode="decimal" value="${esc(centsToInput(w?.hourly_rate_cents || 0))}"></label>`}
+      </div>`,
+    async (f) => {
+      const payload = {
+        first_name: f.get("first_name"),
+        last_name: f.get("last_name") || "",
+        email: f.get("email"),
+        phone: f.get("phone") || "",
+        date_of_birth: f.get("date_of_birth") || "",
+        job_title: f.get("job_title") || "",
+        emergency_contact: f.get("emergency_contact") || "",
+        hourly_rate_cents: f.get("hourly_rate") ? toCents(f.get("hourly_rate")) : (w?.hourly_rate_cents || 0),
+      };
+      if (isEdit) {
+        await api(`/api/staff/${w.id}`, {method: "PUT", body: JSON.stringify(payload)});
+        toast(t("staff.updated"), "good");
+      } else {
+        payload.role = f.get("role") || "staff";
+        const created = await api("/api/staff", {method: "POST", body: JSON.stringify(payload)});
+        toast(`${t("staff.created")} (${created.employee_code})`, "good");
+      }
+      playSound("success");
+    });
+  };
+
+  const headActions = manage ? `<button class="button magic" type="button" id="add-worker-btn">${icon("plus")}<span>${esc(t("staff.addWorker"))}</span></button>` : "";
+  const cards = workers.map((w) => {
+    const fullName = `${w.first_name || ""} ${w.last_name || ""}`.trim();
+    const face = brandKit().face(w.id) || `<span class="avatar lg" data-tone="${(Number(w.id) || 0) % 6}">${esc(initials(w.first_name, w.last_name))}</span>`;
+    const canEdit = manage || w.id === state.session.user.id;
+    return `<article class="worker-card" data-worker-text="${esc(`${fullName} ${w.employee_code} ${w.email} ${w.phone} ${w.job_title}`.toLowerCase())}">
+      <div class="worker-head">
+        <div class="worker-avatar-wrap">${face}${canEdit ? `<label class="worker-photo-btn" title="${esc(t("staff.uploadPhoto"))}">${icon("plus")}<input type="file" accept="image/png,image/jpeg,image/webp" data-worker-photo="${w.id}"></label>` : ""}</div>
+        <div class="worker-title">
+          <h3><span>${esc(fullName)}</span><span class="emp-code">${esc(w.employee_code)}</span></h3>
+          <p class="worker-sub">${esc(w.job_title || (i18n.has(`role.${w.role}`) ? t(`role.${w.role}`) : w.role))}</p>
+        </div>
+      </div>
+      <div class="worker-meta">
+        <div><span>${esc(t("auth.email"))}</span><strong>${esc(w.email)}</strong></div>
+        <div><span>${esc(t("enquiry.phone"))}</span><strong>${esc(w.phone || "—")}</strong></div>
+        <div><span>${esc(t("staff.dob"))}</span><strong>${esc(w.date_of_birth ? formatDay(w.date_of_birth) : "—")}</strong></div>
+        <div><span>${esc(t("safety.emergencyContact"))}</span><strong>${esc(w.emergency_contact || "—")}</strong></div>
+      </div>
+      <div class="worker-actions">
+        ${canEdit ? `<button class="button sm secondary" type="button" data-edit-worker="${w.id}">${esc(t("staff.editWorker"))}</button>` : ""}
+        <button class="button sm ghost" type="button" data-view="roster">${icon("roster")}<span>${esc(t("nav.roster"))}</span></button>
+      </div>
+    </article>`;
+  }).join("");
+
+  app.innerHTML = shell(t("nav.staff"), `<div class="finance-bar">
+      <p class="micro">${esc(t("staff.intro"))}</p>
+      <label class="search-box">${icon("search")}<input type="search" id="worker-search" placeholder="${esc(t("staff.search"))}" aria-label="${esc(t("staff.search"))}"></label>
+    </div>
+    <div class="worker-grid">${cards || empty("staff.none")}</div>`, headActions);
+
+  app.querySelector("#add-worker-btn")?.addEventListener("click", () => openWorkerModal(null));
+  const byId = Object.fromEntries(workers.map((w) => [String(w.id), w]));
+  app.querySelectorAll("[data-edit-worker]").forEach((b) => b.addEventListener("click", () => openWorkerModal(byId[b.dataset.editWorker])));
+  app.querySelectorAll("[data-worker-photo]").forEach((inp) => inp.addEventListener("change", async () => {
+    const file = inp.files?.[0];
+    if (!file) return;
+    try {
+      const res = await fetch(`/api/users/${inp.dataset.workerPhoto}/avatar`, {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: {"Content-Type": file.type || "image/jpeg", "X-CSRF-Token": state.session?.csrf_token || ""},
+        body: file,
+      });
+      if (!res.ok) throw new Error(t("state.errorBody"));
+      playSound("success");
+      toast(t("staff.photoSaved"), "good");
+      await brandKit().ready(true);
+      render();
+    } catch (err) { playSound("error"); toast(err.message, "bad"); }
+  }));
+  app.querySelector("#worker-search")?.addEventListener("input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    app.querySelectorAll(".worker-card").forEach((card) => {
+      card.hidden = Boolean(q) && !(card.dataset.workerText || "").includes(q);
+    });
+  });
+}
+
+function startOfWeekIso(offsetWeeks = 0) {
+  const now = new Date();
+  const day = (now.getDay() + 6) % 7; // Monday = 0
+  const mon = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - day + offsetWeeks * 7));
+  return mon;
+}
+
 async function rosterView() {
   const data = await api("/api/roster");
   const manage = state.session.user.role !== "staff";
   const shifts = data.shifts || [];
   const staff = data.staff || [];
+  const leave = data.leave || [];
   const clocked = data.clocked_in || null;
   const publishedCount = shifts.filter((s) => s.status === "published").length;
   const draftCount = shifts.filter((s) => s.status === "draft").length;
-  const staffCount = staff.length || new Set(shifts.map((s) => s.staff_id).filter(Boolean)).size;
+  const pendingLeave = leave.filter((l) => l.status === "pending").length;
+  const weekOffset = state.rosterWeekOffset || 0;
+  const mon = startOfWeekIso(weekOffset);
+  const weekDays = Array.from({length: 7}, (_, idx) => {
+    const d = new Date(mon.getTime() + idx * 86400000);
+    return {
+      iso: d.toISOString().slice(0, 10),
+      day: new Intl.DateTimeFormat(i18n.locale(), {weekday: "short", timeZone: "UTC"}).format(d),
+      num: new Intl.DateTimeFormat(i18n.locale(), {day: "numeric", month: "short", timeZone: "UTC"}).format(d),
+    };
+  });
+  const todayIso = new Date().toISOString().slice(0, 10);
 
-  const headActions = manage
-    ? `${draftCount ? `<button class="button secondary" type="button" id="publish-all-shifts">${icon("check")}<span>${esc(t("roster.publishAll"))} (${draftCount})</span></button>` : ""}<button class="button magic" type="button" id="add-shift-btn">${icon("plus")}<span>${esc(t("roster.addShift"))}</span></button>`
-    : "";
+  const openShiftModal = (presetStaffId = "", presetDate = todayIso) => {
+    playSound("tap");
+    const staffOpts = staff.map((u) => `<option value="${u.id}" ${String(u.id) === String(presetStaffId) ? "selected" : ""}>${esc(u.employee_code || "")} · ${esc(`${u.first_name} ${u.last_name}`.trim())}</option>`).join("");
+    openDialog(`<h2>${esc(t("roster.addShift"))}</h2>
+      <label class="field">${esc(t("roster.staffMember"))}<select class="input" name="staff_id" required>${staffOpts}</select></label>
+      <label class="field">${esc(t("roster.date"))}<input class="input" name="shift_date" type="date" value="${esc(presetDate)}" required></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("roster.startTime"))}<input class="input" name="start_time" type="time" value="09:00" required></label>
+        <label class="field">${esc(t("roster.endTime"))}<input class="input" name="end_time" type="time" value="17:00" required></label>
+      </div>`,
+    async (f) => {
+      await api("/api/roster", {method: "POST", body: JSON.stringify({
+        staff_id: Number(f.get("staff_id")),
+        shift_date: f.get("shift_date"),
+        start_time: f.get("start_time"),
+        end_time: f.get("end_time"),
+      })});
+      playSound("success");
+      toast(t("roster.shiftAdded"), "good");
+    });
+  };
+
+  const openLeaveModal = () => {
+    playSound("tap");
+    const staffField = manage
+      ? `<label class="field">${esc(t("roster.staffMember"))}<select class="input" name="staff_id">${staff.map((u) => `<option value="${u.id}">${esc(u.employee_code || "")} · ${esc(`${u.first_name} ${u.last_name}`.trim())}</option>`).join("")}</select></label>`
+      : "";
+    openDialog(`<h2>${esc(t("leave.requestTitle"))}</h2>
+      ${staffField}
+      <label class="field">${esc(t("leave.type"))}<select class="input" name="leave_type"><option value="annual">${esc(t("leave.annual"))}</option><option value="sick">${esc(t("leave.sick"))}</option><option value="personal">${esc(t("leave.personal"))}</option><option value="unpaid">${esc(t("leave.unpaid"))}</option></select></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("leave.start"))}<input class="input" name="start_date" type="date" value="${todayIso}" required></label>
+        <label class="field">${esc(t("leave.end"))}<input class="input" name="end_date" type="date" value="${todayIso}" required></label>
+      </div>
+      <label class="field">${esc(t("leave.reason"))}<textarea class="textarea" name="reason" maxlength="400"></textarea></label>`,
+    async (f) => {
+      const body = {
+        leave_type: f.get("leave_type"),
+        start_date: f.get("start_date"),
+        end_date: f.get("end_date"),
+        reason: f.get("reason") || "",
+      };
+      if (manage && f.get("staff_id")) body.staff_id = Number(f.get("staff_id"));
+      await api("/api/leave", {method: "POST", body: JSON.stringify(body)});
+      playSound("success");
+      toast(t("leave.submitted"), "good");
+    });
+  };
+
+  const headActions = `<button class="button secondary" type="button" id="request-leave-btn">${icon("clock")}<span>${esc(t("leave.requestBtn"))}</span></button>
+    ${manage && draftCount ? `<button class="button secondary" type="button" id="publish-all-shifts">${icon("check")}<span>${esc(t("roster.publishAll"))} (${draftCount})</span></button>` : ""}
+    ${manage ? `<button class="button magic" type="button" id="add-shift-btn">${icon("plus")}<span>${esc(t("roster.addShift"))}</span></button>` : ""}`;
 
   const clockedTime = clocked?.clock_in ? new Intl.DateTimeFormat(i18n.locale(), {timeStyle: "short", timeZone: activeZone()}).format(new Date(clocked.clock_in)) : "";
   const clockBanner = `<section class="clock-banner ${clocked ? "is-in" : ""}">
@@ -1258,67 +1434,72 @@ async function rosterView() {
     ${metricCard({label: t("roster.totalShifts"), value: shifts.length, icon: "schedule"}, 0)}
     ${metricCard({label: t("status.published"), value: publishedCount, icon: "check"}, 1)}
     ${metricCard({label: t("finance.drafts"), value: draftCount, icon: "notes", alert: draftCount > 0}, 2)}
-    ${metricCard({label: t("roster.teamCount"), value: staffCount, icon: "people"}, 3)}
+    ${metricCard({label: t("leave.pendingCount"), value: pendingLeave, icon: "alert", alert: pendingLeave > 0}, 3)}
   </div>`;
 
-  const byDate = new Map();
-  shifts.forEach((s) => {
-    const key = s.shift_date || "";
-    if (!byDate.has(key)) byDate.set(key, []);
-    byDate.get(key).push(s);
-  });
-
-  const dayCards = [...byDate.entries()].map(([date, list]) => {
-    const rows = list.map((shift) => {
-      const fullName = `${shift.staff_first_name || ""} ${shift.staff_last_name || ""}`.trim() || `#${shift.staff_id || ""}`;
-      const dur = shiftHours(shift.start_time, shift.end_time);
-      const roleTag = shift.staff_role ? (i18n.has(`role.${shift.staff_role}`) ? t(`role.${shift.staff_role}`) : shift.staff_role) : "";
-      const avatar = manage && shift.staff_id
-        ? (brandKit().face(shift.staff_id) || `<span class="avatar sm" data-tone="${(Number(shift.staff_id) || 0) % 6}">${esc(initials(shift.staff_first_name, shift.staff_last_name))}</span>`)
-        : `<span class="avatar sm" data-tone="${(Number(shift.staff_id) || 0) % 6}">${esc(initials(shift.staff_first_name || state.session.user.first_name, shift.staff_last_name || state.session.user.last_name))}</span>`;
-      return `<div class="shift-row" data-shift-status="${esc(shift.status)}" data-row-text="${esc(`${fullName} ${date} ${shift.status} ${shift.start_time}`.toLowerCase())}">
-        <div class="shift-staff">${avatar}<div class="shift-staff-info"><b>${esc(fullName)}</b>${roleTag ? `<small>${esc(roleTag)}</small>` : ""}</div></div>
-        <div class="shift-time"><span>${esc(shift.start_time)} – ${esc(shift.end_time)}</span>${dur ? `<span class="shift-dur">${esc(dur)}</span>` : ""}</div>
-        <div>${pill(shift.status)}</div>
-        <div class="shift-actions">${shift.status === "draft" && manage ? `<button class="button sm" type="button" data-publish="${shift.id}">${esc(t("roster.publish"))}</button>` : ""}</div>
-      </div>`;
+  const leaveLabels = {annual: t("leave.annual"), sick: t("leave.sick"), personal: t("leave.personal"), unpaid: t("leave.unpaid")};
+  const calRows = staff.map((w) => {
+    const fullName = `${w.first_name || ""} ${w.last_name || ""}`.trim();
+    const face = brandKit().face(w.id) || `<span class="avatar sm" data-tone="${(Number(w.id) || 0) % 6}">${esc(initials(w.first_name, w.last_name))}</span>`;
+    const cells = weekDays.map((d) => {
+      const dayShifts = shifts.filter((s) => Number(s.staff_id) === Number(w.id) && s.shift_date === d.iso);
+      const dayLeave = leave.filter((l) => Number(l.staff_id) === Number(w.id) && l.status !== "declined" && l.start_date <= d.iso && d.iso <= l.end_date);
+      const shiftHtml = dayShifts.map((s) => {
+        const dur = shiftHours(s.start_time, s.end_time);
+        return `<div class="cal-shift ${s.status === "draft" ? "is-draft" : ""}"><b>${esc(s.start_time)}–${esc(s.end_time)}</b><small><span>${esc(dur)}</span>${s.status === "draft" && manage ? `<button type="button" class="cal-shift-pub" data-publish="${s.id}">${esc(t("roster.publish"))}</button>` : ""}</small></div>`;
+      }).join("");
+      const leaveHtml = dayLeave.map((l) => `<span class="cal-leave ${l.status === "pending" ? "is-pending" : (l.leave_type === "annual" ? "is-annual" : "")}">${esc(leaveLabels[l.leave_type] || l.leave_type)}${l.status === "pending" ? " ?" : ""}</span>`).join("");
+      const addBtn = manage ? `<button type="button" class="cal-add" data-quick-shift="${w.id}|${d.iso}" aria-label="${esc(t("roster.addShift"))}">+</button>` : "";
+      return `<td><div class="cal-cell">${leaveHtml}${shiftHtml}${addBtn}</div></td>`;
     }).join("");
-    return `<article class="roster-day" data-day-card><div class="roster-day-head"><span class="roster-day-title">${icon("schedule")}<span>${esc(formatDay(date))}</span></span><span class="roster-day-count">${esc(numberFormat(list.length))}</span></div><div class="roster-shifts">${rows}</div></article>`;
+    return `<tr><td class="cal-worker"><div class="cal-worker-box">${face}<div><b>${esc(fullName)}</b><span class="emp-code">${esc(w.employee_code || "")}</span></div></div></td>${cells}</tr>`;
   }).join("");
 
-  const filterBar = `<div class="finance-bar">
-    <div class="chip-row" role="group" aria-label="${esc(t("common.status"))}">
-      <button type="button" class="chip" data-roster-filter="all" aria-pressed="true">${esc(t("common.all"))} <b>${shifts.length}</b></button>
-      <button type="button" class="chip" data-roster-filter="published" aria-pressed="false">${esc(t("status.published"))} <b>${publishedCount}</b></button>
-      <button type="button" class="chip" data-roster-filter="draft" aria-pressed="false">${esc(t("status.draft"))} <b>${draftCount}</b></button>
-    </div>
-    <label class="search-box">${icon("search")}<input type="search" id="roster-search" placeholder="${esc(t("roster.search"))}" aria-label="${esc(t("roster.search"))}"></label>
-  </div>`;
+  const leaveRows = leave.map((l) => {
+    const fullName = `${l.first_name || ""} ${l.last_name || ""}`.trim();
+    return `<tr>
+      <td><span class="who"><span class="emp-code">${esc(l.employee_code || "")}</span><strong>${esc(fullName)}</strong></span></td>
+      <td><span class="cal-leave ${l.leave_type === "annual" ? "is-annual" : ""}">${esc(leaveLabels[l.leave_type] || l.leave_type)}</span></td>
+      <td>${esc(formatDay(l.start_date))}${l.end_date !== l.start_date ? ` – ${esc(formatDay(l.end_date))}` : ""}</td>
+      <td>${esc(l.reason || "—")}</td>
+      <td>${pill(l.status)}</td>
+      <td class="row-actions">${manage && l.status === "pending" ? `<button class="button sm" type="button" data-leave-dec="${l.id}|approved">${esc(t("finance.approve"))}</button><button class="button sm ghost danger" type="button" data-leave-dec="${l.id}|declined">${esc(t("leave.decline"))}</button>` : ""}</td>
+    </tr>`;
+  }).join("");
 
-  app.innerHTML = shell(t("nav.roster"), `${kpis}${clockBanner}<section class="card">${filterBar}<div class="roster-board">${dayCards || empty("roster.none")}</div></section>`, headActions);
+  const weekRangeLabel = `${weekDays[0].num} – ${weekDays[6].num}`;
+  app.innerHTML = shell(t("nav.roster"), `${kpis}${clockBanner}
+    <section class="card">
+      <div class="roster-cal-bar">
+        <div class="roster-week-nav">
+          <button class="button sm secondary" type="button" id="week-prev">←</button>
+          <button class="button sm secondary" type="button" id="week-now">${esc(t("roster.thisWeek"))}</button>
+          <button class="button sm secondary" type="button" id="week-next">→</button>
+          <span class="roster-week-label">${esc(weekRangeLabel)}</span>
+        </div>
+        <button class="button sm ghost" type="button" data-view="staff">${icon("staff")}<span>${esc(t("nav.staff"))}</span></button>
+      </div>
+      <div class="roster-cal-wrap">
+        <table class="roster-cal">
+          <thead><tr><th>${esc(t("roster.staffMember"))}</th>${weekDays.map((d) => `<th class="${d.iso === todayIso ? "is-today" : ""}">${esc(d.day)}<br><small>${esc(d.num)}</small></th>`).join("")}</tr></thead>
+          <tbody>${calRows || `<tr><td colspan="8">${empty("roster.none")}</td></tr>`}</tbody>
+        </table>
+      </div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("clock")}</span>${esc(t("leave.sectionTitle"))} <span class="count">${leave.length}</span></h2></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th>${esc(t("leave.type"))}</th><th>${esc(t("roster.date"))}</th><th>${esc(t("leave.reason"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${leaveRows || `<tr><td colspan="6">${empty("leave.none")}</td></tr>`}</tbody></table></div>
+    </section>`, headActions);
 
-  let statusFilter = "all";
-  const applyRosterFilter = () => {
-    const q = (app.querySelector("#roster-search")?.value || "").trim().toLowerCase();
-    app.querySelectorAll("[data-day-card]").forEach((card) => {
-      let visible = 0;
-      card.querySelectorAll(".shift-row").forEach((row) => {
-        const okStatus = statusFilter === "all" || row.dataset.shiftStatus === statusFilter;
-        const okText = !q || (row.dataset.rowText || "").includes(q);
-        row.hidden = !(okStatus && okText);
-        if (!row.hidden) visible += 1;
-      });
-      card.hidden = visible === 0;
-    });
-  };
-  app.querySelectorAll("[data-roster-filter]").forEach((chip) => chip.addEventListener("click", () => {
-    playSound("tap");
-    statusFilter = chip.dataset.rosterFilter;
-    app.querySelectorAll("[data-roster-filter]").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
-    applyRosterFilter();
+  app.querySelector("#week-prev")?.addEventListener("click", () => { playSound("tap"); state.rosterWeekOffset = weekOffset - 1; render(); });
+  app.querySelector("#week-now")?.addEventListener("click", () => { playSound("tap"); state.rosterWeekOffset = 0; render(); });
+  app.querySelector("#week-next")?.addEventListener("click", () => { playSound("tap"); state.rosterWeekOffset = weekOffset + 1; render(); });
+  app.querySelector("#add-shift-btn")?.addEventListener("click", () => openShiftModal("", todayIso));
+  app.querySelector("#request-leave-btn")?.addEventListener("click", openLeaveModal);
+  app.querySelectorAll("[data-quick-shift]").forEach((btn) => btn.addEventListener("click", () => {
+    const [sid, iso] = btn.dataset.quickShift.split("|");
+    openShiftModal(sid, iso);
   }));
-  app.querySelector("#roster-search")?.addEventListener("input", applyRosterFilter);
-
   app.querySelector("#clock-form").addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button || button.disabled) return;
@@ -1328,10 +1509,7 @@ async function rosterView() {
       playSound(button.value === "in" ? "clockIn" : "clockOut");
       toast(button.value === "in" ? t("roster.clockedIn") : t("roster.clockedOut"), "good");
       render();
-    } catch (err) {
-      playSound("error");
-      toast(err.message, "bad");
-    }
+    } catch (err) { playSound("error"); toast(err.message, "bad"); }
   });
   app.querySelectorAll("[data-publish]").forEach((button) => button.addEventListener("click", async () => {
     await api(`/api/roster/${button.dataset.publish}/publish`, {method:"POST", body:"{}"});
@@ -1340,34 +1518,18 @@ async function rosterView() {
     render();
   }));
   app.querySelector("#publish-all-shifts")?.addEventListener("click", async () => {
-    const drafts = shifts.filter((s) => s.status === "draft");
-    for (const s of drafts) await api(`/api/roster/${s.id}/publish`, {method:"POST", body:"{}"});
+    for (const s of shifts.filter((x) => x.status === "draft")) await api(`/api/roster/${s.id}/publish`, {method:"POST", body:"{}"});
     playSound("success");
     toast(t("roster.publishedToast"), "good");
     render();
   });
-  app.querySelector("#add-shift-btn")?.addEventListener("click", () => {
-    playSound("tap");
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const staffOpts = staff.map((u) => `<option value="${u.id}">${esc(`${u.first_name} ${u.last_name}`.trim())} (${esc(u.role)})</option>`).join("");
-    openDialog(`<h2>${esc(t("roster.addShift"))}</h2>
-      <label class="field">${esc(t("roster.staffMember"))}<select class="input" name="staff_id" required>${staffOpts}</select></label>
-      <label class="field">${esc(t("roster.date"))}<input class="input" name="shift_date" type="date" value="${todayIso}" required></label>
-      <div class="grid-2">
-        <label class="field">${esc(t("roster.startTime"))}<input class="input" name="start_time" type="time" value="09:00" required></label>
-        <label class="field">${esc(t("roster.endTime"))}<input class="input" name="end_time" type="time" value="17:00" required></label>
-      </div>`,
-    async (f) => {
-      await api("/api/roster", {method: "POST", body: JSON.stringify({
-        staff_id: Number(f.get("staff_id")),
-        shift_date: f.get("shift_date"),
-        start_time: f.get("start_time"),
-        end_time: f.get("end_time"),
-      })});
-      playSound("success");
-      toast(t("roster.shiftAdded"), "good");
-    });
-  });
+  app.querySelectorAll("[data-leave-dec]").forEach((btn) => btn.addEventListener("click", async () => {
+    const [lid, decision] = btn.dataset.leaveDec.split("|");
+    await api(`/api/leave/${lid}/decision`, {method: "POST", body: JSON.stringify({decision})});
+    playSound("success");
+    toast(t("leave.updated"), "good");
+    render();
+  }));
 }
 
 async function attendanceView() {

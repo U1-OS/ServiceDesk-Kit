@@ -21,7 +21,7 @@ from ..db import audit
 from ..errors import PortalError
 from ..i18n import t
 from ..security import now_iso
-from . import bank, expenses, reminders, safety, schema, statements, taxsummary, treasury
+from . import bank, expenses, reminders, safety, schema, staffing, statements, taxsummary, treasury
 
 DAY = r"^\d{4}-\d{2}-\d{2}$"
 OPT_DAY = r"^(\d{4}-\d{2}-\d{2})?$"
@@ -111,6 +111,42 @@ class CatalogItemIn(Strict):
     description: str = Field(default="", max_length=300)
     unit_cents: int = Field(ge=0, le=100_000_000)
     taxable: bool = True
+
+
+class WorkerCreateIn(Strict):
+    first_name: str = Field(min_length=1, max_length=80)
+    last_name: str = Field(default="", max_length=80)
+    email: str = Field(min_length=3, max_length=160)
+    phone: str = Field(default="", max_length=40)
+    date_of_birth: str = Field(default="", pattern=OPT_DAY)
+    job_title: str = Field(default="", max_length=80)
+    emergency_contact: str = Field(default="", max_length=160)
+    role: str = Field(default="staff", pattern=r"^(staff|manager)$")
+    hourly_rate_cents: int = Field(default=0, ge=0, le=10_000_000)
+    password: str = Field(default="", max_length=128)
+
+
+class WorkerUpdateIn(Strict):
+    first_name: str = Field(min_length=1, max_length=80)
+    last_name: str = Field(default="", max_length=80)
+    email: str = Field(min_length=3, max_length=160)
+    phone: str = Field(default="", max_length=40)
+    date_of_birth: str = Field(default="", pattern=OPT_DAY)
+    job_title: str = Field(default="", max_length=80)
+    emergency_contact: str = Field(default="", max_length=160)
+    hourly_rate_cents: int = Field(default=0, ge=0, le=10_000_000)
+
+
+class LeaveRequestIn(Strict):
+    staff_id: int | None = None
+    leave_type: str = Field(pattern=r"^(annual|sick|personal|unpaid)$")
+    start_date: str = Field(pattern=DAY)
+    end_date: str = Field(pattern=DAY)
+    reason: str = Field(default="", max_length=400)
+
+
+class LeaveDecisionIn(Strict):
+    decision: str = Field(pattern=r"^(approved|declined)$")
 
 
 def _csv_cell(value) -> str:
@@ -796,4 +832,66 @@ def register(app, *, settings, database, session_user, management, http_call, st
         def run():
             with database.session() as conn:
                 return safety.archive_catalog_item(conn, item_id, actor_id=user["id"])
+        return http_call(run)
+
+    # ---------- worker profiles (auto EMP-XXXX) & leave requests ----------
+    @app.get("/api/staff")
+    def staff_list(user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager", "staff"}:
+            raise HTTPException(403, t("error.staffOnly"))
+        with database.session() as conn:
+            workers = staffing.list_workers(conn)
+            if user["role"] == "staff":
+                workers = [w for w in workers if w["id"] == user["id"]]
+            return {"workers": workers, "can_manage": user["role"] in {"owner", "manager"}}
+
+    @app.post("/api/staff", status_code=201)
+    def staff_create(payload: WorkerCreateIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return staffing.create_worker(conn, payload.model_dump(), actor_id=user["id"])
+        return http_call(run)
+
+    @app.put("/api/staff/{user_id}")
+    def staff_update(user_id: int, payload: WorkerUpdateIn, user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager"} and user["id"] != user_id:
+            raise HTTPException(403, t("error.staffOnly"))
+        def run():
+            with database.session() as conn:
+                return staffing.update_worker(conn, user_id, payload.model_dump(), actor_id=user["id"])
+        return http_call(run)
+
+    @app.get("/api/leave")
+    def leave_list(user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager", "staff"}:
+            raise HTTPException(403, t("error.staffOnly"))
+        with database.session() as conn:
+            sid = user["id"] if user["role"] == "staff" else None
+            return {"requests": staffing.list_leave(conn, staff_id=sid)}
+
+    @app.post("/api/leave", status_code=201)
+    def leave_create(payload: LeaveRequestIn, user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager", "staff"}:
+            raise HTTPException(403, t("error.staffOnly"))
+        target_id = payload.staff_id if (payload.staff_id and user["role"] in {"owner", "manager"}) else user["id"]
+        auto_ok = user["role"] in {"owner", "manager"} and payload.staff_id is not None
+        def run():
+            with database.session() as conn:
+                return staffing.request_leave(
+                    conn,
+                    staff_id=target_id,
+                    leave_type=payload.leave_type,
+                    start_date=payload.start_date,
+                    end_date=payload.end_date,
+                    reason=payload.reason,
+                    actor_id=user["id"],
+                    auto_approve=auto_ok,
+                )
+        return http_call(run)
+
+    @app.post("/api/leave/{leave_id}/decision")
+    def leave_decide(leave_id: int, payload: LeaveDecisionIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return staffing.decide_leave(conn, leave_id, payload.decision, actor_id=user["id"])
         return http_call(run)
