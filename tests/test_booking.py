@@ -359,6 +359,8 @@ def test_payment_links_stay_off_and_never_store_card_numbers(make_client):
     linked = paying.post(f"/api/invoices/{draft}/payment-link", json={"note": "Reference the invoice number."})
     assert linked.status_code == 200, linked.text
     assert linked.json()["payment_url"] == "https://buy.stripe.com/test_example_link"
+    # Clients only see an invoice once it has been approved.
+    assert paying.post(f"/api/invoices/{draft}/approve", json={}).status_code == 200
     pack = paying.post("/api/credit-packs", json={
         "family_id": world["family"],
         "name": "10 session pack",

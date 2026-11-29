@@ -1,7 +1,7 @@
 # Generic host example. Replace the app name before use.
 # Set secrets in the host dashboard, not in this file:
 #   KIT_SESSION_SECRET, KIT_DATABASE_URL, KIT_XERO_CLIENT_ID, KIT_XERO_CLIENT_SECRET
-app = "lesson-portal"
+app = "service-portal-CHANGE-ME"
 primary_region = "syd"
 
 [build]

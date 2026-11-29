@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .errors import PortalError
 from .security import now_iso
+from .i18n import t
 
 SPEND_STATUSES = {"present", "late"}
 
@@ -35,11 +36,11 @@ def list_packs(conn, family_id: int | None = None) -> list[dict]:
 def create_pack(conn, *, family_id: int, name: str, kind: str, sessions: int, low_balance_at: int, actor_id: int, amount_cents: int | None, payment_url: str = "", payment_note: str = "") -> dict:
     family = conn.execute("SELECT id FROM users WHERE id=? AND role='family' AND active=1", (family_id,)).fetchone()
     if not family:
-        raise PortalError(404, "Family account not found")
+        raise PortalError(404, t("error.familyMissing"))
     if kind not in {"pack", "membership"}:
-        raise PortalError(400, "Kind must be pack or membership")
+        raise PortalError(400, t("error.packKind"))
     if low_balance_at > sessions:
-        raise PortalError(400, "The low-balance warning cannot be higher than the pack size")
+        raise PortalError(400, t("error.packLow"))
     invoice_id = None
     if amount_cents:
         invoice_id = conn.execute(

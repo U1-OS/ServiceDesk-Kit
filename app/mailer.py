@@ -9,6 +9,7 @@ from __future__ import annotations
 import smtplib
 from email.message import EmailMessage
 
+from .i18n import t
 from .security import now_iso
 
 
@@ -98,17 +99,17 @@ def process_due(conn, mailer: Mailer, sms_transport, now: str | None = None) -> 
         )
     parts = []
     if sent:
-        parts.append(f"Sent {sent}.")
+        parts.append(t("mail.sent", count=sent))
     if email_held and sent == 0:
-        parts.append("No mailer configured. Nothing was sent.")
+        parts.append(t("mail.noMailer"))
     elif email_held:
-        parts.append("Email stayed queued because no mailer is configured.")
+        parts.append(t("mail.emailQueued"))
     if sms_held:
-        parts.append("SMS stayed queued until a provider is attached.")
+        parts.append(t("mail.smsQueued"))
     if failed:
-        parts.append(f"Failed {failed}.")
+        parts.append(t("mail.failed", count=failed))
     if not parts:
-        parts.append("Nothing was due.")
+        parts.append(t("mail.nothingDue"))
     return {"sent": sent, "held": email_held + sms_held, "failed": failed, "delivery": " ".join(parts)}
 
 
@@ -118,6 +119,12 @@ def _smtp_send(settings, message: dict) -> None:
     email["To"] = message["to"]
     email["Subject"] = message["subject"]
     email.set_content(message["body"])
+    if getattr(settings, "smtp_ssl", False):
+        with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=20) as client:
+            if settings.smtp_username:
+                client.login(settings.smtp_username, settings.smtp_password)
+            client.send_message(email)
+        return
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as client:
         if settings.smtp_tls:
             client.starttls()

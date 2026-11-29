@@ -1,14 +1,31 @@
-PLACEHOLDER — THE COPYRIGHT HOLDER HAS NOT CHOSEN A LICENCE
+DRAFT: needs Andrew's approval before sale
 
-This file is intentionally not a licence.
+SERVICE PORTAL KIT: SINGLE-BUSINESS LICENCE (DRAFT)
 
-Do not treat this software as MIT, Apache, BSD, GPL, AGPL, proprietary, or any other licence.
-The copyright holder must replace this file with the licence they choose before the product is sold, published, or given to a customer.
+This draft is not yet in force. It is not legal advice and has not been reviewed by a lawyer. Until the copyright holder approves a final version, no permission is granted to use, copy, modify, distribute or sell this software.
 
-Until that file is replaced:
+1. Grant. When you buy a licence, the copyright holder ("we") grants you ("the Licensee") a non-exclusive, non-transferable, perpetual licence to install and use the Software for one business. "One business" means a single legal entity or sole trader, trading under one business name, with any number of its own locations, staff and clients.
 
-- Copyright is retained by the copyright holder.
-- No permission is granted to copy, modify, distribute, sell, or sublicense this software.
-- A shop listing, including a Lemon Squeezy listing, should wait until this file has been replaced.
+2. Modification. You may change the Software for that business's own use, including its look, wording, configuration and code. Your changes remain covered by this licence.
 
-Note for the owner: pick the commercial terms yourself. This placeholder does not choose them.
+3. Hosting. You may run the Software on your own computers or on hosting you control or pay for, including a contractor who hosts it for you on your behalf.
+
+4. Not allowed. You must not:
+   (a) resell, sublicense, rent, lease or give away the Software or any modified version;
+   (b) redistribute the source code, in whole or in part, publicly or privately, except to a contractor working for your business under confidentiality;
+   (c) use one licence for more than one business, or offer the Software as a hosted service to other businesses;
+   (d) remove this licence or the copyright notice from the source code.
+
+5. Ownership. We keep all copyright and other rights in the Software. You own your business data.
+
+6. No warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING FITNESS FOR A PARTICULAR PURPOSE, MERCHANTABILITY AND NON-INFRINGEMENT. You are responsible for checking that invoices, tax wording and messages meet the rules where you trade. Nothing in this licence excludes rights you have under the Australian Consumer Law or other laws that cannot be excluded.
+
+7. Limitation of liability. To the extent the law allows, our total liability under this licence is limited to the price you paid for it, and we are not liable for indirect or consequential loss, lost profits or lost data.
+
+8. Termination. This licence ends automatically if you breach it. When it ends you must stop using the Software and delete your copies. Your business data remains yours.
+
+9. Third-party parts. Open-source libraries listed in requirements.txt keep their own licences.
+
+10. Law. This licence is governed by the laws of Victoria, Australia.
+
+Copyright (c) 2026 the copyright holder. All rights reserved except as granted above.

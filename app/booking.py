@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from . import mailer
 from .errors import PortalError
+from .i18n import t
 from .payments import deposit_attachment
 from .security import new_token, now_iso
 
@@ -53,7 +54,7 @@ def save_policy(conn, payload: dict) -> dict:
     cancellation = (payload.get("cancellation_policy") or DEFAULTS["cancellation_policy"]).strip()[:1000]
     noshow = (payload.get("noshow_policy") or DEFAULTS["noshow_policy"]).strip()[:1000]
     if len(cancellation) < 8 or len(noshow) < 8:
-        raise PortalError(400, "Write a short cancellation policy and a short no-show policy")
+        raise PortalError(400, t("error.policyShort"))
     values = {
         "booking_public_enabled": "true" if payload.get("public_enabled", True) else "false",
         "booking_cancel_window_hours": str(cancel),
@@ -83,7 +84,7 @@ def _start(occurrence_date: str, start_time: str, tz_name: str) -> datetime:
         day = datetime.strptime(occurrence_date, "%Y-%m-%d").date()
         hour, minute = (int(part) for part in start_time.split(":", 1))
     except ValueError as exc:
-        raise PortalError(400, "Use a real date and time") from exc
+        raise PortalError(400, t("error.realDate")) from exc
     return datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone_for(tz_name))
 
 
@@ -133,6 +134,7 @@ def open_times(conn, tz_name: str, weeks: int, policy: dict | None = None) -> li
                             "level": lesson["level"],
                             "weekday": WEEKDAYS[lesson["weekday"]],
                             "occurrence_date": day.isoformat(),
+                            "starts_at": start.astimezone(timezone.utc).isoformat(),
                             "start_time": lesson["start_time"],
                             "duration_minutes": lesson["duration_minutes"],
                             "capacity": lesson["capacity"],
@@ -146,7 +148,7 @@ def open_times(conn, tz_name: str, weeks: int, policy: dict | None = None) -> li
 def _lesson(conn, class_id: int):
     lesson = conn.execute("SELECT * FROM classes WHERE id=? AND active=1", (class_id,)).fetchone()
     if not lesson:
-        raise PortalError(404, "That time is not available")
+        raise PortalError(404, t("error.timeUnavailable"))
     return lesson
 
 
@@ -170,28 +172,24 @@ def _queue_messages(conn, settings, policy: dict, booking: dict, lesson: dict, *
     when_text = f"{booking['occurrence_date']} {lesson['start_time']}"
     policy_text = policy["cancellation_policy"]
     window = policy["cancel_window_hours"]
-    verb = {"booking_confirmation": "confirmed", "booking_reminder": "coming up", "booking_cancellation": "cancelled"}[kind]
+    verb = t(f"mail.verb.{kind}")
     lines = [
-        f"{lesson['title']} is {verb} for {when_text}.",
-        f"Cancel window: {window} hours before the start.",
+        t("mail.body.status", title=lesson["title"], state=verb, when=when_text),
+        t("mail.body.window", hours=window),
         policy_text,
         policy["noshow_policy"],
     ]
     if booking.get("deposit_cents"):
         amount = f"{booking['deposit_cents'] / 100:.2f}"
-        lines.append(f"Deposit due: {amount} {settings.currency}.")
+        lines.append(t("mail.body.deposit", amount=amount, currency=settings.currency))
         if booking.get("payment_url"):
-            lines.append(f"Payment link: {booking['payment_url']}")
+            lines.append(t("mail.body.link", url=booking["payment_url"]))
         if booking.get("payment_note"):
             lines.append(booking["payment_note"])
     if token and kind == "booking_confirmation":
-        lines.append(f"Cancellation code: {token}")
+        lines.append(t("mail.body.code", code=token))
     body = "\n".join(lines)
-    subject = {
-        "booking_confirmation": f"Confirmed: {lesson['title']}",
-        "booking_reminder": f"Reminder: {lesson['title']}",
-        "booking_cancellation": f"Cancelled: {lesson['title']}",
-    }[kind]
+    subject = t(f"mail.subject.{kind}", title=lesson["title"])
     email = (booking.get("guest_email") or "").strip()
     phone = (booking.get("guest_phone") or "").strip()
     if email:
@@ -266,16 +264,16 @@ def create_booking(
 ) -> dict:
     policy = read_policy(conn)
     if enforce_public and not policy["public_enabled"]:
-        raise PortalError(403, "Public booking is turned off")
+        raise PortalError(403, t("error.publicOff"))
     lesson = _lesson(conn, class_id)
     start = _start(occurrence_date, lesson["start_time"], settings.timezone)
     if start <= datetime.now(zone_for(settings.timezone)):
-        raise PortalError(400, "That time has already started")
+        raise PortalError(400, t("error.alreadyStarted"))
     if start.date().weekday() != lesson["weekday"]:
-        raise PortalError(400, "That date does not match this time")
+        raise PortalError(400, t("error.wrongWeekday"))
     horizon = datetime.now(zone_for(settings.timezone)) + timedelta(days=12 * 7)
     if start > horizon:
-        raise PortalError(400, "That date is too far ahead")
+        raise PortalError(400, t("error.tooFar"))
     email = email.strip().lower()
     if enforce_public:
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
@@ -284,9 +282,9 @@ def create_booking(
             (email, cutoff),
         ).fetchone()["n"]
         if recent >= 5:
-            raise PortalError(429, "Please wait before booking again")
+            raise PortalError(429, t("error.bookWait"))
     if _remaining(conn, class_id, occurrence_date, lesson["capacity"]) <= 0:
-        raise PortalError(409, "That time is full")
+        raise PortalError(409, t("error.timeFull"))
     if participant_id is not None:
         taken = conn.execute(
             """SELECT id FROM bookings
@@ -294,7 +292,7 @@ def create_booking(
             (class_id, occurrence_date, participant_id),
         ).fetchone()
         if taken:
-            raise PortalError(409, "That person already has this time")
+            raise PortalError(409, t("error.alreadyPerson"))
     if email:
         taken = conn.execute(
             """SELECT id FROM bookings
@@ -302,7 +300,7 @@ def create_booking(
             (class_id, occurrence_date, email),
         ).fetchone()
         if taken:
-            raise PortalError(409, "That email already has this time")
+            raise PortalError(409, t("error.alreadyEmail"))
     deposit_cents, payment_url, payment_note = deposit_attachment(settings, policy["deposit_cents"])
     token = new_token(32)
     from .db import Conflict
@@ -315,9 +313,9 @@ def create_booking(
              _token_hash(token), deposit_cents, payment_url, payment_note, now_iso()),
         ).lastrowid
     except Conflict as exc:
-        raise PortalError(409, "That time is full") from exc
+        raise PortalError(409, t("error.timeFull")) from exc
     if _remaining(conn, class_id, occurrence_date, lesson["capacity"]) < 0:
-        raise PortalError(409, "That time is full")
+        raise PortalError(409, t("error.timeFull"))
     row = conn.execute("SELECT * FROM bookings WHERE id=?", (booking_id,)).fetchone()
     view = _public_view(row, lesson)
     _queue_messages(conn, settings, policy, view, lesson, kind="booking_confirmation", when=datetime.now(timezone.utc), token=token)
@@ -326,7 +324,7 @@ def create_booking(
     return view
 
 
-def list_bookings(conn, *, role: str, user_id: int) -> list[dict]:
+def list_bookings(conn, *, role: str, user_id: int, tz_name: str = "UTC") -> list[dict]:
     if role == "family":
         rows = conn.execute(
             """SELECT b.*, c.title, c.start_time, p.first_name, p.last_name
@@ -360,6 +358,10 @@ def list_bookings(conn, *, role: str, user_id: int) -> list[dict]:
         item = _public_view(row)
         item["title"] = row["title"]
         item["start_time"] = row["start_time"]
+        try:
+            item["starts_at"] = _start(row["occurrence_date"], row["start_time"], tz_name).astimezone(timezone.utc).isoformat()
+        except PortalError:
+            item["starts_at"] = ""
         item["first_name"] = row["first_name"] or ""
         item["last_name"] = row["last_name"] or ""
         items.append(item)
@@ -369,7 +371,7 @@ def list_bookings(conn, *, role: str, user_id: int) -> list[dict]:
 def _load(conn, booking_id: int):
     row = conn.execute("SELECT * FROM bookings WHERE id=?", (booking_id,)).fetchone()
     if not row:
-        raise PortalError(404, "Booking not found")
+        raise PortalError(404, t("error.bookingMissing"))
     return row
 
 
@@ -392,31 +394,31 @@ def _owns(conn, row, user: dict) -> bool:
 def cancel_booking(conn, settings, booking_id: int, user: dict) -> dict:
     row = _load(conn, booking_id)
     if not _owns(conn, row, user):
-        raise PortalError(404, "Booking not found")
+        raise PortalError(404, t("error.bookingMissing"))
     if row["status"] != "booked":
-        raise PortalError(409, "Only a booked time can be cancelled")
+        raise PortalError(409, t("error.cancelBooked"))
     lesson = conn.execute("SELECT * FROM classes WHERE id=?", (row["class_id"],)).fetchone()
     if user["role"] == "family":
         start = _start(row["occurrence_date"], lesson["start_time"], settings.timezone)
         policy = read_policy(conn)
         if cancel_blocked(start, policy["cancel_window_hours"]):
-            raise PortalError(409, "The cancel window has closed")
+            raise PortalError(409, t("error.cancelClosed"))
     return _mark_cancelled(conn, settings, row, lesson)
 
 
 def cancel_with_token(conn, settings, token: str) -> dict:
     if not token:
-        raise PortalError(404, "Booking not found")
+        raise PortalError(404, t("error.bookingMissing"))
     row = conn.execute("SELECT * FROM bookings WHERE cancel_token_hash=?", (_token_hash(token),)).fetchone()
     if not row:
-        raise PortalError(404, "Booking not found")
+        raise PortalError(404, t("error.bookingMissing"))
     if row["status"] != "booked":
-        raise PortalError(409, "Only a booked time can be cancelled")
+        raise PortalError(409, t("error.cancelBooked"))
     lesson = conn.execute("SELECT * FROM classes WHERE id=?", (row["class_id"],)).fetchone()
     policy = read_policy(conn)
     start = _start(row["occurrence_date"], lesson["start_time"], settings.timezone)
     if cancel_blocked(start, policy["cancel_window_hours"]):
-        raise PortalError(409, "The cancel window has closed")
+        raise PortalError(409, t("error.cancelClosed"))
     return _mark_cancelled(conn, settings, row, lesson)
 
 
@@ -435,12 +437,12 @@ def _mark_cancelled(conn, settings, row, lesson) -> dict:
 
 def set_outcome(conn, booking_id: int, user: dict, status: str) -> dict:
     if status not in {"no_show", "attended"}:
-        raise PortalError(400, "Unknown booking outcome")
+        raise PortalError(400, t("error.unknownOutcome"))
     row = _load(conn, booking_id)
     if user["role"] == "family" or not _owns(conn, row, user):
-        raise PortalError(404, "Booking not found")
+        raise PortalError(404, t("error.bookingMissing"))
     if row["status"] not in {"booked", "attended", "no_show"}:
-        raise PortalError(409, "That booking can no longer be updated")
+        raise PortalError(409, t("error.bookingFrozen"))
     if row["status"] == status:
         lesson = conn.execute("SELECT title, start_time FROM classes WHERE id=?", (row["class_id"],)).fetchone()
         view = _public_view(row, lesson)
@@ -449,3 +451,69 @@ def set_outcome(conn, booking_id: int, user: dict, status: str) -> dict:
     updated = conn.execute("SELECT * FROM bookings WHERE id=?", (booking_id,)).fetchone()
     lesson = conn.execute("SELECT title, start_time FROM classes WHERE id=?", (row["class_id"],)).fetchone()
     return _public_view(updated, lesson)
+
+
+def _move(conn, settings, row, *, class_id: int, occurrence_date: str) -> dict:
+    if row["status"] != "booked":
+        raise PortalError(409, t("error.cancelBooked"))
+    if int(class_id) == int(row["class_id"]) and occurrence_date == row["occurrence_date"]:
+        raise PortalError(409, t("error.sameTime"))
+    # Free the old seat first so a move inside the same full time still works.
+    mailer.skip_queued(conn, row["id"], "Booking was moved to another time.")
+    conn.execute("UPDATE bookings SET status='cancelled', cancelled_at=? WHERE id=?", (now_iso(), row["id"]))
+    created = create_booking(
+        conn, settings, class_id=class_id, occurrence_date=occurrence_date, name=row["guest_name"],
+        email=row["guest_email"], phone=row["guest_phone"], participant_id=row["participant_id"],
+        family_id=row["family_id"], enforce_public=False,
+    )
+    conn.execute("UPDATE bookings SET rescheduled_from=? WHERE id=?", (row["id"], created["id"]))
+    conn.execute("UPDATE payments SET booking_id=? WHERE booking_id=? AND invoice_id IS NULL", (created["id"], row["id"]))
+    created["rescheduled_from"] = row["id"]
+    return created
+
+
+def reschedule_booking(conn, settings, booking_id: int, user: dict, *, class_id: int, occurrence_date: str) -> dict:
+    row = _load(conn, booking_id)
+    if not _owns(conn, row, user):
+        raise PortalError(404, t("error.bookingMissing"))
+    if user["role"] == "family":
+        lesson = conn.execute("SELECT * FROM classes WHERE id=?", (row["class_id"],)).fetchone()
+        start = _start(row["occurrence_date"], lesson["start_time"], settings.timezone)
+        if cancel_blocked(start, read_policy(conn)["cancel_window_hours"]):
+            raise PortalError(409, t("error.rescheduleClosed"))
+    return _move(conn, settings, row, class_id=class_id, occurrence_date=occurrence_date)
+
+
+def reschedule_with_token(conn, settings, token: str, *, class_id: int, occurrence_date: str) -> dict:
+    row = conn.execute("SELECT * FROM bookings WHERE cancel_token_hash=?", (_token_hash(token or ""),)).fetchone()
+    if not row:
+        raise PortalError(404, t("error.bookingMissing"))
+    lesson = conn.execute("SELECT * FROM classes WHERE id=?", (row["class_id"],)).fetchone()
+    start = _start(row["occurrence_date"], lesson["start_time"], settings.timezone)
+    if cancel_blocked(start, read_policy(conn)["cancel_window_hours"]):
+        raise PortalError(409, t("error.rescheduleClosed"))
+    return _move(conn, settings, row, class_id=class_id, occurrence_date=occurrence_date)
+
+
+def queue_review_request(conn, booking_id: int, *, business: str, review_link: str, delay_hours: int) -> bool:
+    """After a visit is marked attended, ask once for a review (email and/or text)."""
+    if not review_link:
+        return False
+    row = conn.execute("SELECT * FROM bookings WHERE id=?", (booking_id,)).fetchone()
+    if not row or row.get("review_requested_at") or row["status"] != "attended":
+        return False
+    email = (row.get("guest_email") or "").strip()
+    phone = (row.get("guest_phone") or "").strip()
+    if not email and not phone:
+        return False
+    when = (datetime.now(timezone.utc) + timedelta(hours=delay_hours)).isoformat()
+    body = t("mail.body.review", business=business, link=review_link)
+    subject = t("mail.subject.review_request", business=business)
+    if email:
+        mailer.enqueue(conn, channel="email", kind="review_request", to_address=email, subject=subject, body=body,
+                       booking_id=booking_id, scheduled_for=when)
+    if phone:
+        mailer.enqueue(conn, channel="sms", kind="review_request", to_address=phone, subject="", body=body[:500],
+                       booking_id=booking_id, scheduled_for=when)
+    conn.execute("UPDATE bookings SET review_requested_at=? WHERE id=?", (now_iso(), booking_id))
+    return True

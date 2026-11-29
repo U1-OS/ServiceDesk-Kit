@@ -1,11 +1,48 @@
+import { createI18n } from "./i18n.js";
+
 const state = {config: null, session: null, view: "home"};
+const i18n = createI18n();
+const t = (key, vars) => i18n.t(key, vars);
 const app = document.querySelector("#app");
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[ch]));
-const label = (key) => state.config?.labels?.[key] || key;
-const money = (cents) => new Intl.NumberFormat(undefined, {style:"currency", currency: state.config?.currency || "AUD"}).format((Number(cents) || 0) / 100);
+const label = (key) => {
+  const type = state.config?.business_type || "general";
+  const specific = `labels.${type}.${key}`;
+  if (i18n.has(specific)) return t(specific);
+  return state.config?.labels?.[key] || (i18n.has(`labels.general.${key}`) ? t(`labels.general.${key}`) : key);
+};
+const money = (cents) => new Intl.NumberFormat(i18n.locale(), {style:"currency", currency: state.config?.currency || "AUD"}).format((Number(cents) || 0) / 100);
+const numberFormat = (value) => new Intl.NumberFormat(i18n.locale()).format(Number(value) || 0);
 const cash = (cents) => `<span class="money">${esc(money(cents))}</span>`;
-const pill = (value) => `<span class="pill" data-status="${esc(String(value ?? "").toLowerCase())}">${esc(value)}</span>`;
-const empty = (text) => `<p class="empty">${esc(text)}</p>`;
+const pill = (value) => {
+  const code = String(value ?? "").toLowerCase();
+  const name = i18n.has(`status.${code}`) ? t(`status.${code}`) : value;
+  return `<span class="pill" data-status="${esc(code)}">${esc(name)}</span>`;
+};
+const empty = (key) => `<p class="empty">${esc(t(key))}</p>`;
+const activeZone = () => state.session?.user?.time_zone || state.config?.time_zone || "UTC";
+function formatWhen(row) {
+  if (row?.starts_at) {
+    const parsed = new Date(row.starts_at);
+    if (!Number.isNaN(parsed.getTime())) {
+      return new Intl.DateTimeFormat(i18n.locale(), {dateStyle: state.config?.date_style || "medium", timeStyle: "short", timeZone: activeZone()}).format(parsed);
+    }
+  }
+  return `${row?.occurrence_date || ""} ${row?.start_time || ""}`.trim();
+}
+function formatDay(iso) {
+  const parts = String(iso || "").split("-").map(Number);
+  if (parts.length < 3 || parts.some((part) => Number.isNaN(part))) return iso || "";
+  return new Intl.DateTimeFormat(i18n.locale(), {dateStyle: state.config?.date_style || "medium", timeZone: "UTC"}).format(new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])));
+}
+function weekdayName(index) {
+  return new Intl.DateTimeFormat(i18n.locale(), {weekday: "long", timeZone: "UTC"}).format(new Date(Date.UTC(2024, 0, 1 + index)));
+}
+function weekOrder() {
+  const start = Number(state.config?.week_start ?? 1);
+  const first = start === 0 ? 6 : (start - 1 + 7) % 7;
+  return Array.from({length: 7}, (_, step) => (first + step) % 7);
+}
 
 async function api(path, options = {}) {
   const headers = {"Accept": "application/json", ...(options.body ? {"Content-Type": "application/json"} : {}), ...(state.session?.csrf_token ? {"X-CSRF-Token": state.session.csrf_token} : {})};
@@ -43,19 +80,19 @@ function applyBrand() {
 
 function loginView(error = "") {
   const demo = state.demo;
-  const demoCard = demo ? `<section class="panel demo-card" aria-label="Fictional demo accounts"><h2>Try the demo</h2><p>One click opens a fictional account. Nothing here is a real customer.</p><div class="row-actions"><button class="button" type="button" data-demo-role="owner">Open as owner</button><button class="button secondary" type="button" data-demo-role="staff">Open as staff</button><button class="button secondary" type="button" data-demo-role="family">Open as client</button></div><p>Shared password <strong>${esc(demo.password)}</strong></p><ul>${demo.accounts.map((account) => `<li>${esc(account.name)} · ${esc(account.role === "family" ? label("family") : account.role)} · ${esc(account.email)}</li>`).join("")}</ul></section>` : "";
-  app.innerHTML = `<section class="portal-head"><div><p class="eyebrow">${esc(label("family"))} · ${esc(label("staff"))} · ${esc(label("owner"))}</p><h1>Sign in</h1><p class="section-intro">${esc(state.config.tagline || "")}</p></div></section>
+  const demoCard = demo ? `<section class="panel demo-card" aria-label="${esc(t("auth.tryDemo"))}"><h2>${esc(t("auth.tryDemo"))}</h2><p>${esc(t("auth.demoBody"))}</p><div class="row-actions"><button class="button" type="button" data-demo-role="owner">${esc(t("auth.openOwner"))}</button><button class="button secondary" type="button" data-demo-role="staff">${esc(t("auth.openStaff"))}</button><button class="button secondary" type="button" data-demo-role="family">${esc(t("auth.openClient"))}</button></div><p>${esc(t("auth.sharedPassword"))} <strong>${esc(demo.password)}</strong></p><ul>${demo.accounts.map((account) => `<li>${esc(account.name)} · ${esc(account.role === "family" ? label("family") : t("role." + account.role))}</li>`).join("")}</ul></section>` : "";
+  app.innerHTML = `<section class="portal-head"><div><p class="eyebrow">${esc(label("family"))} · ${esc(label("staff"))} · ${esc(label("owner"))}</p><h1>${esc(t("auth.signIn"))}</h1><p class="section-intro">${esc(state.config.tagline || "")}</p></div></section>
     <div class="login-layout">${demoCard}
     <form id="login-form" class="panel">
-      <label class="field">Email<input class="input" name="email" type="email" autocomplete="username" required></label>
-      <label class="field">Password<input class="input" name="password" type="password" autocomplete="current-password" required></label>
-      <label class="field">Authenticator code<input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="code-hint"></label>
-      <p id="code-hint" class="micro">Leave this blank unless the account uses an authenticator.</p>
+      <label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" autocomplete="username" required></label>
+      <label class="field">${esc(t("auth.password"))}<input class="input" name="password" type="password" autocomplete="current-password" required></label>
+      <label class="field">${esc(t("auth.code"))}<input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="code-hint"></label>
+      <p id="code-hint" class="micro">${esc(t("auth.codeHint"))}</p>
       <p class="error" id="login-error" role="alert">${esc(error)}</p>
-      <div class="row-actions"><button class="button" type="submit">Sign in</button>${state.config.needs_setup ? `<button class="button secondary" type="button" id="show-setup">First-run setup</button>` : ""}</div>
+      <div class="row-actions"><button class="button" type="submit">${esc(t("auth.signIn"))}</button>${state.config.needs_setup ? `<button class="button secondary" type="button" id="show-setup">${esc(t("auth.firstRun"))}</button>` : ""}</div>
     </form></div>
-    <form id="enquiry-form" class="panel"><h2>Ask about a time</h2><p>Tell the team what you need. This does not book or charge anything.</p><label class="field">Your name<input class="input" name="name" required></label><label class="field">Email<input class="input" name="email" type="email" required></label><label class="field">Phone<input class="input" name="phone" type="tel"></label><label class="field">Message<textarea class="textarea" name="message" required></textarea></label><p class="error" id="enquiry-error" role="alert"></p><button class="button" type="submit">Send enquiry</button></form>
-    <section id="public-booking" class="panel" aria-label="Book an open time"><h2>Book an open time</h2><p id="public-booking-copy">Loading open times.</p></section>`;
+    <form id="enquiry-form" class="panel"><h2>${esc(t("enquiry.title"))}</h2><p>${esc(t("enquiry.body"))}</p><label class="field">${esc(t("enquiry.name"))}<input class="input" name="name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" required></label><label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel"></label><label class="field">${esc(t("enquiry.message"))}<textarea class="textarea" name="message" required></textarea></label><p class="error" id="enquiry-error" role="alert"></p><button class="button" type="submit">${esc(t("enquiry.send"))}</button></form>
+    <section id="public-booking" class="panel" aria-label="${esc(t("booking.title"))}"><h2>${esc(t("booking.title"))}</h2><p id="public-booking-copy">${esc(t("booking.loading"))}</p></section>`;
   document.querySelector("#sign-out").hidden = true;
   document.body.dataset.role = "public";
   document.querySelector("#login-form").addEventListener("submit", async (event) => {
@@ -64,6 +101,7 @@ function loginView(error = "") {
     if (!data.code) delete data.code;
     try {
       state.session = await api("/api/login", {method:"POST", body: JSON.stringify(data)});
+      if (state.session.user?.locale) await i18n.load(state.session.user.locale);
       state.view = state.session.mfa_setup_required ? "mfa" : "home";
       render();
     } catch (err) {
@@ -73,6 +111,7 @@ function loginView(error = "") {
   document.querySelectorAll("[data-demo-role]").forEach((button) => button.addEventListener("click", async () => {
     try {
       state.session = await api("/api/demo/enter", {method:"POST", body: JSON.stringify({role: button.dataset.demoRole})});
+      if (state.session.user?.locale) await i18n.load(state.session.user.locale);
       state.view = "home";
       render();
     } catch (err) {
@@ -86,7 +125,7 @@ function loginView(error = "") {
     try {
       await api("/api/enquiries", {method:"POST", body: JSON.stringify(data)});
       event.target.reset();
-      document.querySelector("#enquiry-error").textContent = "Enquiry received. The team will reply from the portal.";
+      document.querySelector("#enquiry-error").textContent = t("enquiry.received");
     } catch (err) {
       document.querySelector("#enquiry-error").textContent = err.message;
     }
@@ -100,14 +139,14 @@ async function loadPublicBooking() {
   try {
     const data = await api("/api/public/open-times");
     const policy = data.policy || {};
-    const deposit = policy.payments_enabled && policy.deposit_cents ? ` A deposit of ${money(policy.deposit_cents)} may be requested. No card numbers are collected here.` : "";
+    const deposit = policy.payments_enabled && policy.deposit_cents ? ` ${t("booking.deposit", {amount: money(policy.deposit_cents)})}` : "";
     if (!policy.public_enabled) {
-      box.innerHTML = `<h2>Book an open time</h2><p>Public booking is turned off. Send an enquiry and the team will reply.</p>`;
+      box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><p>${esc(t("booking.closed"))}</p>`;
       return;
     }
-    const options = data.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}">${esc(slot.occurrence_date)} ${esc(slot.start_time)} · ${esc(slot.title)} · ${esc(slot.remaining)} open</option>`).join("");
-    box.innerHTML = `<h2>Book an open time</h2><p>${esc(policy.cancellation_policy || "")}</p><p>${esc(policy.noshow_policy || "")} Cancel window: ${esc(policy.cancel_window_hours)} hours.${deposit}</p>
-      ${options ? `<form id="public-book-form" class="stack"><label class="field">Open time<select class="input" name="slot" required>${options}</select></label><label class="field">Your name<input class="input" name="name" required></label><label class="field">Email<input class="input" name="email" type="email" required></label><label class="field">Phone<input class="input" name="phone" type="tel"></label><button class="button" type="submit">Book this time</button><p id="booking-result" role="status"></p><p class="error" id="booking-error" role="alert"></p></form>` : empty("No open times in the next few weeks.")}`;
+    const options = data.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}">${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}</option>`).join("");
+    box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><p>${esc(policy.cancellation_policy || "")}</p><p>${esc(policy.noshow_policy || "")} ${esc(t("booking.cancelWindow", {hours: policy.cancel_window_hours}))}${esc(deposit)}</p>
+      ${options ? `<form id="public-book-form" class="stack"><label class="field">${esc(t("booking.openTime"))}<select class="input" name="slot" required>${options}</select></label><label class="field">${esc(t("enquiry.name"))}<input class="input" name="name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" required></label><label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel"></label><button class="button" type="submit">${esc(t("booking.book"))}</button><p id="booking-result" role="status"></p><p class="error" id="booking-error" role="alert"></p></form>` : empty("booking.none")}`;
     box.querySelector("#public-book-form")?.addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = new FormData(event.target);
@@ -115,21 +154,23 @@ async function loadPublicBooking() {
       try {
         const result = await api("/api/public/bookings", {method:"POST", body: JSON.stringify({class_id: Number(classId), occurrence_date: occurrence, name: form.get("name"), email: form.get("email"), phone: form.get("phone") || ""})});
         document.querySelector("#booking-error").textContent = "";
-        document.querySelector("#booking-result").textContent = `Booked. Save this cancellation code: ${result.cancel_token}. ${result.delivery || ""}`;
+        document.querySelector("#booking-result").textContent = t("booking.booked", {code: result.cancel_token, delivery: result.delivery || ""});
         event.target.reset();
       } catch (err) {
         document.querySelector("#booking-error").textContent = err.message;
       }
     });
   } catch (err) {
-    box.innerHTML = `<h2>Book an open time</h2><p class="error">${esc(err.message)}</p>`;
+    box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><p class="error">${esc(err.message)}</p>`;
   }
 }
 
 function setupView() {
   const options = Object.keys(state.config.presets || {}).map((key) => `<option value="${esc(key)}">${esc(key)}</option>`).join("");
-  app.innerHTML = `<section class="portal-head"><div><p class="eyebrow">First run</p><h1>Set up this portal</h1><p class="section-intro">Pick the kind of business. The words on the screens follow that choice, and you can change them later in config.</p></div></section>
-    <form id="setup-form" class="panel" style="max-width:560px"><label class="field">Business type<select class="input" name="business_type">${options}</select></label><label class="field">Business name<input class="input" name="business_name" required></label><label class="field">Your name<input class="input" name="owner_name" required></label><label class="field">Email<input class="input" name="owner_email" type="email" required></label><label class="field">Password<input class="input" name="owner_password" type="password" minlength="12" required></label><p class="micro">Use at least 12 characters. Owner accounts then turn on an authenticator.</p><p class="error" id="setup-error" role="alert"></p><button class="button" type="submit">Create owner account</button></form>`;
+  const locales = (state.config.locales || []).map((item) => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join("");
+  const zones = (state.config.time_zones || [state.config.time_zone || "UTC"]).map((zone) => `<option value="${esc(zone)}">${esc(zone)}</option>`).join("");
+  app.innerHTML = `<section class="portal-head"><div><p class="eyebrow">${esc(t("auth.firstRunEyebrow"))}</p><h1>${esc(t("auth.setupTitle"))}</h1><p class="section-intro">${esc(t("auth.setupBody"))}</p></div></section>
+    <form id="setup-form" class="panel" style="max-width:560px"><label class="field">${esc(t("auth.businessType"))}<select class="input" name="business_type">${options}</select></label><label class="field">${esc(t("auth.businessName"))}<input class="input" name="business_name" required></label><label class="field">${esc(t("auth.yourName"))}<input class="input" name="owner_name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="owner_email" type="email" required></label><label class="field">${esc(t("auth.password"))}<input class="input" name="owner_password" type="password" minlength="12" required></label><label class="field">${esc(t("settings.locale"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.country"))}<input class="input" name="country" maxlength="2" value="${esc(state.config.country || "AU")}" required></label><label class="field">${esc(t("settings.currency"))}<input class="input" name="currency" maxlength="3" value="${esc(state.config.currency || "AUD")}" required></label><label class="field">${esc(t("settings.timeZone"))}<select class="input" name="time_zone">${zones}</select></label><label class="field">${esc(t("settings.weekStart"))}<select class="input" name="week_start"><option value="1">${esc(t("settings.monday"))}</option><option value="0">${esc(t("settings.sunday"))}</option></select></label><label class="field">${esc(t("settings.dateStyle"))}<select class="input" name="date_style"><option value="short">${esc(t("settings.styleShort"))}</option><option value="medium" selected>${esc(t("settings.styleMedium"))}</option><option value="long">${esc(t("settings.styleLong"))}</option></select></label><label class="field">${esc(t("settings.taxLabel"))}<input class="input" name="tax_label" value="${esc(state.config.tax_label || "Tax")}" required></label><p class="micro">${esc(t("auth.passwordHint"))}</p><p class="error" id="setup-error" role="alert"></p><button class="button" type="submit">${esc(t("auth.createOwner"))}</button></form>`;
   document.querySelector("#setup-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
@@ -137,7 +178,7 @@ function setupView() {
       state.config = await api("/api/public-config");
       applyBrand();
       state.view = "home";
-      loginView("Account created. Sign in, then turn on the authenticator.");
+      loginView(t("auth.created"));
     } catch (err) {
       document.querySelector("#setup-error").textContent = err.message;
     }
@@ -147,16 +188,18 @@ function setupView() {
 function shell(title, inner) {
   const role = state.session.user.role;
   document.body.dataset.role = role;
-  const items = [["home", "Home"], ["people", label("participant_plural")], ["schedule", "Schedule"], ["enrolments", "Bookings"]];
-  if (role !== "staff") items.push(["credits", "Credits"]);
-  items.push(["intake", "Intake"], ["messages", "Messages"]);
-  if (role !== "family") items.push(["roster", "Roster"], ["attendance", "Attendance"], ["notes", "Notes"], ["log", "Session log"], ["enquiries", "Enquiries"]);
-  if (role === "owner" || role === "manager") items.push(["notices", "Notices"], ["finance", "Invoices"], ["settings", "Settings"], ["audit", "Audit"]);
-  if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", "Two-factor"]);
+  const items = [["home", t("nav.home")], ["people", label("participant_plural")], ["schedule", t("nav.schedule")], ["enrolments", t("nav.bookings")]];
+  if (role !== "staff") items.push(["credits", t("nav.credits")]);
+  items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
+  if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
+  if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")]);
+  if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["audit", t("nav.audit")]);
+  if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", t("nav.mfa")]);
   return `<div class="workspace"><nav class="menu" aria-label="Portal">${items.map(([id, name]) => `<button type="button" data-view="${id}" aria-current="${state.view===id ? "page" : "false"}">${esc(name)}</button>`).join("")}</nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1></div></div>${inner}</section></div>`;
 }
 
 async function render() {
+  fillLocales();
   document.querySelector("#sign-out").hidden = !state.session;
   if (!state.session) {
     if (state.config.needs_setup && state.view === "setup") return setupView();
@@ -176,16 +219,16 @@ async function homeView() {
     try {
       const [packs, intake] = await Promise.all([api("/api/credit-packs"), api("/api/intake")]);
       const low = packs.packs.filter((pack) => pack.low && pack.status !== "void");
-      if (low.length) alerts += `<p class="warn">${low.map((pack) => `${esc(pack.sessions_remaining)} ${esc(label("session_plural"))} left on ${esc(pack.name)}`).join(". ")}.</p>`;
-      if (intake.required && !intake.submitted) alerts += `<p class="warn">Complete the intake form before your first booking.</p>`;
+      if (low.length) alerts += `<p class="warn">${low.map((pack) => esc(t("credits.remaining", {count: pack.sessions_remaining, session: new Intl.PluralRules(i18n.locale()).select(pack.sessions_remaining) === "one" ? label("session") : label("session_plural"), name: pack.name}))).join(". ")}</p>`;
+      if (intake.required && !intake.submitted) alerts += `<p class="warn">${esc(t("home.intakeRequired"))}</p>`;
     } catch (_) { /* home still renders when a side panel is unavailable */ }
   }
-  app.innerHTML = shell(`Hello, ${me.first_name}`, `${alerts}<div class="metric-row">${data.metrics.map((item) => `<article class="metric"><span>${esc(item.label)}</span><strong>${esc(item.value)}</strong></article>`).join("")}</div><div class="grid"><article class="card"><h3>Bookings</h3><p>Open times can be booked from the public page. A term request stays pending until staff confirm it.</p></article><article class="card"><h3>Credits</h3><p>Packs and memberships are recorded here. Attendance spends one credit, and a low balance shows in this portal.</p></article><article class="card"><h3>Invoices</h3><p>Draft, approve, then send. Payment links stay off until you enable them.</p></article></div>`);
+  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}<div class="metric-row">${data.metrics.map((item) => `<article class="metric ${item.kind === "money" ? "money" : ""} ${item.alert ? "alert" : ""}"><span>${esc(item.label)}</span><strong>${esc(item.kind === "money" ? money(item.value) : numberFormat(item.value))}</strong></article>`).join("")}</div>${me.role === "family" ? `<div class="grid"><article class="card"><h3>${esc(t("home.clientBookTitle"))}</h3><p>${esc(t("home.clientBookBody"))}</p><button class="button" type="button" data-view="enrolments">${esc(t("booking.book"))}</button></article><article class="card"><h3>${esc(t("home.clientPayTitle"))}</h3><p>${esc(t("home.clientPayBody"))}</p><button class="button secondary" type="button" data-view="finance">${esc(t("nav.invoices"))}</button></article></div>` : `<div class="grid"><article class="card"><h3>${esc(t("home.bookingsTitle"))}</h3><p>${esc(t("home.bookingsBody"))}</p></article><article class="card"><h3>${esc(t("home.creditsTitle"))}</h3><p>${esc(t("home.creditsBody"))}</p></article><article class="card"><h3>${esc(t("home.invoicesTitle"))}</h3><p>${esc(t("home.invoicesBody"))}</p></article></div>`}`);
 }
 
 function mfaView() {
-  app.innerHTML = shell("Turn on two-factor", `<form id="mfa-form" class="panel"><p>Owner and manager accounts cannot continue until an authenticator is confirmed.</p><p id="mfa-secret"></p><label class="field">Six-digit code<input class="input" name="code" inputmode="numeric" required></label><p class="error" id="mfa-error"></p><button class="button" type="submit">Confirm</button></form>`);
-  api("/api/mfa/setup", {method:"POST", body:"{}"}).then((data) => { document.querySelector("#mfa-secret").textContent = `Secret: ${data.secret}`; }).catch((err) => { document.querySelector("#mfa-error").textContent = err.message; });
+  app.innerHTML = shell(t("mfa.title"), `<form id="mfa-form" class="panel"><p>${esc(t("mfa.body"))}</p><p id="mfa-secret"></p><label class="field">${esc(t("mfa.code"))}<input class="input" name="code" inputmode="numeric" required></label><p class="error" id="mfa-error"></p><button class="button" type="submit">${esc(t("mfa.confirm"))}</button></form>`);
+  api("/api/mfa/setup", {method:"POST", body:"{}"}).then((data) => { document.querySelector("#mfa-secret").textContent = t("mfa.secret", {secret: data.secret}); }).catch((err) => { document.querySelector("#mfa-error").textContent = err.message; });
   document.querySelector("#mfa-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
@@ -200,31 +243,29 @@ function mfaView() {
 
 async function peopleView() {
   const data = await api("/api/participants");
-  app.innerHTML = shell(label("participant_plural"), `<div class="panel"><table class="table"><caption>${esc(label("participant_plural"))}</caption><thead><tr><th>Name</th><th>${esc(label("level"))}</th></tr></thead><tbody>${data.participants.map((person) => `<tr><td>${esc(person.first_name)} ${esc(person.last_name)}</td><td>${esc(person.level)}</td></tr>`).join("") || `<tr><td colspan="2">${empty("None yet.")}</td></tr>`}</tbody></table></div>`);
+  app.innerHTML = shell(label("participant_plural"), `<div class="panel"><table class="table"><caption>${esc(label("participant_plural"))}</caption><thead><tr><th>${esc(t("people.name"))}</th><th>${esc(label("level"))}</th></tr></thead><tbody>${data.participants.map((person) => `<tr><td>${esc(person.first_name)} ${esc(person.last_name)}</td><td>${esc(person.level)}</td></tr>`).join("") || `<tr><td colspan="2">${empty("people.none")}</td></tr>`}</tbody></table></div>`);
 }
-
-const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 async function scheduleView() {
   const data = await api("/api/classes");
-  const groups = WEEKDAYS.map((name, index) => {
+  const groups = weekOrder().map((index) => {
     const rows = data.classes.filter((lesson) => lesson.weekday === index);
-    return `<section class="panel"><h2>${name}</h2>${rows.map((lesson) => `<p><strong>${esc(lesson.title)}</strong> · ${esc(lesson.start_time)} · ${esc(lesson.duration_minutes)} min · ${cash(lesson.price_cents)}</p>`).join("") || empty("Nothing scheduled.")}</section>`;
+    return `<section class="panel"><h2>${esc(weekdayName(index))}</h2>${rows.map((lesson) => `<p><strong>${esc(lesson.title)}</strong> · ${esc(lesson.start_time)} · ${esc(t("schedule.minutes", {count: lesson.duration_minutes}))} · ${cash(lesson.price_cents)}</p>`).join("") || empty("schedule.none")}</section>`;
   }).join("");
-  app.innerHTML = shell("Schedule", `<div class="schedule-list">${groups}</div>`);
+  app.innerHTML = shell(t("nav.schedule"), `<div class="schedule-list">${groups}</div>`);
 }
 
 async function enrolmentView() {
   const family = state.session.user.role === "family";
   const [people, classes, enrolments, waiting, dated, openTimes] = await Promise.all([api("/api/participants"), api("/api/classes"), api("/api/enrolments"), api("/api/waitlist"), api("/api/bookings"), api("/api/open-times")]);
-  const visitRows = dated.bookings.map((row) => `<article class="slot"><div><strong>${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(row.occurrence_date)} ${esc(row.start_time)}</p>${pill(row.status)}</div><div class="row-actions">${row.status==="booked" ? `<button class="button secondary" type="button" data-cancel-booking="${row.id}">Cancel</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button" type="button" data-attend="${row.id}">Attended</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button danger" type="button" data-noshow="${row.id}">No-show</button>` : ""}${row.payment_url ? `<a class="button ghost" href="${esc(row.payment_url)}">Pay</a>` : ""}</div></article>`).join("");
-  const slots = openTimes.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}">${esc(slot.occurrence_date)} ${esc(slot.start_time)} · ${esc(slot.title)} · ${esc(slot.remaining)} open</option>`).join("");
-  app.innerHTML = shell("Bookings", `<div class="panel"><h2>Open times</h2><p>${esc(openTimes.policy.cancellation_policy || "")} Cancel window: ${esc(openTimes.policy.cancel_window_hours)} hours.</p>
-    <h2>Dated bookings</h2><div class="slot-list">${visitRows || empty("No dated bookings yet.")}</div>
-    ${family && slots ? `<form id="visit-form"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)}</option>`).join("")}</select></label><label class="field">Open time<select class="input" name="slot">${slots}</select></label><button class="button" type="submit">Book this time</button><p class="error" id="visit-error" role="alert"></p></form>` : ""}
-    <h2>Term places</h2><table class="table"><caption>Bookings</caption><thead><tr><th>${esc(label("participant"))}</th><th>${esc(label("session"))}</th><th>Status</th><th></th></tr></thead><tbody>${enrolments.enrolments.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${pill(row.status)}</td><td>${row.status==="requested" && !family ? `<button class="button" type="button" data-confirm="${row.id}">Confirm</button>` : ""}${family ? `<button class="button ghost" type="button" data-rebook="${row.id}">Rebook</button>` : ""}</td></tr>`).join("")}</tbody></table>
-    <h2>Waitlist</h2><table class="table"><tbody>${waiting.waitlist.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${pill(row.status)}</td><td>${row.status==="waiting" && !family ? `<button class="button" type="button" data-book="${row.id}">Book</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="4">${empty("No one is waiting.")}</td></tr>`}</tbody></table>
-    ${family ? `<form id="enrol-form"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)}</option>`).join("")}</select></label><label class="field">${esc(label("session"))}<select class="input" name="class_id">${classes.classes.map((lesson) => `<option value="${lesson.id}">${esc(lesson.title)}</option>`).join("")}</select></label><button class="button" type="submit">Request a place</button><p class="error" id="enrol-error" role="alert"></p></form>` : ""}</div>`);
+  const visitRows = dated.bookings.map((row) => `<article class="slot"><div><strong>${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(formatWhen(row))}</p>${pill(row.status)}</div><div class="row-actions">${row.status==="booked" ? `<button class="button secondary" type="button" data-cancel-booking="${row.id}">${esc(t("booking.cancel"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button" type="button" data-attend="${row.id}">${esc(t("booking.attended"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button danger" type="button" data-noshow="${row.id}">${esc(t("booking.noShow"))}</button>` : ""}${row.payment_url ? `<a class="button ghost" href="${esc(row.payment_url)}">${esc(t("booking.pay"))}</a>` : ""}${row.status==="booked" && state.session.user.role !== "staff" ? `<button class="button ghost" type="button" data-reschedule="${row.id}">${esc(t("booking.reschedule"))}</button>` : ""}${row.status==="booked" ? `<a class="button ghost" href="/api/bookings/${row.id}/ics">${esc(t("calendar.add"))}</a>` : ""}${isManager() && row.status==="booked" ? `<button class="button ghost" type="button" data-deposit="${row.id}">${esc(t("payments.deposit"))}</button>` : ""}${isManager() && row.family_id && (row.status==="no_show" || row.status==="cancelled") ? `<button class="button ghost danger" type="button" data-fee="${row.status==="no_show" ? "no_show" : "late_cancel"}|${row.id}">${esc(row.status==="no_show" ? t("fees.noShow") : t("fees.lateCancel"))}</button>` : ""}</div></article>`).join("");
+  const slots = openTimes.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}">${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}</option>`).join("");
+  app.innerHTML = shell(t("nav.bookings"), `<div class="panel"><h2>${esc(t("booking.openTimes"))}</h2><p>${esc(openTimes.policy.cancellation_policy || "")} ${esc(t("booking.cancelWindow", {hours: openTimes.policy.cancel_window_hours}))}</p>
+    <h2>${esc(t("booking.dated"))}</h2><div class="slot-list">${visitRows || empty("booking.datedNone")}</div>
+    ${family && slots ? `<form id="visit-form"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)}</option>`).join("")}</select></label><label class="field">${esc(t("booking.openTime"))}<select class="input" name="slot">${slots}</select></label><button class="button" type="submit">${esc(t("booking.book"))}</button><p class="error" id="visit-error" role="alert"></p></form>` : ""}
+    <h2>${esc(t("booking.term"))}</h2><table class="table"><caption>${esc(t("nav.bookings"))}</caption><thead><tr><th>${esc(label("participant"))}</th><th>${esc(label("session"))}</th><th>${esc(t("common.status"))}</th><th></th></tr></thead><tbody>${enrolments.enrolments.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${pill(row.status)}</td><td>${row.status==="requested" && !family ? `<button class="button" type="button" data-confirm="${row.id}">${esc(t("booking.confirm"))}</button>` : ""}${family ? `<button class="button ghost" type="button" data-rebook="${row.id}">${esc(t("booking.rebook"))}</button>` : ""}</td></tr>`).join("")}</tbody></table>
+    <h2>${esc(t("booking.waitlist"))}</h2><table class="table"><tbody>${waiting.waitlist.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${pill(row.status)}</td><td>${row.status==="waiting" && !family ? `<button class="button" type="button" data-book="${row.id}">${esc(t("booking.book"))}</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="4">${empty("booking.waitNone")}</td></tr>`}</tbody></table>
+    ${family ? `<form id="enrol-form"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)}</option>`).join("")}</select></label><label class="field">${esc(label("session"))}<select class="input" name="class_id">${classes.classes.map((lesson) => `<option value="${lesson.id}">${esc(lesson.title)}</option>`).join("")}</select></label><button class="button" type="submit">${esc(t("booking.request"))}</button><p class="error" id="enrol-error" role="alert"></p></form>` : ""}</div>`);
   app.querySelector("#visit-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = new FormData(event.target);
@@ -244,13 +285,33 @@ async function enrolmentView() {
   app.querySelectorAll("[data-cancel-booking]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/bookings/${button.dataset.cancelBooking}/cancel`, {method:"POST", body:"{}"}); render(); }));
   app.querySelectorAll("[data-attend]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/bookings/${button.dataset.attend}/attend`, {method:"POST", body:"{}"}); render(); }));
   app.querySelectorAll("[data-noshow]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/bookings/${button.dataset.noshow}/no-show`, {method:"POST", body:"{}"}); render(); }));
+  app.querySelectorAll("[data-reschedule]").forEach((button) => button.addEventListener("click", () => {
+    const box = button.closest(".row-actions");
+    box.innerHTML = `<div class="reschedule-box"><label class="field">${esc(t("booking.newTime"))}<select class="input" name="slot">${slots}</select></label><button class="button" type="button" data-move>${esc(t("booking.move"))}</button><button class="button secondary" type="button" data-keep>${esc(t("common.cancel"))}</button><p class="error" role="alert"></p></div>`;
+    box.querySelector("[data-keep]").addEventListener("click", () => render());
+    box.querySelector("[data-move]").addEventListener("click", async () => {
+      const [classId, occurrence] = String(box.querySelector("select").value || "").split("|");
+      try { await api(`/api/bookings/${button.dataset.reschedule}/reschedule`, {method: "POST", body: JSON.stringify({class_id: Number(classId), occurrence_date: occurrence})}); render(); }
+      catch (err) { box.querySelector(".error").textContent = err.message; }
+    });
+  }));
+  app.querySelectorAll("[data-deposit]").forEach((button) => button.addEventListener("click", () => {
+    const methods = ["bank", "cash", "card", "link", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+    openDialog(`<h2>${esc(t("payments.deposit"))}</h2><label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" required></label><label class="field">${esc(t("invoice.method"))}<select class="input" name="method">${methods}</select></label><label class="field">${esc(t("invoice.referenceLabel"))}<input class="input" name="reference"></label>`,
+      async (data) => { await api(`/api/bookings/${button.dataset.deposit}/deposit`, {method: "POST", body: JSON.stringify({amount_cents: toCents(data.get("amount")), method: data.get("method"), reference: data.get("reference") || ""})}); });
+  }));
+  app.querySelectorAll("[data-fee]").forEach((button) => button.addEventListener("click", async () => {
+    const [fee, id] = button.dataset.fee.split("|");
+    try { await api(`/api/bookings/${id}/fee`, {method: "POST", body: JSON.stringify({fee})}); window.alert(t("fees.drafted")); state.view = "finance"; render(); }
+    catch (err) { window.alert(err.message); }
+  }));
 }
 
 async function creditsView() {
   const data = await api("/api/credit-packs");
   const manage = state.session.user.role === "owner" || state.session.user.role === "manager";
-  app.innerHTML = shell("Credits", `<div class="panel"><table class="table"><caption>Packs and memberships</caption><thead><tr><th>Name</th><th>Kind</th><th>Left</th><th>Status</th></tr></thead><tbody>${data.packs.map((pack) => `<tr><td>${esc(pack.name)}</td><td>${esc(pack.kind)}</td><td class="money">${esc(pack.sessions_remaining)} / ${esc(pack.sessions_total)} ${pack.low ? pill("low") : ""}</td><td>${pill(pack.status)}</td></tr>`).join("") || `<tr><td colspan="4">${empty("No packs yet.")}</td></tr>`}</tbody></table>
-    ${manage ? `<form id="pack-form"><label class="field">Family id<input class="input" name="family_id" type="number" required></label><label class="field">Name<input class="input" name="name" required></label><label class="field">Kind<select class="input" name="kind"><option value="pack">Pack</option><option value="membership">Membership</option></select></label><label class="field">Sessions<input class="input" name="sessions" type="number" min="1" value="8" required></label><label class="field">Warn at<input class="input" name="low_balance_at" type="number" min="0" value="2" required></label><label class="field">Invoice amount in cents, optional<input class="input" name="amount_cents" type="number" min="0"></label><button class="button" type="submit">Record pack</button><p class="error" id="pack-error" role="alert"></p></form>` : ""}</div>`);
+  app.innerHTML = shell(t("nav.credits"), `<div class="panel"><table class="table"><caption>${esc(t("credits.packs"))}</caption><thead><tr><th>${esc(t("credits.name"))}</th><th>${esc(t("credits.kind"))}</th><th>${esc(t("credits.left"))}</th><th>${esc(t("common.status"))}</th></tr></thead><tbody>${data.packs.map((pack) => `<tr><td>${esc(pack.name)}</td><td>${pill(pack.kind)}</td><td class="money">${esc(numberFormat(pack.sessions_remaining))} / ${esc(numberFormat(pack.sessions_total))} ${pack.low ? pill("low") : ""}</td><td>${pill(pack.status)}</td></tr>`).join("") || `<tr><td colspan="4">${empty("credits.none")}</td></tr>`}</tbody></table>
+    ${manage ? `<form id="pack-form"><label class="field">${esc(t("credits.familyId"))}<input class="input" name="family_id" type="number" required></label><label class="field">${esc(t("credits.name"))}<input class="input" name="name" required></label><label class="field">${esc(t("credits.kind"))}<select class="input" name="kind"><option value="pack">${esc(t("status.pack"))}</option><option value="membership">${esc(t("status.membership"))}</option></select></label><label class="field">${esc(t("credits.sessions"))}<input class="input" name="sessions" type="number" min="1" value="8" required></label><label class="field">${esc(t("credits.warnAt"))}<input class="input" name="low_balance_at" type="number" min="0" value="2" required></label><label class="field">${esc(t("credits.amount"))}<input class="input" name="amount_cents" type="number" min="0"></label><button class="button" type="submit">${esc(t("credits.record"))}</button><p class="error" id="pack-error" role="alert"></p></form>` : ""}</div>`);
   app.querySelector("#pack-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
@@ -276,11 +337,11 @@ async function intakeView() {
     const data = await api("/api/intake");
     const template = data.template;
     if (!template) {
-      app.innerHTML = shell("Intake", `<div class="panel"><p>No intake form is active yet.</p></div>`);
+      app.innerHTML = shell(t("nav.intake"), `<div class="panel">${empty("intake.inactive")}</div>`);
       return;
     }
     const answers = data.submission?.answers || {};
-    app.innerHTML = shell(template.title, `<form id="intake-form" class="panel"><p>${data.required && !data.submitted ? "This form is required before your first booking." : "You can update these details any time."}</p>${intakeFields(template, answers)}${template.waiver_text ? `<p>${esc(template.waiver_text)}</p><label class="field"><span>I agree</span><input type="checkbox" name="waiver_accepted" ${data.submission?.waiver_accepted ? "checked" : ""} required></label>` : ""}<button class="button" type="submit">Save intake</button><p class="error" id="intake-error" role="alert"></p></form>`);
+    app.innerHTML = shell(template.title, `<form id="intake-form" class="panel"><p>${esc(data.required && !data.submitted ? t("intake.required") : t("intake.update"))}</p>${intakeFields(template, answers)}${template.waiver_text ? `<p>${esc(template.waiver_text)}</p><label class="field"><span>${esc(t("intake.agree"))}</span><input type="checkbox" name="waiver_accepted" ${data.submission?.waiver_accepted ? "checked" : ""} required></label>` : ""}<button class="button" type="submit">${esc(t("intake.save"))}</button><p class="error" id="intake-error" role="alert"></p></form>`);
     app.querySelector("#intake-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = new FormData(event.target);
@@ -299,8 +360,8 @@ async function intakeView() {
   const [form, submissions] = await Promise.all([api("/api/intake"), api("/api/intake/submissions")]);
   const manage = role === "owner" || role === "manager";
   const template = form.template;
-  app.innerHTML = shell("Intake", `<div class="panel">${submissions.submissions.map((item) => `<article class="slot"><div><h2>${esc(item.name)}</h2><p class="micro">${esc(item.submitted_at)}</p><p>${Object.entries(item.answers).map(([key, value]) => `${esc(key)}: ${esc(value)}`).join(" · ")}</p></div></article>`).join("") || empty("No intake forms yet.")}
-    ${manage ? `<form id="template-form"><label class="field">Title<input class="input" name="title" value="${esc(template?.title || "Before your first visit")}" required></label><label class="field">Waiver<textarea class="textarea" name="waiver_text">${esc(template?.waiver_text || "")}</textarea></label><label class="field"><span>Required before the first booking</span><input type="checkbox" name="required_before_booking" ${template?.required_before_booking ? "checked" : ""}></label><label class="field">Add a field label<input class="input" name="new_label"></label><label class="field">Field type<select class="input" name="new_type"><option value="text">Text</option><option value="textarea">Long text</option><option value="checkbox">Checkbox</option><option value="date">Date</option></select></label><button class="button" type="submit">Save form</button><p class="micro">Saving keeps the current fields and adds the new one when the label is filled in.</p><p class="error" id="template-error" role="alert"></p></form>` : ""}</div>`);
+  app.innerHTML = shell(t("nav.intake"), `<div class="panel">${submissions.submissions.map((item) => `<article class="slot"><div><h2>${esc(item.name)}</h2><p class="micro">${esc(formatDay(String(item.submitted_at).slice(0, 10)))}</p><p>${Object.entries(item.answers).map(([key, value]) => `${esc(key)}: ${esc(value)}`).join(" · ")}</p></div></article>`).join("") || empty("intake.noForms")}
+    ${manage ? `<form id="template-form"><label class="field">${esc(t("notices.titleField"))}<input class="input" name="title" value="${esc(template?.title || t("intake.before"))}" required></label><label class="field">${esc(t("intake.waiver"))}<textarea class="textarea" name="waiver_text">${esc(template?.waiver_text || "")}</textarea></label><label class="field"><span>${esc(t("intake.requiredToggle"))}</span><input type="checkbox" name="required_before_booking" ${template?.required_before_booking ? "checked" : ""}></label><label class="field">${esc(t("intake.fieldLabel"))}<input class="input" name="new_label"></label><label class="field">${esc(t("intake.fieldType"))}<select class="input" name="new_type"><option value="text">${esc(t("intake.text"))}</option><option value="textarea">${esc(t("intake.long"))}</option><option value="checkbox">${esc(t("intake.checkbox"))}</option><option value="date">${esc(t("intake.date"))}</option></select></label><button class="button" type="submit">${esc(t("intake.saveForm"))}</button><p class="micro">${esc(t("intake.keepFields"))}</p><p class="error" id="template-error" role="alert"></p></form>` : ""}</div>`);
   app.querySelector("#template-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = new FormData(event.target);
@@ -319,12 +380,12 @@ async function intakeView() {
 
 async function enquiryInbox() {
   const data = await api("/api/enquiries");
-  app.innerHTML = shell("Enquiries", `<div class="panel">${data.enquiries.map((item) => `<article class="slot"><div><h2>${esc(item.name)} ${pill(item.status)}</h2><p>${esc(item.email)} ${esc(item.phone || "")}</p><p>${esc(item.message)}</p></div></article>`).join("") || empty("No enquiries yet.")}</div>`);
+  app.innerHTML = shell(t("nav.enquiries"), `<div class="panel">${data.enquiries.map((item) => `<article class="slot"><div><h2>${esc(item.name)} ${pill(item.status)}</h2><p>${esc(item.email)} ${esc(item.phone || "")}</p><p>${esc(item.message)}</p></div></article>`).join("") || empty("enquiry.none")}</div>`);
 }
 
 async function messageView() {
   const data = await api("/api/messages");
-  app.innerHTML = shell("Messages", `<div class="panel">${data.messages.map((row) => `<article class="slot"><p><strong>${esc(row.created_at)}</strong></p><p>${esc(row.body)}</p></article>`).join("") || empty("No messages yet.")}<form id="message-form"><label class="field">Message<textarea class="textarea" name="body" required></textarea></label><button class="button" type="submit">Send</button></form></div>`);
+  app.innerHTML = shell(t("nav.messages"), `<div class="panel">${data.messages.map((row) => `<article class="slot"><p><strong>${esc(formatDay(String(row.created_at).slice(0, 10)))}</strong></p><p>${esc(row.body)}</p></article>`).join("") || empty("messages.none")}<form id="message-form"><label class="field">${esc(t("messages.label"))}<textarea class="textarea" name="body" required></textarea></label><button class="button" type="submit">${esc(t("messages.send"))}</button></form></div>`);
   app.querySelector("#message-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     await api("/api/messages", {method:"POST", body: JSON.stringify({body: new FormData(event.target).get("body")})});
@@ -335,8 +396,8 @@ async function messageView() {
 async function rosterView() {
   const data = await api("/api/roster");
   const manage = state.session.user.role !== "staff";
-  app.innerHTML = shell("Roster", `<div class="panel"><table class="table"><thead><tr><th>Date</th><th>Time</th><th>Status</th><th></th></tr></thead><tbody>${data.shifts.map((shift) => `<tr><td>${esc(shift.shift_date)}</td><td>${esc(shift.start_time)}–${esc(shift.end_time)}</td><td>${pill(shift.status)}</td><td>${shift.status==="draft" && manage ? `<button class="button" type="button" data-publish="${shift.id}">Publish</button>` : ""}</td></tr>`).join("")}</tbody></table>
-    <form id="clock-form" class="row-actions"><button class="button" name="action" value="in" type="submit">Clock in</button><button class="button ghost" name="action" value="out" type="submit">Clock out</button><span id="clock-result"></span></form></div>`);
+  app.innerHTML = shell(t("nav.roster"), `<div class="panel"><table class="table"><thead><tr><th>${esc(t("roster.date"))}</th><th>${esc(t("roster.time"))}</th><th>${esc(t("common.status"))}</th><th></th></tr></thead><tbody>${data.shifts.map((shift) => `<tr><td>${esc(formatDay(shift.shift_date))}</td><td>${esc(shift.start_time)}–${esc(shift.end_time)}</td><td>${pill(shift.status)}</td><td>${shift.status==="draft" && manage ? `<button class="button" type="button" data-publish="${shift.id}">${esc(t("roster.publish"))}</button>` : ""}</td></tr>`).join("")}</tbody></table>
+    <form id="clock-form" class="row-actions"><button class="button" name="action" value="in" type="submit">${esc(t("roster.clockIn"))}</button><button class="button ghost" name="action" value="out" type="submit">${esc(t("roster.clockOut"))}</button><span id="clock-result"></span></form></div>`);
   app.querySelector("#clock-form").addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button) return;
@@ -349,22 +410,22 @@ async function rosterView() {
 
 async function attendanceView() {
   const enrolments = await api("/api/enrolments");
-  app.innerHTML = shell("Attendance", `<form id="roll-form" class="panel"><label class="field">Enrolment<select class="input" name="enrolment_id">${enrolments.enrolments.filter((row) => row.status==="confirmed").map((row) => `<option value="${row.id}">${esc(row.first_name)} · ${esc(row.title)}</option>`).join("")}</select></label><label class="field">Date<input class="input" name="occurrence_date" type="date" required></label><label class="field">Status<select class="input" name="status"><option>present</option><option>late</option><option>absent</option><option>excused</option></select></label><button class="button" type="submit">Save roll</button><p id="roll-result"></p></form>`);
+  app.innerHTML = shell(t("nav.attendance"), `<form id="roll-form" class="panel"><label class="field">${esc(t("attendance.enrolment"))}<select class="input" name="enrolment_id">${enrolments.enrolments.filter((row) => row.status==="confirmed").map((row) => `<option value="${row.id}">${esc(row.first_name)} · ${esc(row.title)}</option>`).join("")}</select></label><label class="field">${esc(t("attendance.date"))}<input class="input" name="occurrence_date" type="date" required></label><label class="field">${esc(t("common.status"))}<select class="input" name="status"><option value="present">${esc(t("status.present"))}</option><option value="late">${esc(t("status.late"))}</option><option value="absent">${esc(t("status.absent"))}</option><option value="excused">${esc(t("status.excused"))}</option></select></label><button class="button" type="submit">${esc(t("attendance.save"))}</button><p id="roll-result"></p></form>`);
   app.querySelector("#roll-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
     const result = await api("/api/attendance", {method:"POST", body: JSON.stringify({enrolment_id: Number(data.enrolment_id), occurrence_date: data.occurrence_date, status: data.status})});
-    const credit = result.credits ? ` ${result.credits.sessions_remaining} ${label("session_plural")} left${result.credits.low ? " (low)" : ""}.` : "";
-    document.querySelector("#roll-result").textContent = `Saved. Present ${result.counts.present}.${credit}`;
+    const credit = result.credits ? ` ${t("credits.leftShort", {count: result.credits.sessions_remaining, session: new Intl.PluralRules(i18n.locale()).select(result.credits.sessions_remaining) === "one" ? label("session") : label("session_plural")})}` : "";
+    document.querySelector("#roll-result").textContent = `${t("attendance.saved", {count: result.counts.present})}${credit}`;
   });
 }
 
 async function notesView() {
   const people = await api("/api/participants");
-  app.innerHTML = shell("Private notes", `<form id="note-form" class="panel"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)} ${esc(person.last_name)}</option>`).join("")}</select></label><label class="field">Note<textarea class="textarea" name="note" required></textarea></label><label><input type="checkbox" name="flagged"> Flag for the roll</label><button class="button" type="submit">Save note</button><div id="note-list"></div></form>`);
+  app.innerHTML = shell(t("nav.notes"), `<form id="note-form" class="panel"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)} ${esc(person.last_name)}</option>`).join("")}</select></label><label class="field">${esc(t("notes.note"))}<textarea class="textarea" name="note" required></textarea></label><label><input type="checkbox" name="flagged"> ${esc(t("notes.flag"))}</label><button class="button" type="submit">${esc(t("notes.save"))}</button><div id="note-list"></div></form>`);
   async function load(id) {
     const data = await api(`/api/participants/${id}/notes`);
-    document.querySelector("#note-list").innerHTML = data.notes.map((note) => `<p>${note.flagged ? "Flagged. " : ""}${esc(note.note)}</p>`).join("") || "<p>No notes.</p>";
+    document.querySelector("#note-list").innerHTML = data.notes.map((note) => `<p>${note.flagged ? `${esc(t("notes.flagged"))} ` : ""}${esc(note.note)}</p>`).join("") || empty("notes.none");
   }
   const select = app.querySelector("[name=participant_id]");
   if (select?.value) load(select.value);
@@ -380,13 +441,13 @@ async function notesView() {
 
 async function logView() {
   const data = await api("/api/lesson-log");
-  app.innerHTML = shell(`${label("session")} log`, `<div class="panel"><table class="table"><thead><tr><th>Date</th><th>${esc(label("session"))}</th><th>Present</th><th>Late</th><th>Absent</th></tr></thead><tbody>${data.entries.map((row) => `<tr><td>${esc(row.occurrence_date)}</td><td>${esc(row.title)}</td><td>${esc(row.present)}</td><td>${esc(row.late)}</td><td>${esc(row.absent)}</td></tr>`).join("") || `<tr><td colspan="5">${empty("No log yet.")}</td></tr>`}</tbody></table></div>`);
+  app.innerHTML = shell(t("nav.log", {session: label("session")}), `<div class="panel"><table class="table"><thead><tr><th>${esc(t("roster.date"))}</th><th>${esc(label("session"))}</th><th>${esc(t("log.present"))}</th><th>${esc(t("log.late"))}</th><th>${esc(t("log.absent"))}</th></tr></thead><tbody>${data.entries.map((row) => `<tr><td>${esc(formatDay(row.occurrence_date))}</td><td>${esc(row.title)}</td><td>${esc(numberFormat(row.present))}</td><td>${esc(numberFormat(row.late))}</td><td>${esc(numberFormat(row.absent))}</td></tr>`).join("") || `<tr><td colspan="5">${empty("log.none")}</td></tr>`}</tbody></table></div>`);
 }
 
 async function noticeView() {
   const data = await api("/api/notices");
-  app.innerHTML = shell("Notices", `<div class="panel">${data.notices.map((notice) => `<article class="slot"><div><h3>${esc(notice.title)} ${pill(notice.status)}</h3><p>${esc(notice.body)}</p>${notice.status==="held" ? `<button class="button" type="button" data-approve-notice="${notice.id}">Approve email</button>` : ""}</div></article>`).join("") || empty("No notices yet.")}
-    <form id="notice-form"><label class="field">Title<input class="input" name="title" required></label><label class="field">Message<textarea class="textarea" name="body" required></textarea></label><label class="field">Audience<select class="input" name="audience"><option value="families">Families</option><option value="staff">Staff</option><option value="all">Everyone</option></select></label><label class="field">Channel<select class="input" name="channel"><option value="in_app">In app</option><option value="email">Email (held until approved)</option></select></label><button class="button" type="submit">Create notice</button></form></div>`);
+  app.innerHTML = shell(t("nav.notices"), `<div class="panel">${data.notices.map((notice) => `<article class="slot"><div><h3>${esc(notice.title)} ${pill(notice.status)}</h3><p>${esc(notice.body)}</p>${notice.status==="held" ? `<button class="button" type="button" data-approve-notice="${notice.id}">${esc(t("notices.approve"))}</button>` : ""}</div></article>`).join("") || empty("notices.none")}
+    <form id="notice-form"><label class="field">${esc(t("notices.titleField"))}<input class="input" name="title" required></label><label class="field">${esc(t("notices.message"))}<textarea class="textarea" name="body" required></textarea></label><label class="field">${esc(t("notices.audience"))}<select class="input" name="audience"><option value="families">${esc(t("notices.families"))}</option><option value="staff">${esc(t("notices.staff"))}</option><option value="all">${esc(t("notices.everyone"))}</option></select></label><label class="field">${esc(t("notices.channel"))}<select class="input" name="channel"><option value="in_app">${esc(t("notices.inApp"))}</option><option value="email">${esc(t("notices.emailHeld"))}</option></select></label><button class="button" type="submit">${esc(t("notices.create"))}</button></form></div>`);
   app.querySelector("#notice-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     await api("/api/notices", {method:"POST", body: JSON.stringify(Object.fromEntries(new FormData(event.target)))});
@@ -395,37 +456,241 @@ async function noticeView() {
   app.querySelectorAll("[data-approve-notice]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/notices/${button.dataset.approveNotice}/approve`, {method:"POST", body:"{}"}); render(); }));
 }
 
-async function financeView() {
-  const data = await api("/api/invoices");
-  app.innerHTML = shell("Finance", `<div class="panel"><p>${state.config.xero_enabled ? "Accounting integration is on. Sending still waits for approval." : "Accounting integration is off. Invoices still draft, approve and issue inside this portal."}</p>
-    <table class="table"><thead><tr><th>Description</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${data.invoices.map((invoice) => `<tr><td>${esc(invoice.description)}</td><td>${cash(invoice.amount_cents)}</td><td>${pill(invoice.status)}</td><td class="row-actions">${invoice.status==="draft" ? `<button class="button" type="button" data-approve-invoice="${invoice.id}">Approve</button>` : ""}${invoice.status==="approved" ? `<button class="button" type="button" data-send-invoice="${invoice.id}">Send</button>` : ""}${invoice.payment_url ? `<a class="button ghost" href="${esc(invoice.payment_url)}">Pay</a>` : ""}${data.payments_enabled && state.session.user.role!=="family" ? `<button class="button ghost" type="button" data-pay-link="${invoice.id}">Attach pay link</button>` : ""}</td></tr>`).join("")}</tbody></table>
-    ${state.session.user.role==="family" ? "" : `<form id="invoice-form"><label class="field">Family id<input class="input" name="family_id" type="number" required></label><label class="field">Description<input class="input" name="description" required></label><label class="field">Amount in cents<input class="input" name="amount_cents" type="number" required></label><button class="button" type="submit">Draft invoice</button></form>`}</div>`);
-  app.querySelector("#invoice-form")?.addEventListener("submit", async (event) => {
+const toCents = (value) => Math.round((Number(String(value ?? "").replace(/,/g, "")) || 0) * 100);
+const centsToInput = (cents) => ((Number(cents) || 0) / 100).toFixed(2);
+const isOwner = () => state.session?.user?.role === "owner";
+const isManager = () => ["owner", "manager"].includes(state.session?.user?.role);
+
+function openDialog(html, onSubmit) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "sheet-dialog";
+  dialog.innerHTML = `<form method="dialog" class="stack">${html}<p class="error" role="alert" data-dialog-error></p><div class="row-actions"><button class="button" type="submit" value="ok">${esc(t("common.save"))}</button><button class="button secondary" type="button" data-dialog-cancel>${esc(t("common.cancel"))}</button></div></form>`;
+  document.body.appendChild(dialog);
+  const close = () => { dialog.close(); dialog.remove(); };
+  dialog.querySelector("[data-dialog-cancel]").addEventListener("click", close);
+  dialog.querySelector("form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.target));
-    await api("/api/invoices", {method:"POST", body: JSON.stringify({family_id: Number(data.family_id), description: data.description, amount_cents: Number(data.amount_cents)})});
-    render();
+    try { await onSubmit(new FormData(event.target)); close(); render(); }
+    catch (err) { dialog.querySelector("[data-dialog-error]").textContent = err.message; }
   });
-  app.querySelectorAll("[data-approve-invoice]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/invoices/${button.dataset.approveInvoice}/approve`, {method:"POST", body:"{}"}); render(); }));
-  app.querySelectorAll("[data-send-invoice]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/invoices/${button.dataset.sendInvoice}/send`, {method:"POST", body:"{}"}); render(); }));
-  app.querySelectorAll("[data-pay-link]").forEach((button) => button.addEventListener("click", async () => {
-    const note = window.prompt("Pay-by-bank note, optional. Do not enter a card number.");
-    if (note === null) return;
-    try { await api(`/api/invoices/${button.dataset.payLink}/payment-link`, {method:"POST", body: JSON.stringify({note})}); render(); }
-    catch (err) { window.alert(err.message); }
+  dialog.showModal();
+}
+
+function paymentDialog(invoice) {
+  const today = new Date().toISOString().slice(0, 10);
+  const methods = ["bank", "cash", "card", "link", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+  openDialog(`<h2>${esc(t("payments.record"))}</h2><p>${esc(invoice.number || "")} · ${esc(t("invoice.balance"))} ${esc(money(invoice.balance_cents))}</p>
+    <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" value="${esc(centsToInput(invoice.balance_cents))}" required></label>
+    <label class="field">${esc(t("invoice.method"))}<select class="input" name="method">${methods}</select></label>
+    <label class="field">${esc(t("payments.date"))}<input class="input" name="received_on" type="date" value="${today}"></label>
+    <label class="field">${esc(t("invoice.referenceLabel"))}<input class="input" name="reference" maxlength="120"></label>
+    <label class="field"><span>${esc(t("payments.isRefund"))}</span><input type="checkbox" name="refund"></label>`,
+  async (data) => {
+    await api(`/api/invoices/${invoice.id}/payments`, {method: "POST", body: JSON.stringify({
+      amount_cents: toCents(data.get("amount")), method: data.get("method"), reference: data.get("reference") || "",
+      received_on: data.get("received_on") || "", kind: data.get("refund") === "on" ? "refund" : "payment"})});
+  });
+}
+
+function lineRow(index, taxOn, taxLabel) {
+  return `<div class="line-row" data-line="${index}"><label class="field">${esc(t("finance.description"))}<input class="input" name="desc" required></label><label class="field">${esc(t("invoice.qty"))}<input class="input" name="qty" inputmode="decimal" value="1"></label><label class="field">${esc(t("invoice.unit"))}<input class="input" name="unit" inputmode="decimal" placeholder="0.00" required></label>${taxOn ? `<label class="check"><input type="checkbox" name="taxable" checked> ${esc(taxLabel || state.config.tax_label || "Tax")}</label>` : "<span></span>"}<button class="button ghost" type="button" data-remove-line aria-label="${esc(t("invoice.removeLine"))}">×</button></div>`;
+}
+
+async function financeView() {
+  const manage = isManager();
+  if (!manage) return clientInvoicesView();
+  const [data, clients, taxCfg, payments] = await Promise.all([api("/api/invoices"), api("/api/clients"), api("/api/tax-settings"), api("/api/payments")]);
+  const summary = data.summary || {};
+  const taxOn = taxCfg.tax_registered && taxCfg.tax_rate_bp > 0;
+  const clientName = (row) => `${row.client_first_name || ""} ${row.client_last_name || ""}`.trim();
+  const rows = data.invoices.map((invoice) => {
+    const status = invoice.payment_status;
+    const actions = [
+      `<a class="button ghost" href="/invoices/${invoice.id}/print" target="_blank" rel="noopener">${esc(t("invoice.view"))}</a>`,
+      status === "draft" ? `<button class="button" type="button" data-approve-invoice="${invoice.id}">${esc(t("finance.approve"))}</button>` : "",
+      invoice.status === "approved" && status !== "void" ? `<button class="button" type="button" data-send-invoice="${invoice.id}">${esc(t("finance.send"))}</button>` : "",
+      ["unpaid", "partial", "overdue"].includes(status) ? `<button class="button secondary" type="button" data-pay="${invoice.id}">${esc(t("payments.record"))}</button>` : "",
+      data.payments_enabled && status !== "void" ? `<button class="button ghost" type="button" data-pay-link="${invoice.id}">${esc(t("finance.attach"))}</button>` : "",
+      status !== "void" && !invoice.paid_cents ? `<button class="button ghost danger" type="button" data-void="${invoice.id}">${esc(t("invoice.void"))}</button>` : "",
+    ].join("");
+    return `<tr><td><strong>${esc(invoice.number || t("invoice.noNumber"))}</strong><br><span class="micro">${esc(invoice.description)}</span></td><td>${esc(clientName(invoice))}</td><td>${cash(invoice.amount_cents)}</td><td>${cash(invoice.balance_cents)}</td><td>${pill(status)}</td><td>${esc(invoice.due_date ? formatDay(invoice.due_date) : "—")}</td><td class="row-actions">${actions}</td></tr>`;
+  }).join("");
+  const options = clients.clients.map((c) => `<option value="${c.id}">${esc(`${c.first_name} ${c.last_name}`.trim())} · ${esc(c.email)}</option>`).join("");
+  const paymentRows = payments.payments.slice(0, 20).map((p) => `<tr><td>${esc(formatDay(p.received_on))}</td><td>${esc(`${p.first_name || ""} ${p.last_name || ""}`.trim())}</td><td>${pill(p.kind)} ${esc(t(`status.${p.method}`))}</td><td>${cash(p.kind === "refund" ? -p.amount_cents : p.amount_cents)}</td><td>${esc(p.invoice_number || "")}</td><td class="row-actions"><a class="button ghost" href="/receipts/${p.id}/print" target="_blank" rel="noopener">${esc(t("invoice.receipt"))}</a>${p.voided_at ? pill("void") : `<button class="button ghost danger" type="button" data-void-payment="${p.id}">${esc(t("invoice.void"))}</button>`}</td></tr>`).join("");
+  app.innerHTML = shell(t("nav.invoices"), `<div class="metric-row"><article class="metric money"><span>${esc(t("home.outstanding"))}</span><strong>${esc(money(summary.outstanding_cents))}</strong></article><article class="metric money ${summary.overdue_cents ? "alert" : ""}"><span>${esc(t("home.overdue"))}</span><strong>${esc(money(summary.overdue_cents))}</strong></article><article class="metric money"><span>${esc(t("home.receivedMonth"))}</span><strong>${esc(money(summary.received_month_cents))}</strong></article></div>
+    <div class="panel"><p>${esc(taxOn ? t("finance.taxOn", {tax: taxCfg.tax_label, number: taxCfg.business_number ? `${taxCfg.business_number_label || ""} ${taxCfg.business_number}`.trim() : "—"}) : t("finance.taxOff"))} ${esc(state.config.xero_enabled ? t("finance.on") : t("finance.off"))}</p>
+    <table class="table"><thead><tr><th>${esc(t("invoice.number"))}</th><th>${esc(label("family"))}</th><th>${esc(t("invoice.total"))}</th><th>${esc(t("invoice.balance"))}</th><th>${esc(t("common.status"))}</th><th>${esc(t("invoice.due"))}</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="7">${empty("finance.none")}</td></tr>`}</tbody></table></div>
+    <form id="invoice-form" class="panel"><h2>${esc(t("finance.newInvoice"))}</h2>
+      <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${options}</select></label>
+      <div class="line-grid" id="lines">${lineRow(0, taxOn, taxCfg.tax_label)}</div>
+      <div class="row-actions"><button class="button ghost" type="button" id="add-line">${esc(t("invoice.addLine"))}</button></div>
+      <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="notes" maxlength="1000"></textarea></label>
+      <p class="preview-total" id="invoice-preview" aria-live="polite"></p>
+      <p class="error" id="invoice-error" role="alert"></p><button class="button" type="submit">${esc(t("finance.draft"))}</button></form>
+    <div class="panel"><h2>${esc(t("payments.recent"))}</h2><table class="table"><tbody>${paymentRows || `<tr><td>${empty("payments.none")}</td></tr>`}</tbody></table></div>`);
+  const form = app.querySelector("#invoice-form");
+  const lines = form.querySelector("#lines");
+  const rate = taxOn ? taxCfg.tax_rate_bp / 10000 : 0;
+  const preview = () => {
+    let total = 0, taxable = 0;
+    lines.querySelectorAll(".line-row").forEach((row) => {
+      const amount = Math.round((Number(row.querySelector("[name=qty]").value) || 0) * toCents(row.querySelector("[name=unit]").value));
+      total += amount;
+      if (row.querySelector("[name=taxable]")?.checked) taxable += amount;
+    });
+    let tax = 0;
+    if (rate) tax = taxCfg.prices_include_tax ? Math.round(taxable * rate / (1 + rate)) : Math.round(taxable * rate);
+    const grand = rate && !taxCfg.prices_include_tax ? total + tax : total;
+    form.querySelector("#invoice-preview").textContent = rate ? t("invoice.previewTax", {total: money(grand), tax: money(tax), label: taxCfg.tax_label}) : t("invoice.preview", {total: money(grand)});
+  };
+  form.addEventListener("input", preview);
+  form.querySelector("#add-line").addEventListener("click", () => { lines.insertAdjacentHTML("beforeend", lineRow(lines.children.length, taxOn, taxCfg.tax_label)); });
+  lines.addEventListener("click", (event) => { if (event.target.matches("[data-remove-line]") && lines.children.length > 1) { event.target.closest(".line-row").remove(); preview(); } });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const body = {family_id: Number(form.family_id.value), notes: form.notes.value, lines: [...lines.querySelectorAll(".line-row")].map((row) => ({
+      description: row.querySelector("[name=desc]").value, quantity: Number(row.querySelector("[name=qty]").value) || 1,
+      unit_cents: toCents(row.querySelector("[name=unit]").value), taxable: row.querySelector("[name=taxable]") ? row.querySelector("[name=taxable]").checked : true}))};
+    try { await api("/api/invoices", {method: "POST", body: JSON.stringify(body)}); render(); }
+    catch (err) { form.querySelector("#invoice-error").textContent = err.message; }
+  });
+  const byId = Object.fromEntries(data.invoices.map((row) => [String(row.id), row]));
+  const act = (selector, handler) => app.querySelectorAll(selector).forEach((button) => button.addEventListener("click", async () => {
+    try { await handler(button); } catch (err) { window.alert(err.message); }
   }));
+  act("[data-approve-invoice]", async (b) => { await api(`/api/invoices/${b.dataset.approveInvoice}/approve`, {method: "POST", body: "{}"}); render(); });
+  act("[data-send-invoice]", async (b) => { const r = await api(`/api/invoices/${b.dataset.sendInvoice}/send`, {method: "POST", body: "{}"}); if (r.delivery) window.alert(r.delivery); render(); });
+  act("[data-void]", async (b) => { if (!window.confirm(t("invoice.voidConfirm"))) return; await api(`/api/invoices/${b.dataset.void}/void`, {method: "POST", body: "{}"}); render(); });
+  act("[data-void-payment]", async (b) => { if (!window.confirm(t("payments.voidConfirm"))) return; await api(`/api/payments/${b.dataset.voidPayment}/void`, {method: "POST", body: "{}"}); render(); });
+  act("[data-pay]", async (b) => paymentDialog(byId[b.dataset.pay]));
+  act("[data-pay-link]", async (b) => {
+    const note = window.prompt(t("finance.prompt"));
+    if (note === null) return;
+    await api(`/api/invoices/${b.dataset.payLink}/payment-link`, {method: "POST", body: JSON.stringify({note})}); render();
+  });
+}
+
+async function clientInvoicesView() {
+  const data = await api("/api/invoices");
+  const owing = data.invoices.filter((row) => ["unpaid", "partial", "overdue"].includes(row.payment_status)).reduce((sum, row) => sum + row.balance_cents, 0);
+  const cards = data.invoices.map((invoice) => `<article class="slot"><div><strong>${esc(invoice.number || "")}</strong> ${pill(invoice.payment_status)}<p>${esc(invoice.description)}</p><p>${esc(t("invoice.total"))} ${cash(invoice.amount_cents)} · ${esc(t("invoice.balance"))} ${cash(invoice.balance_cents)}${invoice.due_date ? ` · ${esc(t("invoice.due"))} ${esc(formatDay(invoice.due_date))}` : ""}</p>${invoice.payment_note ? `<p class="micro">${esc(invoice.payment_note)}</p>` : ""}</div><div class="row-actions"><a class="button secondary" href="/invoices/${invoice.id}/print" target="_blank" rel="noopener">${esc(t("invoice.view"))}</a>${invoice.payment_url && invoice.balance_cents ? `<a class="button" href="${esc(invoice.payment_url)}" rel="noopener">${esc(t("booking.pay"))}</a>` : ""}</div></article>`).join("");
+  app.innerHTML = shell(t("nav.invoices"), `<div class="metric-row"><article class="metric money ${owing ? "alert" : ""}"><span>${esc(t("home.owing"))}</span><strong>${esc(money(owing))}</strong></article></div><div class="panel"><div class="slot-list">${cards || empty("finance.none")}</div></div>`);
+}
+
+function calendarPanel() {
+  return `<section class="panel" id="calendar-panel"><h2>${esc(t("calendar.title"))}</h2><p>${esc(t("calendar.body"))}</p><div class="copy-field"><input class="input" id="calendar-url" readonly placeholder="${esc(t("calendar.none"))}"><button class="button" type="button" id="calendar-make">${esc(t("calendar.make"))}</button></div><p class="micro">${esc(t("calendar.private"))}</p></section>`;
+}
+
+function bindCalendarPanel() {
+  app.querySelector("#calendar-make")?.addEventListener("click", async () => {
+    const data = await api("/api/calendar-feed", {method: "POST", body: "{}"});
+    const url = data.url.startsWith("/") ? `${location.origin}${data.url}` : data.url;
+    const field = app.querySelector("#calendar-url");
+    field.value = url;
+    field.select();
+    try { await navigator.clipboard.writeText(url); app.querySelector("#calendar-make").textContent = t("calendar.copied"); } catch (_) { /* clipboard may be blocked */ }
+  });
+}
+
+async function businessPanels() {
+  const section = app.querySelector('section[aria-labelledby="view-title"]');
+  if (!section) return;
+  const [cfg, messages, xero] = await Promise.all([api("/api/tax-settings"), api("/api/messaging"), api("/api/xero/status")]);
+  const on = (value) => value ? `<span class="ok">${esc(t("settings.ready"))}</span>` : `<span class="off">${esc(t("settings.notSet"))}</span>`;
+  const check = (name, value) => `<input type="checkbox" name="${name}" ${value ? "checked" : ""}>`;
+  const html = `
+  <form id="tax-form" class="panel"><h2>${esc(t("tax.title"))}</h2><p>${esc(t("tax.body"))}</p>
+    <label class="field"><span>${esc(t("tax.registered", {tax: cfg.tax_label}))}</span>${check("tax_registered", cfg.tax_registered)}</label>
+    <label class="field">${esc(t("tax.rate", {tax: cfg.tax_label}))}<input class="input" name="tax_rate" inputmode="decimal" value="${esc(cfg.tax_rate_bp / 100)}"></label>
+    <label class="field"><span>${esc(t("tax.inclusive", {tax: cfg.tax_label}))}</span>${check("prices_include_tax", cfg.prices_include_tax)}</label>
+    <label class="field">${esc(cfg.business_number_label)}<input class="input" name="business_number" value="${esc(cfg.business_number)}" autocomplete="off"></label>
+    ${cfg.abn_valid === false ? `<p class="warn">${esc(t("error.abnInvalid"))}</p>` : ""}
+    <label class="field">${esc(t("tax.legalName"))}<input class="input" name="legal_name" value="${esc(cfg.legal_name)}"></label>
+    <label class="field">${esc(t("tax.address"))}<input class="input" name="business_address" value="${esc(cfg.business_address)}"></label>
+    <label class="field">${esc(t("tax.prefix"))}<input class="input" name="invoice_prefix" value="${esc(cfg.invoice_prefix)}" maxlength="12"></label>
+    <label class="field">${esc(t("tax.terms"))}<input class="input" name="payment_terms_days" type="number" min="0" max="365" value="${esc(cfg.payment_terms_days)}"></label>
+    <label class="field">${esc(t("tax.bank"))}<textarea class="textarea" name="bank_details">${esc(cfg.bank_details)}</textarea></label>
+    <label class="field">${esc(t("tax.footer"))}<input class="input" name="invoice_footer" value="${esc(cfg.invoice_footer)}"></label>
+    <h3>${esc(t("tax.feesTitle"))}</h3>
+    <label class="field">${esc(t("tax.noShowFee"))}<input class="input" name="noshow_fee" inputmode="decimal" value="${esc(centsToInput(cfg.noshow_fee_cents))}"></label>
+    <label class="field">${esc(t("tax.lateFee"))}<input class="input" name="late_fee" inputmode="decimal" value="${esc(centsToInput(cfg.late_cancel_fee_cents))}"></label>
+    <label class="field"><span>${esc(t("tax.chase"))}</span>${check("overdue_reminders", cfg.overdue_reminders)}</label>
+    <h3>${esc(t("reviews.title"))}</h3><p class="micro">${esc(t("reviews.body"))}</p>
+    <label class="field">${esc(t("reviews.link"))}<input class="input" name="review_link" type="url" placeholder="https://g.page/r/…" value="${esc(cfg.review_link)}"></label>
+    <label class="field">${esc(t("reviews.delay"))}<input class="input" name="review_delay_hours" type="number" min="0" max="336" value="${esc(cfg.review_delay_hours)}"></label>
+    <button class="button" type="submit">${esc(t("settings.save"))}</button><p id="tax-result" role="status"></p><p class="error" id="tax-error" role="alert"></p></form>
+  <section class="panel" id="messaging-panel"><h2>${esc(t("messages.title"))}</h2><p>${esc(t("messages.body"))}</p>
+    <div class="status-grid"><div>${esc(t("messages.email"))}<strong>${on(messages.email.configured)}</strong></div><div>${esc(t("messages.sms"))}<strong>${on(messages.sms.configured)}</strong>${messages.sms.configured ? `<span class="micro">${esc(messages.sms.provider)} · ${esc(messages.sms.channel)}</span>` : ""}</div><div>${esc(t("messages.auto"))}<strong>${messages.auto_send_seconds ? esc(t("messages.every", {seconds: messages.auto_send_seconds})) : `<span class="off">${esc(t("audit.off"))}</span>`}</strong></div><div>${esc(t("messages.counts"))}<strong>${esc(t("messages.countLine", {sent: messages.sent, queued: messages.queued, failed: messages.failed}))}</strong></div></div>
+    ${messages.last_failed ? `<p class="warn">${esc(t("messages.lastFailed", {to: messages.last_failed.to_address, detail: messages.last_failed.detail}))}</p>` : ""}
+    ${!messages.email.configured ? `<p class="micro">${esc(t("messages.setupHint"))}</p>` : ""}
+    <div class="row-actions"><button class="button secondary" type="button" data-test-message="email">${esc(t("messages.testEmail"))}</button><button class="button secondary" type="button" data-test-message="sms">${esc(t("messages.testSms"))}</button><button class="button ghost" type="button" id="send-due">${esc(t("messages.sendDue"))}</button></div><p id="messaging-result" role="status"></p></section>
+  <section class="panel" id="xero-panel"><h2>Xero</h2><p>${esc(xero.enabled ? (xero.connected ? t("xero.connected", {org: xero.tenant_name}) : (xero.credentials ? t("xero.ready") : t("xero.needsKeys"))) : t("xero.off"))}</p>
+    ${xero.enabled ? `<p class="micro">${esc(t("xero.pending", {count: xero.pending}))} ${esc(t("xero.drafts"))}</p>` : `<p class="micro">${esc(t("xero.howTo"))}</p>`}
+    <div class="row-actions">${xero.enabled && xero.credentials && !xero.connected && isOwner() ? `<button class="button" type="button" id="xero-connect">${esc(t("xero.connect"))}</button>` : ""}${xero.connected ? `<button class="button" type="button" id="xero-sync">${esc(t("xero.sync"))}</button><button class="button ghost" type="button" id="xero-disconnect">${esc(t("xero.disconnect"))}</button>` : ""}</div><p id="xero-result" role="status"></p></section>
+  ${isOwner() ? `<section class="panel" id="export-panel"><h2>${esc(t("export.title"))}</h2><p>${esc(t("export.body"))}</p><div class="row-actions"><a class="button" href="/api/export/csv" download>${esc(t("export.csv"))}</a><a class="button secondary" href="/api/export/database" download>${esc(t("export.database"))}</a></div><p class="micro">${esc(t("export.note"))}</p></section>` : ""}
+  ${calendarPanel()}`;
+  section.insertAdjacentHTML("beforeend", html);
+  bindCalendarPanel();
+  app.querySelector("#tax-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const f = new FormData(event.target);
+    try {
+      await api("/api/tax-settings", {method: "PUT", body: JSON.stringify({
+        tax_registered: f.get("tax_registered") === "on", tax_rate_bp: Math.round((Number(f.get("tax_rate")) || 0) * 100),
+        prices_include_tax: f.get("prices_include_tax") === "on", business_number: f.get("business_number") || "",
+        business_number_label: cfg.business_number_label, legal_name: f.get("legal_name") || "", business_address: f.get("business_address") || "",
+        invoice_prefix: f.get("invoice_prefix") || "INV-", receipt_prefix: cfg.receipt_prefix, payment_terms_days: Number(f.get("payment_terms_days")) || 0,
+        bank_details: f.get("bank_details") || "", invoice_footer: f.get("invoice_footer") || "",
+        noshow_fee_cents: toCents(f.get("noshow_fee")), late_cancel_fee_cents: toCents(f.get("late_fee")),
+        overdue_reminders: f.get("overdue_reminders") === "on", review_link: f.get("review_link") || "",
+        review_delay_hours: Number(f.get("review_delay_hours")) || 0})});
+      app.querySelector("#tax-result").textContent = t("settings.saved");
+      app.querySelector("#tax-error").textContent = "";
+    } catch (err) { app.querySelector("#tax-error").textContent = err.message; }
+  });
+  const say = (id, text) => { app.querySelector(id).textContent = text; };
+  app.querySelectorAll("[data-test-message]").forEach((button) => button.addEventListener("click", async () => {
+    try { const r = await api("/api/messaging/test", {method: "POST", body: JSON.stringify({channel: button.dataset.testMessage})}); say("#messaging-result", r.delivery); }
+    catch (err) { say("#messaging-result", err.message); }
+  }));
+  app.querySelector("#send-due").addEventListener("click", async () => { const r = await api("/api/outbound/process", {method: "POST", body: "{}"}); say("#messaging-result", r.delivery); });
+  app.querySelector("#xero-connect")?.addEventListener("click", async () => {
+    try { const r = await api("/api/xero/connect", {method: "POST", body: "{}"}); location.href = r.url; } catch (err) { say("#xero-result", err.message); }
+  });
+  app.querySelector("#xero-sync")?.addEventListener("click", async () => {
+    try { const r = await api("/api/xero/sync", {method: "POST", body: "{}"}); say("#xero-result", t("xero.synced", {pushed: r.pushed, failed: r.failed})); } catch (err) { say("#xero-result", err.message); }
+  });
+  app.querySelector("#xero-disconnect")?.addEventListener("click", async () => { await api("/api/xero/disconnect", {method: "POST", body: "{}"}); render(); });
 }
 
 async function settingsView() {
+  const manage = state.session.user.role === "owner" || state.session.user.role === "manager";
+  if (!manage) {
+    const locales = (state.config.locales || []).map((item) => `<option value="${esc(item.id)}" ${item.id===(state.session.user.locale || state.config.locale) ? "selected" : ""}>${esc(item.name)}</option>`).join("");
+    const zones = (state.config.time_zones || []).map((zone) => `<option value="${esc(zone)}" ${zone===state.session.user.time_zone ? "selected" : ""}>${esc(zone)}</option>`).join("");
+    app.innerHTML = shell(t("nav.settings"), `<form id="locale-form" class="panel"><h2>${esc(t("settings.myLanguage"))}</h2><label class="field">${esc(t("settings.myLanguage"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.myZone"))}<select class="input" name="time_zone"><option value="">${esc(t("settings.zoneHint"))}</option>${zones}</select></label><button class="button" type="submit">${esc(t("settings.save"))}</button><p id="locale-result" role="status"></p></form>${calendarPanel()}`);
+    bindCalendarPanel();
+    app.querySelector("#locale-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(event.target);
+      await chooseLocale(String(data.get("locale") || "en"), String(data.get("time_zone") || ""));
+      document.querySelector("#locale-result").textContent = t("settings.saved");
+    });
+    return;
+  }
   const [policy, health] = await Promise.all([api("/api/booking-policy"), api("/api/health")]);
-  app.innerHTML = shell("Booking settings", `<form id="policy-form" class="panel"><p>Mailer ${health.mailer_configured ? "is configured" : "is not configured, so messages stay queued"}. Payments are ${health.payments_enabled ? "on" : "off"}. Card numbers are never stored. SMS waits until a provider is attached.</p>
-    <label class="field"><span>Public booking</span><input type="checkbox" name="public_enabled" ${policy.public_enabled ? "checked" : ""}></label>
-    <label class="field">Cancel window in hours<input class="input" name="cancel_window_hours" type="number" min="0" max="1440" value="${esc(policy.cancel_window_hours)}" required></label>
-    <label class="field">Reminder hours before the start<input class="input" name="reminder_hours" type="number" min="0" max="720" value="${esc(policy.reminder_hours)}" required></label>
-    <label class="field">Cancellation policy<textarea class="textarea" name="cancellation_policy" required>${esc(policy.cancellation_policy)}</textarea></label>
-    <label class="field">No-show policy<textarea class="textarea" name="noshow_policy" required>${esc(policy.noshow_policy)}</textarea></label>
-    <label class="field">Deposit in cents, used only when payments are on<input class="input" name="deposit_cents" type="number" min="0" value="${esc(policy.deposit_cents)}" required></label>
-    <button class="button" type="submit">Save booking settings</button><p id="policy-result" role="status"></p><p class="error" id="policy-error" role="alert"></p></form>`);
+  const locales = (state.config.locales || []).map((item) => `<option value="${esc(item.id)}" ${item.id===state.config.locale ? "selected" : ""}>${esc(item.name)}</option>`).join("");
+  const zones = (state.config.time_zones || []).map((zone) => `<option value="${esc(zone)}" ${zone===(state.session.user.time_zone || state.config.time_zone) ? "selected" : ""}>${esc(zone)}</option>`).join("");
+  app.innerHTML = shell(t("nav.settings"), `<form id="locale-form" class="panel"><h2>${esc(t("settings.locale"))}</h2><label class="field">${esc(t("settings.myLanguage"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.myZone"))}<select class="input" name="time_zone"><option value="">${esc(t("settings.zoneHint"))}</option>${zones}</select></label><p class="micro">${esc(t("settings.zoneHint"))}</p><button class="button" type="submit">${esc(t("settings.save"))}</button><p id="locale-result" role="status"></p></form>
+    <form id="region-form" class="panel"><h2>${esc(t("settings.region"))}</h2><label class="field">${esc(t("settings.locale"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.country"))}<input class="input" name="country" maxlength="2" value="${esc(state.config.country || "")}" required></label><label class="field">${esc(t("settings.currency"))}<input class="input" name="currency" maxlength="3" value="${esc(state.config.currency || "")}" required></label><label class="field">${esc(t("settings.timeZone"))}<select class="input" name="time_zone">${zones}</select></label><label class="field">${esc(t("settings.weekStart"))}<select class="input" name="week_start"><option value="1" ${Number(state.config.week_start)===1 ? "selected" : ""}>${esc(t("settings.monday"))}</option><option value="0" ${Number(state.config.week_start)===0 ? "selected" : ""}>${esc(t("settings.sunday"))}</option></select></label><label class="field">${esc(t("settings.dateStyle"))}<select class="input" name="date_style"><option value="short" ${state.config.date_style==="short" ? "selected" : ""}>${esc(t("settings.styleShort"))}</option><option value="medium" ${state.config.date_style!=="short" && state.config.date_style!=="long" ? "selected" : ""}>${esc(t("settings.styleMedium"))}</option><option value="long" ${state.config.date_style==="long" ? "selected" : ""}>${esc(t("settings.styleLong"))}</option></select></label><label class="field">${esc(t("settings.taxLabel"))}<input class="input" name="tax_label" value="${esc(state.config.tax_label || "")}" required></label><button class="button" type="submit">${esc(t("settings.regionSave"))}</button><p id="region-result" role="status"></p><p class="error" id="region-error" role="alert"></p></form>
+    <form id="policy-form" class="panel"><p>${esc(health.mailer_configured ? t("settings.mailOn") : t("settings.mailOff"))} ${esc(health.payments_enabled ? t("settings.payOn") : t("settings.payOff"))} ${esc(t("settings.cardNote"))}</p>
+    <label class="field"><span>${esc(t("settings.public"))}</span><input type="checkbox" name="public_enabled" ${policy.public_enabled ? "checked" : ""}></label>
+    <label class="field">${esc(t("settings.window"))}<input class="input" name="cancel_window_hours" type="number" min="0" max="1440" value="${esc(policy.cancel_window_hours)}" required></label>
+    <label class="field">${esc(t("settings.reminder"))}<input class="input" name="reminder_hours" type="number" min="0" max="720" value="${esc(policy.reminder_hours)}" required></label>
+    <label class="field">${esc(t("settings.cancelPolicy"))}<textarea class="textarea" name="cancellation_policy" required>${esc(policy.cancellation_policy)}</textarea></label>
+    <label class="field">${esc(t("settings.noShowPolicy"))}<textarea class="textarea" name="noshow_policy" required>${esc(policy.noshow_policy)}</textarea></label>
+    <label class="field">${esc(t("settings.deposit"))}<input class="input" name="deposit_cents" type="number" min="0" value="${esc(policy.deposit_cents)}" required></label>
+    <button class="button" type="submit">${esc(t("settings.save"))}</button><p id="policy-result" role="status"></p><p class="error" id="policy-error" role="alert"></p></form>`);
   app.querySelector("#policy-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = new FormData(event.target);
@@ -438,15 +703,58 @@ async function settingsView() {
         noshow_policy: data.get("noshow_policy"),
         deposit_cents: Number(data.get("deposit_cents") || 0),
       })});
-      document.querySelector("#policy-result").textContent = "Saved.";
+      document.querySelector("#policy-result").textContent = t("settings.saved");
       document.querySelector("#policy-error").textContent = "";
     } catch (err) { document.querySelector("#policy-error").textContent = err.message; }
   });
+  app.querySelector("#locale-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(event.target);
+    await chooseLocale(String(data.get("locale") || "en"), String(data.get("time_zone") || ""));
+    document.querySelector("#locale-result").textContent = t("settings.saved");
+  });
+  app.querySelector("#region-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.target));
+    try {
+      await api("/api/region", {method:"PUT", body: JSON.stringify({locale: data.locale, country: String(data.country || "").toUpperCase(), currency: String(data.currency || "").toUpperCase(), time_zone: data.time_zone, week_start: Number(data.week_start), date_style: data.date_style, tax_label: data.tax_label})});
+      state.config = await api("/api/public-config");
+      applyBrand();
+      document.querySelector("#region-result").textContent = t("settings.saved");
+      document.querySelector("#region-error").textContent = "";
+      render();
+    } catch (err) { document.querySelector("#region-error").textContent = err.message; }
+  });
+  await businessPanels();
 }
 
 async function auditView() {
   const [health, audit] = await Promise.all([api("/api/health"), api("/api/audit")]);
-  app.innerHTML = shell("Audit and health", `<div class="panel"><p>Database ${esc(health.database)}. Accounting ${health.xero_enabled ? "on" : "off"}. Mailer ${health.mailer_configured ? "configured" : "not configured"}. Payments ${health.payments_enabled ? "on" : "off"}.</p><table class="table"><thead><tr><th>When</th><th>Action</th><th>Record</th></tr></thead><tbody>${audit.events.map((event) => `<tr><td>${esc(event.created_at)}</td><td>${esc(event.action)}</td><td>${esc(event.entity_type)} ${esc(event.entity_id || "")}</td></tr>`).join("")}</tbody></table></div>`);
+  app.innerHTML = shell(t("nav.audit"), `<div class="panel"><p>${esc(t("audit.summary", {database: health.database, accounting: health.xero_enabled ? t("audit.on") : t("audit.off"), mailer: health.mailer_configured ? t("audit.configured") : t("audit.notConfigured"), payments: health.payments_enabled ? t("audit.on") : t("audit.off")}))}</p><table class="table"><thead><tr><th>${esc(t("audit.when"))}</th><th>${esc(t("audit.action"))}</th><th>${esc(t("audit.record"))}</th></tr></thead><tbody>${audit.events.map((event) => `<tr><td>${esc(formatDay(String(event.created_at).slice(0, 10)))}</td><td>${esc(event.action)}</td><td>${esc(event.entity_type)} ${esc(event.entity_id || "")}</td></tr>`).join("")}</tbody></table></div>`);
+}
+
+async function chooseLocale(locale, timeZone) {
+  document.cookie = `portal_locale=${encodeURIComponent(locale)}; Path=/; SameSite=Lax; Max-Age=31536000`;
+  if (state.session) {
+    const saved = await api("/api/me/preferences", {method:"POST", body: JSON.stringify({locale, time_zone: timeZone || ""})});
+    state.session.user.locale = saved.locale || "";
+    state.session.user.time_zone = saved.time_zone || "";
+  }
+  await i18n.load(locale);
+  state.config = await api("/api/public-config");
+  applyBrand();
+  fillLocales();
+  render();
+}
+
+function fillLocales() {
+  const select = document.querySelector("#locale-select");
+  if (!select) return;
+  const current = state.session?.user?.locale || state.config?.locale || i18n.locale();
+  select.innerHTML = (state.config?.locales || []).map((item) => `<option value="${esc(item.id)}" ${item.id===current ? "selected" : ""}>${esc(item.name)}</option>`).join("");
+  select.value = current;
+  document.querySelector("#locale-label").textContent = t("common.language");
+  document.querySelector("#sign-out").textContent = t("auth.signOut");
 }
 
 document.querySelector("#sign-out").addEventListener("click", async () => {
@@ -455,12 +763,17 @@ document.querySelector("#sign-out").addEventListener("click", async () => {
   state.view = "home";
   render();
 });
+document.querySelector("#locale-select").addEventListener("change", (event) => {
+  chooseLocale(event.target.value, state.session?.user?.time_zone || "");
+});
 
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (state.config) applyBrand(); });
 
 const config = await api("/api/public-config");
 state.config = config;
+await i18n.load(config.locale || "en");
 applyBrand();
+fillLocales();
 if (config.demo) state.demo = await api("/api/demo");
 if (config.needs_setup) state.view = "setup";
 render();
