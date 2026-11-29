@@ -21,7 +21,7 @@ from ..db import audit
 from ..errors import PortalError
 from ..i18n import t
 from ..security import now_iso
-from . import bank, expenses, reminders, schema, statements, taxsummary
+from . import bank, expenses, reminders, schema, statements, taxsummary, treasury
 
 DAY = r"^\d{4}-\d{2}-\d{2}$"
 OPT_DAY = r"^(\d{4}-\d{2}-\d{2})?$"
@@ -67,6 +67,16 @@ class LineExpenseIn(Strict):
     category: str = Field(max_length=20)
     supplier: str = Field(default="", max_length=120)
     includes_tax: bool = True
+
+
+class OwnerTxIn(Strict):
+    occurred_on: str = Field(pattern=DAY)
+    kind: str = Field(pattern=r"^(deposit|withdrawal|tax_reserve|transfer)$")
+    amount_cents: int = Field(gt=0, le=500_000_000)
+    account_name: str = Field(default="Business Operating", max_length=80)
+    method: str = Field(default="bank", pattern=r"^(bank|cash|card|other)$")
+    reference: str = Field(default="", max_length=120)
+    note: str = Field(default="", max_length=400)
 
 
 def _csv_cell(value) -> str:
@@ -592,3 +602,101 @@ def register(app, *, settings, database, session_user, management, http_call, st
                         matched += 1
                 return {"matched": matched}
         return http_call(run)
+
+    # ---------- owner money & treasury ----------
+    @app.get("/api/treasury")
+    def treasury_overview(kind: str = "", user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                cfg = tax_cfg(conn)
+                return {
+                    "summary": treasury.summary(conn, tax_cfg=cfg),
+                    "transactions": treasury.list_transactions(conn, kind=kind),
+                    "tax_registered": bool(cfg.get("tax_registered")),
+                    "tax_label": cfg.get("tax_label") or "Tax",
+                    "currency": currency_for(conn),
+                    "can_withdraw": user["role"] == "owner",
+                }
+        return http_call(run)
+
+    @app.post("/api/treasury", status_code=201)
+    def treasury_create(payload: OwnerTxIn, user: dict = Depends(management)):
+        if payload.kind == "withdrawal" and user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return treasury.record(
+                    conn,
+                    occurred_on=payload.occurred_on,
+                    kind=payload.kind,
+                    amount_cents=payload.amount_cents,
+                    account_name=payload.account_name,
+                    method=payload.method,
+                    reference=payload.reference,
+                    note=payload.note,
+                    actor_id=user["id"],
+                )
+        return http_call(run)
+
+    @app.delete("/api/treasury/{tx_id}")
+    def treasury_void(tx_id: int, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return treasury.void(conn, tx_id, user["id"])
+        return http_call(run)
+
+    @app.get("/api/treasury/csv")
+    def treasury_csv(user: dict = Depends(management)):
+        with database.session() as conn:
+            rows = treasury.list_transactions(conn)
+            cur = currency_for(conn)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["Date", "Type", "Account", "Method", "Reference", "Note", f"Amount ({cur})"])
+        for r in rows:
+            sign = -1 if r["kind"] == "withdrawal" else 1
+            writer.writerow([
+                _csv_cell(r["occurred_on"]),
+                _csv_cell(r["kind"]),
+                _csv_cell(r["account_name"]),
+                _csv_cell(r["method"]),
+                _csv_cell(r["reference"]),
+                _csv_cell(r["note"]),
+                f"{(sign * int(r['amount_cents'])) / 100:.2f}",
+            ])
+        return Response(
+            buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="owner-money-ledger.csv"'},
+        )
+
+    @app.get("/api/treasury/{tx_id}/receipt")
+    def treasury_receipt(tx_id: int, user: dict = Depends(management)):
+        with database.session() as conn:
+            row = conn.execute(
+                "SELECT t.*, u.first_name AS actor_first_name, u.last_name AS actor_last_name "
+                "FROM owner_transactions t LEFT JOIN users u ON u.id=t.created_by WHERE t.id=?",
+                (tx_id,),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Transaction not found.")
+            html = treasury.voucher_html(dict(row), brand=brand(conn), tax_cfg=tax_cfg(conn), currency=currency_for(conn))
+        return HTMLResponse(html)
+
+    @app.get("/reports/accountant-pack/print")
+    def accountant_pack(start: str = "", end: str = "", user: dict = Depends(management)):
+        with database.session() as conn:
+            today = business_today(conn)
+            end_d = parse_day(end, today)
+            start_d = parse_day(start, date(end_d.year, ((end_d.month - 1) // 3) * 3 + 1, 1))
+            html = treasury.accountant_pack_html(
+                conn,
+                brand=brand(conn),
+                tax_cfg=tax_cfg(conn),
+                currency=currency_for(conn),
+                start=start_d.isoformat(),
+                end=end_d.isoformat(),
+            )
+        return HTMLResponse(html)

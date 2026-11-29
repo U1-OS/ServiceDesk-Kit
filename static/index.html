@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="en" dir="ltr" data-theme="dark">
+<html lang="en" dir="ltr" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex,nofollow">
   <meta name="description" content="Appointments, clients, staff and invoices in one private portal.">
-  <meta name="theme-color" content="#05060a">
+  <meta name="theme-color" content="#f7f8fc">
   <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="/static/brand.css">
   <link rel="stylesheet" href="/static/auth.css">
   <link rel="modulepreload" href="/static/ui.js">
+  <link rel="modulepreload" href="/static/sound.js">
   <link rel="modulepreload" href="/static/i18n.js">
   <link rel="modulepreload" href="/static/auth.js">
   <link rel="modulepreload" href="/static/demand.js">
@@ -37,6 +38,7 @@
       <button class="search-trigger" id="open-palette" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" hidden></button>
       <div class="nav-actions">
         <button class="icon-button" id="notify" type="button" hidden></button>
+        <button class="icon-button" id="sound-toggle" type="button"></button>
         <button class="icon-button" id="theme-toggle" type="button"></button>
         <label class="locale-picker"><span class="visually-hidden" id="locale-label">Language</span><select id="locale-select" aria-labelledby="locale-label"></select></label>
         <div class="account" id="account" hidden>
