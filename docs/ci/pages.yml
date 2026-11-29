@@ -1,0 +1,50 @@
+# Product site deploy (GitHub Pages).
+#
+# Copy this file to `.github/workflows/pages.yml` when ready to enable
+# GitHub Pages (kept in `docs/ci/` alongside `quality.yml` so publishing stays
+# opt-in and does not require the `workflow` OAuth scope).
+#
+# Even once copied, it only runs when you start it by hand
+# (Actions → Pages → Run workflow). It will fail until GitHub Pages
+# is turned on for this repository (Settings → Pages → Source: GitHub Actions).
+#
+# Do not turn Pages on, and do not switch this workflow to run on every
+# push to main, without the owner's explicit OK.
+#
+# Notes:
+# - The repository is private. GitHub Pages on a private repository needs
+#   GitHub Pro, Team or Enterprise. On the free plan, publish `site/` to
+#   Vercel or Cloudflare Pages instead (same folder, no build step).
+# - This workflow publishes only the `site/` folder. It does not change
+#   repository visibility and does not enable Pages by itself.
+
+name: pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Deploy product site
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload site folder
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

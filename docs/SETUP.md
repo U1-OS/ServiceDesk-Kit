@@ -1,8 +1,18 @@
-# Setup: going live, money, messages, Xero, sign-in, backups and your data
+<p align="center">
+  <img src="assets/header.webp" alt="ServiceDesk Kit" width="1200">
+</p>
 
-This page covers the features added for running the whole business from the portal: tax invoices, payments, automatic reminders, the optional Xero link, data export and calendar feeds. The basic install is in the main README.
+# 🚀 Setup: going live, money, messages, Xero, sign-in, backups and your data
 
-## 1. Tax invoices (GST, VAT and others)
+This page covers the features added for running the whole business from the portal: tax invoices, payments, automatic reminders, the optional Xero link, data export and calendar feeds. The basic install is in the main [README](../README.md).
+
+> [!TIP]
+> On a small VPS with Docker, `./scripts/go-live.sh book.yourbusiness.com you@yourbusiness.com` writes secrets, turns on HTTPS and nightly backups, then the in-app setup guide does the rest.
+
+> [!NOTE]
+> Tax wording follows ATO guidance but this is not tax advice. Check invoices with your accountant before you rely on them.
+
+## 💳 1. Tax invoices (GST, VAT and others)
 
 Sign in as the owner and open **Settings > Tax and invoices**.
 
@@ -27,7 +37,20 @@ To print or save as PDF, use **Invoices > View / print**. This opens a clean pag
 
 Tax rules change. Check your invoices with your accountant before you rely on them.
 
-## 2. Payments, deposits, refunds and fees
+
+
+<p align="center">
+  <img src="assets/screenshots/invoice.webp" alt="Tax invoice on screen, with pay link, QR code and action bar" width="720">
+</p>
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/screenshots/invoice-print.webp" alt="Printable tax invoice" width="400"><br><sub>Print / PDF</sub></td>
+    <td align="center"><img src="assets/screenshots/refunds.webp" alt="Refunds and credit notes" width="400"><br><sub>Refunds and credit notes</sub></td>
+  </tr>
+</table>
+
+## 💳 2. Payments, deposits, refunds and fees
 
 - **Record payment** on an invoice: cash, bank transfer, card (in person), payment link or other. Each payment gets a receipt number (`RCT-00001`…) and a printable receipt.
 - Part payments are allowed. A payment larger than the balance is refused. Refunds cannot be larger than what was paid. Voiding a payment puts the balance back.
@@ -39,7 +62,7 @@ Tax rules change. Check your invoices with your accountant before you rely on th
 
 Card numbers are never stored. A value that looks like a card number is refused.
 
-## 3. Reminders that really send
+## ✨ 3. Reminders that really send
 
 Confirmations, reminders, invoice emails, overdue reminders and review requests all use one outbound queue. A background sender inside the app sends whatever is due every `KIT_OUTBOUND_INTERVAL_SECONDS` (default 60). Set it to `0` to turn the sender off and call `POST /api/outbound/process` from a cron job instead. The sender assumes one app process, which is how the included Dockerfile runs.
 
@@ -70,11 +93,11 @@ Any SMTP service works, for example Google Workspace, Microsoft 365, Amazon SES,
 
 **Settings > Messages and reminders** shows whether email and texts are ready, how many messages were sent, how many are waiting and how many failed, and the last failure (with the address masked). Use **Send me a test email / text** to check the setup.
 
-## 4. Review requests
+## ✨ 4. Review requests
 
 Add your Google (or other) review link under **Settings > Review requests**. The link must start with `https://`. When a visit is marked attended, the client gets one friendly message after the delay you choose. Each booking only ever sends one.
 
-## 5. Clients move or cancel themselves, a waitlist that fills itself, and calendar feeds
+## 📅 5. Clients move or cancel themselves, a waitlist that fills itself, and calendar feeds
 
 - **Guest manage link.** Every confirmation email has a **Manage my booking** link (`/manage#...`). No account or password: the guest sees the booking, picks another open time, or cancels, but only inside the cancel window you set in **Settings > Booking rules**. After that the page says the window has closed and shows your contact details. The link is a random 256-bit token stored only as a hash, and it sits after `#` so it never reaches server logs. Moving a booking issues a fresh link and retires the old one.
 - **Self-filling waitlist.** When a time is full, the booking page shows **Full · join waitlist**. When someone cancels or moves, the first person waiting automatically gets an email (and a text, if texts are on) with a **claim** link and a countdown. The seat is held for them for **Waitlist claim time** minutes (default 120, from 10 minutes to 2 days), never past 5 minutes before the start. If they don't claim it, the next person is offered it. Turn automatic offers off in **Settings > Booking rules** to offer seats by hand from **Bookings > Waitlist**.
@@ -83,7 +106,7 @@ Add your Google (or other) review link under **Settings > Review requests**. The
 - Each booking has an **Add to calendar** (.ics) download.
 - **Calendar feed:** owners, staff and clients can make a private subscription link (`/calendar/<token>.ics`) for Google Calendar, Apple Calendar or Outlook. Making a new link switches the old one off.
 
-## 6. Your data: export and automatic backups
+## ✨ 6. Your data: export and automatic backups
 
 **Settings > Your data** (owner only):
 
@@ -109,7 +132,7 @@ The current database is kept beside it as `portal.db.before-restore-...`, and th
 
 **Keep `KIT_DATA_KEY` safe and separate** (a password manager, not next to the backups). Without it, encrypted notes in a backup cannot be read. Copy the backup folder off the server now and then (for example `docker cp` or `rsync` to your laptop or cloud storage).
 
-## 7. Xero (optional)
+## 📊 7. Xero (optional)
 
 Xero is optional. The portal handles invoices and payments on its own. Use Xero if your bookkeeper wants invoices there for BAS and bank reconciliation.
 
@@ -130,7 +153,17 @@ From 1 December 2026 Xero no longer offers new "Custom Connections", so the kit 
 
 Tokens are encrypted with `KIT_DATA_KEY` and refreshed automatically. **Disconnect** revokes them at Xero.
 
-## 8. Sign-in with Google, Apple or email, and two-factor for everyone
+## 🔐 8. Sign-in with Google, Apple or email, and two-factor for everyone
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/screenshots/sign-in.webp" alt="Landing page with Apple, Google and email sign-in" width="400"><br><sub>Apple, Google or email</sub></td>
+    <td align="center"><img src="assets/screenshots/two-factor-phone.webp" alt="Two-factor setup on a phone" width="240"><br><sub>Two-factor, required</sub></td>
+    <td align="center"><img src="assets/screenshots/linked-accounts.webp" alt="Linked accounts" width="400"><br><sub>Linked accounts</sub></td>
+  </tr>
+</table>
+
+
 
 Clients can create an account and sign in with **Google**, **Apple**, or **email and password**. Every account, owner to client, must set up a second step before it can use the portal.
 
@@ -206,7 +239,13 @@ Setting up gives ten one-time **recovery codes**. Only hashes are stored. People
 
 All demo accounts have two-factor set up with the shared demo authenticator key returned by `GET /api/demo` (add it to any authenticator app), with the demo password. The one-click demo buttons skip both steps; that bypass exists only while `KIT_DEMO=true`, which production refuses.
 
-## 9. First-run setup guide
+## 🚀 9. First-run setup guide
+
+<p align="center">
+  <img src="assets/screenshots/setup-guide.webp" alt="Setup guide, last step: booking link and QR code" width="720">
+</p>
+
+
 
 A fresh install asks for the owner account (business type, name, email, password; region and currency are detected from the browser and can be changed). After that, **Setup guide** in the menu walks through seven steps, each saved on its own so you can stop and come back:
 
@@ -220,11 +259,16 @@ A fresh install asks for the owner account (business type, name, email, password
 
 The guide disappears from the menu when you finish it.
 
-## 10. Installable app and offline
+## 📱 10. Installable app and offline
 
 The portal is a Progressive Web App. On a phone, **Add to Home Screen** (iPhone) or **Install app** (Android, Chrome, Edge) puts it on the home screen with your name and logo. The app shell is kept on the device, so it opens instantly, and if the connection drops it shows the last copy with a clear "You're offline" note instead of a browser error. Signed-in data and every change always come from the server; nothing private is stored offline.
 
-## 11. Security built in
+
+
+> [!WARNING]
+> Copy `KIT_DATA_KEY` into your password manager when you go live. Backups of private notes cannot be read without it. Never commit `.env` or an Apple `.p8` key.
+
+## 🔐 11. Security built in
 
 - Strict **Content Security Policy** (no inline scripts except the print page's own hashed script), `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, and **HSTS** when `KIT_ENV=production` with an https `KIT_PUBLIC_URL`.
 - **Rate limits** per visitor address on sign-in, sign-up, booking, waitlist, guest links, enquiries and code checks (`KIT_RATE_LIMIT_PER_MINUTE`, default 40 per endpoint per minute; 0 turns it off). Sign-in also locks per account after repeated failures.
@@ -234,6 +278,18 @@ The portal is a Progressive Web App. On a phone, **Add to Home Screen** (iPhone)
 - **Embedding the booking page** in your own website: set `KIT_FRAME_ANCESTORS=https://www.yourbusiness.com` (default: no framing).
 - **Search engines:** the portal asks not to be indexed. Set `KIT_SEARCH_INDEXING=true` to let your public booking page show in search results (private pages stay excluded).
 
-## New environment variables (summary)
+## ✨ New environment variables (summary)
 
 `KIT_PUBLIC_URL`, `KIT_OUTBOUND_INTERVAL_SECONDS`, `KIT_SMTP_SSL`, `KIT_SMS_PROVIDER`, `KIT_SMS_CHANNEL`, `KIT_SMS_COUNTRY`, `KIT_TWILIO_ACCOUNT_SID`, `KIT_TWILIO_AUTH_TOKEN`, `KIT_TWILIO_FROM`, `KIT_SMS_WEBHOOK_URL`, `KIT_SMS_WEBHOOK_SECRET`, `KIT_XERO_REDIRECT_URI`, `KIT_XERO_ACCOUNT_CODE`, `KIT_XERO_TAX_TYPE_TAXABLE`, `KIT_XERO_TAX_TYPE_FREE`, `KIT_XERO_INVOICE_STATUS`, `KIT_GOOGLE_CLIENT_ID`, `KIT_GOOGLE_CLIENT_SECRET`, `KIT_APPLE_CLIENT_ID`, `KIT_APPLE_TEAM_ID`, `KIT_APPLE_KEY_ID`, `KIT_APPLE_PRIVATE_KEY_PATH` (or `KIT_APPLE_PRIVATE_KEY`), `KIT_CLIENT_SIGNUP`, `KIT_WEBAUTHN_RP_ID`, `KIT_RATE_LIMIT_PER_MINUTE`, `KIT_FRAME_ANCESTORS`, `KIT_SEARCH_INDEXING`, `KIT_BACKUP_DIR`, `KIT_BACKUP_KEEP`, `KIT_DOMAIN`, `KIT_ACME_EMAIL`. All of them are in `.env.example`.
+
+
+---
+
+<p align="center">
+  <a href="../README.md">Home</a> ·
+  <a href="README.md">Docs</a> ·
+  <a href="SETUP.md">Setup</a> ·
+  <a href="../SECURITY.md">Security</a> ·
+  <a href="../launch/README.md">Launch pack</a> ·
+  <a href="../LICENSE">Licence</a>
+</p>

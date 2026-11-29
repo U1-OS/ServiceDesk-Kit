@@ -1,4 +1,8 @@
-# Screenshots
+<p align="center">
+  <img src="../assets/header.webp" alt="ServiceDesk Kit" width="1200">
+</p>
+
+# 📱 Screenshots
 
 Fictional demo pictures for a sales page (the "Northside Studio" demo, fictional ABN). They show the portal in its default dark theme unless the name says otherwise, not a real business.
 
@@ -23,3 +27,19 @@ Fictional demo pictures for a sales page (the "Northside Studio" demo, fictional
 19. `mobile-booking.png`: the booking flow at phone width with the sticky confirm bar.
 
 Do not replace these with pictures of a real business, real clients, or another product's logo.
+
+
+> [!TIP]
+> Prefer the compressed set in [docs/assets/screenshots](../assets/screenshots/README.md) for new marketing use. This folder is the earlier PNG set still linked from older notes.
+
+
+---
+
+<p align="center">
+  <a href="../../README.md">Home</a> ·
+  <a href="../README.md">Docs</a> ·
+  <a href="../SETUP.md">Setup</a> ·
+  <a href="../../SECURITY.md">Security</a> ·
+  <a href="../assets/screenshots/README.md">Screenshots</a> ·
+  <a href="../../LICENSE">Licence</a>
+</p>
