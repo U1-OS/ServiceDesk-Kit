@@ -1435,6 +1435,7 @@ async function staffView() {
   const cards = workers.map((w) => {
     const fullName = `${w.first_name || ""} ${w.last_name || ""}`.trim();
     const face = brandKit().face(w.id) || `<span class="avatar lg" data-tone="${(Number(w.id) || 0) % 6}">${esc(initials(w.first_name, w.last_name))}</span>`;
+    const canSeePrivate = manage || w.is_self;
     const canEdit = manage || w.id === state.session.user.id;
     return `<article class="worker-card" data-worker-text="${esc(`${fullName} ${w.employee_code} ${w.email} ${w.phone} ${w.job_title}`.toLowerCase())}">
       <div class="worker-head">
@@ -1444,15 +1445,18 @@ async function staffView() {
           <p class="worker-sub">${esc(w.job_title || (i18n.has(`role.${w.role}`) ? t(`role.${w.role}`) : w.role))}</p>
         </div>
       </div>
-      <div class="worker-meta">
+      ${canSeePrivate ? `<div class="worker-meta">
         <div><span>${esc(t("auth.email"))}</span><strong>${esc(w.email)}</strong></div>
         <div><span>${esc(t("enquiry.phone"))}</span><strong>${esc(w.phone || "—")}</strong></div>
         <div><span>${esc(t("staff.dob"))}</span><strong>${esc(w.date_of_birth ? formatDay(w.date_of_birth) : "—")}</strong></div>
         <div><span>${esc(t("safety.emergencyContact"))}</span><strong>${esc(w.emergency_contact || "—")}</strong></div>
-      </div>
+        <div><span>${esc(t("staff.resume"))}</span><strong>${w.has_resume ? `<a href="/api/staff/${w.id}/resume" target="_blank" rel="noopener">${esc(w.resume_name || t("staff.viewResume"))}</a>` : "—"}</strong></div>
+      </div>` : ""}
       <div class="worker-actions">
         ${canEdit ? `<button class="button sm secondary" type="button" data-edit-worker="${w.id}">${esc(t("staff.editWorker"))}</button>` : ""}
-        <button class="button sm ghost" type="button" data-view="roster">${icon("roster")}<span>${esc(t("nav.roster"))}</span></button>
+        ${canEdit ? `<label class="button sm ghost file-button">${icon("finance")}<span>${esc(w.has_resume ? t("staff.replaceResume") : t("staff.uploadResume"))}</span><input type="file" accept=".pdf,.doc,.docx,image/png,image/jpeg" data-worker-resume="${w.id}" hidden></label>` : ""}
+        ${!w.is_self ? `<button class="button sm secondary" type="button" data-view="messages">${icon("messages")}<span>${esc(t("staff.directMessage"))}</span></button>` : ""}
+        ${canSeePrivate ? `<button class="button sm ghost" type="button" data-view="roster">${icon("roster")}<span>${esc(t("nav.roster"))}</span></button>` : ""}
       </div>
     </article>`;
   }).join("");
@@ -1480,6 +1484,22 @@ async function staffView() {
       playSound("success");
       toast(t("staff.photoSaved"), "good");
       await brandKit().ready(true);
+      render();
+    } catch (err) { playSound("error"); toast(err.message, "bad"); }
+  }));
+  app.querySelectorAll("[data-worker-resume]").forEach((inp) => inp.addEventListener("change", async () => {
+    const file = inp.files?.[0];
+    if (!file) return;
+    try {
+      const res = await fetch(`/api/staff/${inp.dataset.workerResume}/resume`, {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: {"Content-Type": file.type || "application/pdf", "X-Filename": file.name, "X-CSRF-Token": state.session?.csrf_token || ""},
+        body: file,
+      });
+      if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.detail || t("state.errorBody")); }
+      playSound("success");
+      toast(t("staff.resumeSaved"), "good");
       render();
     } catch (err) { playSound("error"); toast(err.message, "bad"); }
   }));
@@ -1690,26 +1710,16 @@ async function timesheetsView() {
   const entries = data.entries || [];
   const open = data.open_entry || null;
   const s = data.summary || {};
-  const workers = staffRes.workers || [];
+  const pcfg = data.payroll_settings || {pay_cycle: "fortnightly", auto_generate: true, super_rate_pct: 11.5, standard_day_hours: 8.0};
+  const period = data.period || {start: "", end: "", cycle: pcfg.pay_cycle};
+  const payslips = data.payslips || [];
   const manage = isManager();
-
-  const detectLocation = () => new Promise((resolve) => {
-    const manual = app.querySelector("#clock-location")?.value?.trim();
-    if (manual) return resolve(manual);
-    if (!navigator.geolocation) return resolve(state.config?.business_name || "On-site");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve(`${state.config?.business_name || "On-site"} (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})`),
-      () => resolve(state.config?.business_name || "On-site"),
-      {timeout: 2500},
-    );
-  });
 
   const headActions = manage ? `<a class="button secondary" href="/api/timesheets/csv" download>${esc(t("timesheets.exportCsv"))}</a>` : "";
   const clockedTime = open?.clock_in ? new Intl.DateTimeFormat(i18n.locale(), {timeStyle: "short", timeZone: activeZone()}).format(new Date(open.clock_in)) : "";
   const clockCard = `<section class="clock-banner ${open ? "is-in" : ""}">
-    <div class="clock-meta"><span class="clock-dot" aria-hidden="true"></span><div><h2>${esc(open ? t("roster.clockedIn") : t("roster.clockedOut"))}</h2><p>${esc(open ? `${t("roster.clockedSince", {time: clockedTime})}${open.clock_in_location ? ` · ${open.clock_in_location}` : ""}` : t("timesheets.clockHint"))}</p></div></div>
+    <div class="clock-meta"><span class="clock-dot" aria-hidden="true"></span><div><h2>${esc(open ? t("roster.clockedIn") : t("roster.clockedOut"))}</h2><p>${esc(open ? t("roster.clockedSince", {time: clockedTime}) : t("timesheets.clockHint"))}</p></div></div>
     <form id="ts-clock-form" class="clock-actions">
-      <input class="input" id="clock-location" placeholder="${esc(t("timesheets.locationPlaceholder"))}" style="max-width:210px;min-height:36px">
       <button class="button ${open ? "secondary" : "magic"}" name="action" value="in" type="submit" ${open ? "disabled" : ""}>${icon("play")}<span>${esc(t("roster.clockIn"))}</span></button>
       <button class="button ${open ? "danger" : "ghost"}" name="action" value="out" type="submit" ${!open ? "disabled" : ""}>${icon("clock")}<span>${esc(t("roster.clockOut"))}</span></button>
     </form>
@@ -1719,43 +1729,71 @@ async function timesheetsView() {
     ${metricCard({label: t("timesheets.activeNow"), value: s.active_now || 0, icon: "clock"}, 0)}
     ${metricCard({label: t("timesheets.totalHours"), value: Math.round((s.total_minutes || 0) / 60), icon: "schedule"}, 1)}
     ${metricCard({label: t("timesheets.grossPay"), value: s.total_pay_cents || 0, kind: "money", icon: "wallet"}, 2)}
-    ${metricCard({label: t("timesheets.estSuper"), value: Math.round((s.total_pay_cents || 0) * 0.115), kind: "money", icon: "trend"}, 3)}
+    ${metricCard({label: t("timesheets.estSuper"), value: s.total_super_cents || 0, kind: "money", icon: "trend"}, 3)}
   </div>`;
 
-  // Payroll summary grouped per worker
-  const byWorker = new Map();
-  workers.forEach((w) => byWorker.set(Number(w.id), {id: w.id, code: w.employee_code, name: `${w.first_name} ${w.last_name}`.trim(), rate: w.hourly_rate_cents || 0, mins: 0, pay: 0}));
-  entries.forEach((e) => {
-    const cur = byWorker.get(Number(e.staff_id)) || {id: e.staff_id, code: e.employee_code || "", name: `${e.first_name || ""} ${e.last_name || ""}`.trim(), rate: e.hourly_rate_cents || 0, mins: 0, pay: 0};
-    cur.mins += Number(e.duration_minutes || 0);
-    cur.pay += Number(e.gross_pay_cents || 0);
-    byWorker.set(Number(e.staff_id), cur);
-  });
-  const payrollRows = [...byWorker.values()].map((w) => `<tr>
-    <td><span class="who"><span class="emp-code">${esc(w.code)}</span><strong>${esc(w.name)}</strong></span></td>
-    <td class="num">${(w.mins / 60).toFixed(2)}h</td>
-    <td class="num">${cash(w.rate)}</td>
-    <td class="num">${cash(Math.round(w.pay * 0.115))}</td>
-    <td class="num"><strong>${cash(w.pay)}</strong></td>
-    <td class="row-actions"><a class="button sm secondary" href="/api/payroll/payslip/${w.id}/print" target="_blank" rel="noopener">${icon("finance")}${esc(t("timesheets.payslip"))}</a></td>
-  </tr>`).join("");
+  const cycleBar = manage ? `<form id="payroll-cycle-form" class="inline-bar" style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+    <label class="field" style="min-width:150px;margin:0">${esc(t("payroll.cycle"))}
+      <select class="input" name="pay_cycle">
+        <option value="weekly" ${pcfg.pay_cycle === "weekly" ? "selected" : ""}>${esc(t("payroll.weekly"))}</option>
+        <option value="fortnightly" ${pcfg.pay_cycle === "fortnightly" ? "selected" : ""}>${esc(t("payroll.fortnightly"))}</option>
+        <option value="monthly" ${pcfg.pay_cycle === "monthly" ? "selected" : ""}>${esc(t("payroll.monthly"))}</option>
+      </select>
+    </label>
+    <label class="field" style="max-width:110px;margin:0">${esc(t("payroll.superPct"))}<input class="input" name="super_rate_pct" type="number" step="0.5" min="0" max="30" value="${esc(pcfg.super_rate_pct)}"></label>
+    <label class="field" style="max-width:120px;margin:0">${esc(t("payroll.dayHours"))}<input class="input" name="standard_day_hours" type="number" step="0.5" min="1" max="16" value="${esc(pcfg.standard_day_hours)}"></label>
+    <label class="check" style="margin:0 0 8px"><input type="checkbox" name="auto_generate" ${pcfg.auto_generate ? "checked" : ""}><span>${esc(t("payroll.autoGenerate"))}</span></label>
+    <button class="button sm magic" type="submit">${esc(t("common.save"))}</button>
+    <span class="micro" style="margin-left:auto">${esc(t("payroll.activePeriod", {start: period.start, end: period.end}))}</span>
+  </form>` : `<div style="padding:10px 16px;border-bottom:1px solid var(--border)"><span class="micro">${esc(t("payroll.activePeriod", {start: period.start, end: period.end}))}</span></div>`;
+
+  const payrollRows = payslips.map((w) => {
+    const leaveSummary = [
+      w.annual_leave_days ? `${w.annual_leave_days}d ${t("leave.annual")}` : "",
+      w.sick_leave_days ? `${w.sick_leave_days}d ${t("leave.sick")}` : "",
+      w.personal_leave_days ? `${w.personal_leave_days}d ${t("leave.personal")}` : "",
+      w.unpaid_leave_days ? `${w.unpaid_leave_days}d ${t("leave.unpaid")}` : "",
+    ].filter(Boolean).join(" · ") || "—";
+    return `<tr>
+      <td><span class="who"><span class="emp-code">${esc(w.employee_code)}</span><strong>${esc(w.name)}</strong></span></td>
+      <td class="num">${Number(w.worked_hours || 0).toFixed(2)}h</td>
+      <td><span class="micro">${esc(leaveSummary)}</span></td>
+      <td class="num">${cash(w.hourly_rate_cents || 0)}</td>
+      <td class="num">${cash(w.super_cents || 0)}</td>
+      <td class="num"><strong>${cash(w.gross_pay_cents || 0)}</strong></td>
+      <td class="row-actions"><a class="button sm secondary" href="/api/payroll/payslip/${w.staff_id}/print?start=${encodeURIComponent(period.start)}&end=${encodeURIComponent(period.end)}" target="_blank" rel="noopener">${icon("finance")}${esc(t("timesheets.payslip"))}</a></td>
+    </tr>`;
+  }).join("");
 
   const logRows = entries.map((e) => `<tr>
     <td><span class="who"><span class="emp-code">${esc(e.employee_code || "")}</span><strong>${esc(`${e.first_name || ""} ${e.last_name || ""}`.trim())}</strong></span></td>
     <td>${esc(formatDay(String(e.clock_in || "").slice(0, 10)))}<span class="micro">${esc(String(e.clock_in || "").slice(11, 16))}${e.clock_out ? ` – ${esc(String(e.clock_out).slice(11, 16))}` : ""}</span></td>
-    <td>${esc(e.clock_in_location || "On-site")}${e.clock_out_location && e.clock_out_location !== e.clock_in_location ? `<span class="micro">Out: ${esc(e.clock_out_location)}</span>` : ""}</td>
     <td class="num">${e.duration_minutes ? `${(Number(e.duration_minutes) / 60).toFixed(2)}h` : "—"}</td>
     <td class="num">${cash(e.gross_pay_cents || 0)}</td>
     <td>${pill(e.status)}</td>
   </tr>`).join("");
 
   app.innerHTML = shell(t("nav.timesheets"), `${kpis}${clockCard}
-    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("wallet")}</span>${esc(t("timesheets.payrollTitle"))}</h2></div>
-      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th class="num">${esc(t("timesheets.hours"))}</th><th class="num">${esc(t("staff.hourlyRate"))}</th><th class="num">${esc(t("timesheets.estSuper"))}</th><th class="num">${esc(t("timesheets.grossPay"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${payrollRows || `<tr><td colspan="6">${empty("timesheets.none")}</td></tr>`}</tbody></table></div>
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("wallet")}</span>${esc(t("timesheets.payrollTitle"))}</h2></div>${cycleBar}
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th class="num">${esc(t("timesheets.hours"))}</th><th>${esc(t("payroll.leaveTimeOff"))}</th><th class="num">${esc(t("staff.hourlyRate"))}</th><th class="num">${esc(t("timesheets.estSuper"))}</th><th class="num">${esc(t("timesheets.grossPay"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${payrollRows || `<tr><td colspan="7">${empty("timesheets.none")}</td></tr>`}</tbody></table></div>
     </section>
     <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("clock")}</span>${esc(t("timesheets.logTitle"))} <span class="count">${entries.length}</span></h2></div>
-      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th>${esc(t("roster.date"))}</th><th>${esc(t("safety.location"))}</th><th class="num">${esc(t("timesheets.hours"))}</th><th class="num">${esc(t("timesheets.grossPay"))}</th><th>${esc(t("common.status"))}</th></tr></thead><tbody>${logRows || `<tr><td colspan="6">${empty("timesheets.none")}</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th>${esc(t("roster.date"))}</th><th class="num">${esc(t("timesheets.hours"))}</th><th class="num">${esc(t("timesheets.grossPay"))}</th><th>${esc(t("common.status"))}</th></tr></thead><tbody>${logRows || `<tr><td colspan="5">${empty("timesheets.none")}</td></tr>`}</tbody></table></div>
     </section>`, headActions);
+
+  app.querySelector("#payroll-cycle-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const f = new FormData(event.currentTarget);
+    await api("/api/payroll/settings", {method: "PUT", body: JSON.stringify({
+      pay_cycle: f.get("pay_cycle"),
+      auto_generate: f.get("auto_generate") === "on",
+      super_rate_pct: Number(f.get("super_rate_pct") || 0),
+      standard_day_hours: Number(f.get("standard_day_hours") || 8),
+    })});
+    playSound("success");
+    toast(t("payroll.saved"), "good");
+    render();
+  });
 
   app.querySelector("#ts-clock-form").addEventListener("click", async (event) => {
     const button = event.target.closest("button");
@@ -1763,11 +1801,10 @@ async function timesheetsView() {
     event.preventDefault();
     button.disabled = true;
     try {
-      const location = await detectLocation();
-      const res = await api("/api/clock", {method: "POST", body: JSON.stringify({action: button.value, location})});
+      const res = await api("/api/clock", {method: "POST", body: JSON.stringify({action: button.value})});
       playSound(button.value === "in" ? "clockIn" : "clockOut");
       const msg = button.value === "in"
-        ? `${t("roster.clockedIn")} · ${location}`
+        ? t("roster.clockedIn")
         : `${t("roster.clockedOut")} · ${((res.duration_minutes || 0) / 60).toFixed(2)}h`;
       toast(msg, "good");
       render();
@@ -2061,14 +2098,114 @@ async function financeView() {
 async function treasuryView() {
   const data = await api("/api/treasury");
   const s = data.summary || {};
+  const bank = data.bank_account || null;
   const txs = data.transactions || [];
+  const payouts = data.payouts || [];
+  const staffList = data.staff_list || [];
+  const invList = data.invoices_list || [];
   const kindLabels = {
     deposit: t("treasury.kindDeposit"),
     withdrawal: t("treasury.kindWithdrawal"),
     tax_reserve: t("treasury.kindTaxReserve"),
     transfer: t("treasury.kindTransfer"),
   };
+  const payoutLabels = {
+    staff_pay: t("treasury.payStaff"),
+    invoice_pay: t("treasury.payInvoice"),
+    refund: t("treasury.payRefund"),
+    supplier_bill: t("treasury.payBill"),
+  };
+  const defaultAcct = bank ? `${bank.bank_name} — ${bank.account_label}` : "Business Operating";
   const countBy = (k) => txs.filter((r) => r.kind === k).length;
+
+  const openBankModal = () => {
+    playSound("tap");
+    const openDollars = bank ? (Number(bank.opening_balance_cents || 0) / 100).toFixed(2) : "0.00";
+    openDialog(`<h2>${esc(bank ? t("treasury.editBank") : t("treasury.linkBank"))}</h2>
+      <p class="micro">${esc(t("treasury.bankHint"))}</p>
+      <div class="grid-2">
+        <label class="field">${esc(t("treasury.bankName"))}<input class="input" name="bank_name" value="${esc(bank?.bank_name || "")}" placeholder="e.g. Commonwealth Bank, Chase, Barclays" maxlength="80" required></label>
+        <label class="field">${esc(t("treasury.accountLabel"))}<input class="input" name="account_label" value="${esc(bank?.account_label || "Main Business Account")}" maxlength="80" required></label>
+      </div>
+      <label class="field">${esc(t("treasury.accountHolder"))}<input class="input" name="account_holder" value="${esc(bank?.account_holder || "")}" maxlength="100" required></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("treasury.routingCode"))}<input class="input" name="routing_code" value="${esc(bank?.routing_code || "")}" placeholder="BSB / Routing / Sort code" maxlength="40"></label>
+        <label class="field">${esc(t("treasury.accountNumber"))}<input class="input" name="account_number" value="${esc(bank?.account_number || "")}" maxlength="40"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("treasury.ibanSwift"))}<input class="input" name="iban_or_swift" value="${esc(bank?.iban_or_swift || "")}" maxlength="48"></label>
+        <label class="field">${esc(t("treasury.openingBalance"))}<input class="input" name="opening_balance" inputmode="decimal" value="${esc(openDollars)}"></label>
+      </div>`,
+    async (f) => {
+      await api("/api/treasury/bank", {method: "PUT", body: JSON.stringify({
+        bank_name: f.get("bank_name"),
+        account_label: f.get("account_label") || "Main Business Account",
+        account_holder: f.get("account_holder"),
+        routing_code: f.get("routing_code") || "",
+        account_number: f.get("account_number") || "",
+        iban_or_swift: f.get("iban_or_swift") || "",
+        opening_balance_cents: toCents(f.get("opening_balance") || "0"),
+      })});
+      playSound("success");
+      toast(t("treasury.bankSaved"), "good");
+    });
+  };
+
+  const openPayoutModal = (presetType = "staff_pay") => {
+    playSound("tap");
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const typeOpts = [
+      ["staff_pay", t("treasury.payStaff")],
+      ["supplier_bill", t("treasury.payBill")],
+      ["invoice_pay", t("treasury.payInvoice")],
+      ["refund", t("treasury.payRefund")],
+    ].map(([k, lbl]) => `<option value="${k}" ${k === presetType ? "selected" : ""}>${esc(lbl)}</option>`).join("");
+    const staffOpts = `<option value="">—</option>` + staffList.map((u) => `<option value="${u.id}">${esc(`${u.first_name} ${u.last_name}`.trim())}</option>`).join("");
+    const invOpts = `<option value="">—</option>` + invList.map((i) => `<option value="${i.id}">${esc(`${i.invoice_number} · ${i.client_name || ""} (${money(i.total_cents)})`)}</option>`).join("");
+    const methods = ["bank", "card", "cash", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+    openDialog(`<h2>${esc(payoutLabels[presetType] || t("treasury.sendPayout"))}</h2>
+      <p class="micro">${esc(t("treasury.payoutHint"))}</p>
+      <div class="grid-2">
+        <label class="field">${esc(t("treasury.type"))}<select class="input" name="payout_type" required>${typeOpts}</select></label>
+        <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" placeholder="0.00" required></label>
+      </div>
+      ${presetType === "staff_pay" ? `<label class="field">${esc(t("roster.staff"))}<select class="input" name="recipient_user_id">${staffOpts}</select></label>` : ""}
+      ${presetType === "refund" || presetType === "invoice_pay" ? `<label class="field">${esc(t("finance.invoice"))}<select class="input" name="invoice_id">${invOpts}</select></label>` : ""}
+      <label class="field">${esc(t("treasury.recipient"))}<input class="input" name="recipient_name" maxlength="120" placeholder="${esc(presetType === "staff_pay" ? t("treasury.recipientStaffPh") : t("treasury.recipientPh"))}"></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("treasury.fromAccount"))}<input class="input" name="from_account" value="${esc(defaultAcct)}" maxlength="100" required></label>
+        <label class="field">${esc(t("roster.date"))}<input class="input" name="occurred_on" type="date" value="${todayIso}" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("invoice.method"))}<select class="input" name="method">${methods}</select></label>
+        <label class="field">${esc(t("invoice.referenceLabel"))}<input class="input" name="reference" maxlength="120" placeholder="e.g. Payroll #12, Refund"></label>
+      </div>
+      <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="note" maxlength="400"></textarea></label>`,
+    async (f) => {
+      const uid = f.get("recipient_user_id") ? Number(f.get("recipient_user_id")) : null;
+      const iid = f.get("invoice_id") ? Number(f.get("invoice_id")) : null;
+      let rname = (f.get("recipient_name") || "").trim();
+      if (!rname && iid) {
+        const inv = invList.find((x) => x.id === iid);
+        if (inv) rname = inv.client_name || inv.invoice_number;
+      }
+      await api("/api/treasury/payout", {method: "POST", body: JSON.stringify({
+        payout_type: f.get("payout_type"),
+        amount_cents: toCents(f.get("amount")),
+        occurred_on: f.get("occurred_on"),
+        recipient_user_id: uid,
+        invoice_id: iid,
+        recipient_name: rname,
+        from_account: f.get("from_account") || defaultAcct,
+        method: f.get("method") || "bank",
+        reference: f.get("reference") || "",
+        note: f.get("note") || "",
+      })});
+      playSound("success");
+      toast(t("treasury.payoutSaved"), "good");
+    });
+  };
+
   const openTxModal = (presetKind = "deposit") => {
     playSound("tap");
     const todayIso = new Date().toISOString().slice(0, 10);
@@ -2087,7 +2224,7 @@ async function treasuryView() {
         <label class="field">${esc(t("roster.date"))}<input class="input" name="occurred_on" type="date" value="${todayIso}" required></label>
       </div>
       <div class="grid-2">
-        <label class="field">${esc(t("treasury.account"))}<input class="input" name="account_name" value="Business Operating" maxlength="80" required></label>
+        <label class="field">${esc(t("treasury.account"))}<input class="input" name="account_name" value="${esc(defaultAcct)}" maxlength="80" required></label>
         <label class="field">${esc(t("invoice.method"))}<select class="input" name="method">${methods}</select></label>
       </div>
       <label class="field">${esc(t("invoice.referenceLabel"))}<input class="input" name="reference" maxlength="120" placeholder="e.g. Owner draw, BAS reserve"></label>
@@ -2097,7 +2234,7 @@ async function treasuryView() {
         kind: f.get("kind"),
         amount_cents: toCents(f.get("amount")),
         occurred_on: f.get("occurred_on"),
-        account_name: f.get("account_name") || "Business Operating",
+        account_name: f.get("account_name") || defaultAcct,
         method: f.get("method") || "bank",
         reference: f.get("reference") || "",
         note: f.get("note") || "",
@@ -2107,23 +2244,51 @@ async function treasuryView() {
     });
   };
 
-  const headActions = `<a class="button secondary" href="/reports/accountant-pack/print" target="_blank" rel="noopener">${icon("finance")}<span>${esc(t("treasury.accountantPack"))}</span></a>
+  const headActions = `${data.can_withdraw ? `<button class="button secondary" type="button" id="treasury-bank-btn">${icon("wallet")}<span>${esc(bank ? t("treasury.editBank") : t("treasury.linkBank"))}</span></button>` : ""}
+    <a class="button secondary" href="/reports/accountant-pack/print" target="_blank" rel="noopener">${icon("finance")}<span>${esc(t("treasury.accountantPack"))}</span></a>
     <a class="button secondary" href="/api/treasury/csv" download>${esc(t("export.csv"))}</a>
     <button class="button magic" type="button" id="treasury-new">${icon("plus")}<span>${esc(t("treasury.recordBtn"))}</span></button>`;
+
+  const bankBanner = `<section class="card">
+    <div class="card-head">
+      <div>
+        <h2><span class="card-icon">${icon("wallet")}</span>${esc(bank ? `${bank.bank_name} — ${bank.account_label}` : t("treasury.noBankLinked"))}</h2>
+        <p class="micro">${bank
+          ? esc([bank.account_holder, bank.routing_code, bank.account_number_masked, `${t("treasury.openingBalance")}: ${money(bank.opening_balance_cents || 0)}`].filter(Boolean).join(" · "))
+          : esc(t("treasury.noBankSub"))}</p>
+      </div>
+      ${data.can_withdraw ? `<button class="button sm ${bank ? "secondary" : "magic"}" type="button" id="treasury-bank-inline">${esc(bank ? t("treasury.editBank") : t("treasury.linkBank"))}</button>` : ""}
+    </div>
+  </section>`;
 
   const kpis = `<div class="kpi-strip">
     ${metricCard({label: t("treasury.safeHome"), value: s.safe_to_withdraw_cents || 0, kind: "money", icon: "shield"}, 0, "is-safe", "", t("treasury.safeSub"))}
     ${metricCard({label: t("treasury.netCash"), value: s.net_business_cash_cents || 0, kind: "money", icon: "wallet"}, 1, "", "", t("treasury.netCashSub"))}
-    ${metricCard({label: t("treasury.drawings"), value: s.withdrawals_cents || 0, kind: "money", icon: "treasury"}, 2, "", "", `${t("treasury.depositsIn")}: ${money(s.deposits_cents || 0)}`)}
+    ${metricCard({label: t("treasury.payoutsMade"), value: s.payouts_cents || 0, kind: "money", icon: "finance"}, 2, "", "", `${t("treasury.drawings")}: ${money(s.withdrawals_cents || 0)}`)}
     ${metricCard({label: t("treasury.taxReserve"), value: s.tax_reserved_cents || 0, kind: "money", icon: "trend"}, 3, "", "", `${t("treasury.estTax")}: ${money(s.estimated_tax_owed_cents || 0)}`)}
   </div>`;
 
-  const quickBar = `<section class="treasury-actions">
+  const payoutBar = data.can_withdraw ? `<section class="treasury-actions">
+    <button type="button" class="treasury-act" data-payout-preset="staff_pay"><span class="ta-icon info">${icon("clients")}</span><span><b>${esc(t("treasury.payStaff"))}</b><small>${esc(t("treasury.payStaffSub"))}</small></span></button>
+    <button type="button" class="treasury-act" data-payout-preset="supplier_bill"><span class="ta-icon is-out">${icon("finance")}</span><span><b>${esc(t("treasury.payBill"))}</b><small>${esc(t("treasury.payBillSub"))}</small></span></button>
+    <button type="button" class="treasury-act" data-payout-preset="refund"><span class="ta-icon is-out">${icon("arrow")}</span><span><b>${esc(t("treasury.payRefund"))}</b><small>${esc(t("treasury.payRefundSub"))}</small></span></button>
     <button type="button" class="treasury-act" data-tx-preset="deposit"><span class="ta-icon good">${icon("plus")}</span><span><b>${esc(t("treasury.actDeposit"))}</b><small>${esc(t("treasury.actDepositSub"))}</small></span></button>
-    ${data.can_withdraw ? `<button type="button" class="treasury-act" data-tx-preset="withdrawal"><span class="ta-icon is-out">${icon("wallet")}</span><span><b>${esc(t("treasury.actWithdraw"))}</b><small>${esc(t("treasury.actWithdrawSub"))}</small></span></button>` : ""}
+    <button type="button" class="treasury-act" data-tx-preset="withdrawal"><span class="ta-icon">${icon("wallet")}</span><span><b>${esc(t("treasury.actWithdraw"))}</b><small>${esc(t("treasury.actWithdrawSub"))}</small></span></button>
+    <button type="button" class="treasury-act" data-tx-preset="tax_reserve"><span class="ta-icon">${icon("shield")}</span><span><b>${esc(t("treasury.actTax"))}</b><small>${esc(t("treasury.actTaxSub"))}</small></span></button>
+  </section>` : `<section class="treasury-actions">
+    <button type="button" class="treasury-act" data-tx-preset="deposit"><span class="ta-icon good">${icon("plus")}</span><span><b>${esc(t("treasury.actDeposit"))}</b><small>${esc(t("treasury.actDepositSub"))}</small></span></button>
     <button type="button" class="treasury-act" data-tx-preset="tax_reserve"><span class="ta-icon info">${icon("shield")}</span><span><b>${esc(t("treasury.actTax"))}</b><small>${esc(t("treasury.actTaxSub"))}</small></span></button>
     <button type="button" class="treasury-act" data-tx-preset="transfer"><span class="ta-icon">${icon("arrow")}</span><span><b>${esc(t("treasury.actTransfer"))}</b><small>${esc(t("treasury.actTransferSub"))}</small></span></button>
   </section>`;
+
+  const payoutRows = payouts.map((p) => `<tr>
+    <td data-sort="${esc(p.occurred_on)}">${esc(formatDay(p.occurred_on))}</td>
+    <td><span class="pill" data-status="${p.payout_type === "refund" ? "overdue" : "confirmed"}">${esc(payoutLabels[p.payout_type] || p.payout_type)}</span></td>
+    <td><strong>${esc(p.recipient_name)}</strong>${p.invoice_number || p.reference || p.note ? `<span class="micro">${esc([p.invoice_number, p.reference, p.note].filter(Boolean).join(" · "))}</span>` : ""}</td>
+    <td>${esc(p.from_account)}</td>
+    <td class="num tx-out" data-sort="${p.amount_cents}">−${cash(p.amount_cents)}</td>
+    <td class="row-actions"><a class="button sm ghost" href="/api/treasury/payouts/${p.id}/receipt" target="_blank" rel="noopener">${icon("eye")}${esc(t("invoice.receipt"))}</a>${data.can_withdraw ? `<button class="button sm ghost danger" type="button" data-void-payout="${p.id}">${esc(t("invoice.void"))}</button>` : ""}</td>
+  </tr>`).join("");
 
   const rows = txs.map((tx) => {
     const sign = tx.kind === "withdrawal" ? "−" : (tx.kind === "deposit" ? "+" : "");
@@ -2149,12 +2314,17 @@ async function treasuryView() {
     <label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("treasury.search"))}" aria-label="${esc(t("treasury.search"))}"></label>
   </div>`;
 
-  app.innerHTML = shell(t("nav.treasury"), `${kpis}${quickBar}
+  app.innerHTML = shell(t("nav.treasury"), `${bankBanner}${kpis}${payoutBar}
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("treasury.payoutsTitle"))} <span class="count">${esc(numberFormat(payouts.length))}</span></h2></div>
+    <div class="table-wrap"><table class="table sortable"><thead><tr><th>${esc(t("roster.date"))}</th><th>${esc(t("treasury.type"))}</th><th>${esc(t("treasury.recipient"))}</th><th>${esc(t("treasury.fromAccount"))}</th><th class="num">${esc(t("finance.amount"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${payoutRows || `<tr><td colspan="6">${empty("treasury.noPayouts")}</td></tr>`}</tbody></table></div></section>
     <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("treasury")}</span>${esc(t("treasury.ledgerTitle"))} <span class="count">${esc(numberFormat(txs.length))}</span></h2></div>${filterBar}
     <div class="table-wrap"><table class="table sortable" id="treasury-table"><thead><tr><th>${esc(t("roster.date"))}</th><th>${esc(t("treasury.type"))}</th><th>${esc(t("treasury.account"))}</th><th>${esc(t("invoice.method"))}</th><th class="num">${esc(t("finance.amount"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="6">${empty("treasury.none")}</td></tr>`}</tbody></table></div></section>`, headActions);
 
+  app.querySelector("#treasury-bank-btn")?.addEventListener("click", openBankModal);
+  app.querySelector("#treasury-bank-inline")?.addEventListener("click", openBankModal);
   app.querySelector("#treasury-new")?.addEventListener("click", () => openTxModal("deposit"));
   app.querySelectorAll("[data-tx-preset]").forEach((btn) => btn.addEventListener("click", () => openTxModal(btn.dataset.txPreset)));
+  app.querySelectorAll("[data-payout-preset]").forEach((btn) => btn.addEventListener("click", () => openPayoutModal(btn.dataset.payoutPreset)));
   app.querySelectorAll("[data-tx-filter]").forEach((chip) => chip.addEventListener("click", () => {
     playSound("tap");
     const want = chip.dataset.txFilter;
@@ -2170,6 +2340,13 @@ async function treasuryView() {
     toast(t("treasury.voided"), "good");
     render();
   }));
+  app.querySelectorAll("[data-void-payout]").forEach((btn) => btn.addEventListener("click", async () => {
+    if (!window.confirm(t("treasury.voidConfirm"))) return;
+    await api(`/api/treasury/payouts/${btn.dataset.voidPayout}`, {method: "DELETE"});
+    playSound("tap");
+    toast(t("treasury.voided"), "good");
+    render();
+  }));
   bindRowFilter();
 }
 
@@ -2177,8 +2354,10 @@ async function securityView() {
   const data = await api("/api/security/overview");
   const score = Number(data.score) || 0;
   const gradeLabel = data.grade === "strong" ? t("security.gradeStrong") : (data.grade === "good" ? t("security.gradeGood") : t("security.gradeAttention"));
+  const allMfaCheck = (data.checks || []).find((c) => c.id === "all_mfa");
   const checkMeta = {
     mfa: [t("security.checkMfa"), t("security.checkMfaSub"), t("security.fixMfa")],
+    all_mfa: [t("security.checkAllMfa"), t("security.checkAllMfaSub", {count: allMfaCheck?.count || 0}), t("security.fixMfa")],
     sessions: [t("security.checkSessions"), t("security.checkSessionsSub", {count: (data.sessions || []).length}), ""],
     encryption: [t("security.checkEnc"), t("security.checkEncSub"), ""],
     audit: [t("security.checkAudit"), t("security.checkAuditSub"), ""],

@@ -119,6 +119,76 @@ def test_security_center_overview_and_session_revocation(make_client):
     assert rev.status_code == 200, rev.text
     assert rev.json()["revoked"] >= 1
 
+
+def test_linked_bank_payouts_and_auto_payslip_cycles(make_client):
+    client = make_client()
+    world = build_world(client)
+    as_owner(client, world)
+
+    # 1. Link owner business bank account with $10,000 opening balance
+    bk = client.put(
+        "/api/treasury/bank",
+        json={
+            "bank_name": "Commonwealth Bank",
+            "account_label": "Business Operating",
+            "account_holder": "Northside Studio Pty Ltd",
+            "routing_code": "062-000",
+            "account_number": "10459988",
+            "opening_balance_cents": 1000000,
+        },
+    )
+    assert bk.status_code == 200, bk.text
+    assert bk.json()["account_number_masked"] == "•••• 9988"
+
+    # 2. Pay a staff member directly from the linked business account
+    staff_id = world["staff"]
+    po = client.post(
+        "/api/treasury/payout",
+        json={
+            "occurred_on": "2026-03-15",
+            "payout_type": "staff_pay",
+            "recipient_user_id": staff_id,
+            "recipient_name": "",
+            "amount_cents": 85000,
+            "method": "bank",
+            "reference": "Fortnight 6 wages",
+        },
+    )
+    assert po.status_code == 201, po.text
+    pid = po.json()["id"]
+
+    ov = client.get("/api/treasury").json()
+    assert ov["bank_account"]["bank_name"] == "Commonwealth Bank"
+    assert ov["summary"]["opening_balance_cents"] == 1000000
+    assert ov["summary"]["payouts_cents"] == 85000
+    assert len(ov["payouts"]) == 1
+
+    # 3. Printable payout remittance receipt
+    rcpt = client.get(f"/api/treasury/payouts/{pid}/receipt")
+    assert rcpt.status_code == 200
+    assert "Staff Payroll Payout" in rcpt.text
+    assert "•••• 9988" in rcpt.text
+
+    # 4. Configure weekly/fortnightly/monthly auto-payslips
+    for cycle in ("weekly", "monthly", "fortnightly"):
+        ps = client.put(
+            "/api/payroll/settings",
+            json={"pay_cycle": cycle, "auto_generate": True, "super_rate_pct": 11.5, "standard_day_hours": 7.6},
+        )
+        assert ps.status_code == 200, ps.text
+        assert ps.json()["pay_cycle"] == cycle
+
+    ts = client.get("/api/timesheets")
+    assert ts.status_code == 200, ts.text
+    body = ts.json()
+    assert body["period"]["cycle"] == "fortnightly"
+    assert len(body["payslips"]) >= 1
+
+    slip_html = client.get(f"/api/payroll/payslip/{staff_id}/print")
+    assert slip_html.status_code == 200
+    assert "EMPLOYEE PAYSLIP (Fortnightly)" in slip_html.text
+    assert "Annual Leave (Paid)" in slip_html.text
+
     # Confirm only current session remains
     ov2 = client.get("/api/security/overview").json()
     assert len(ov2["sessions"]) == 1

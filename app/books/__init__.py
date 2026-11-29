@@ -79,6 +79,29 @@ class OwnerTxIn(Strict):
     note: str = Field(default="", max_length=400)
 
 
+class OwnerBankIn(Strict):
+    account_label: str = Field(default="Main Business Account", max_length=80)
+    bank_name: str = Field(min_length=1, max_length=80)
+    account_holder: str = Field(min_length=1, max_length=100)
+    routing_code: str = Field(default="", max_length=40)
+    account_number: str = Field(default="", max_length=40)
+    iban_or_swift: str = Field(default="", max_length=48)
+    opening_balance_cents: int = Field(default=0, ge=-500_000_000, le=500_000_000)
+
+
+class OwnerPayoutIn(Strict):
+    occurred_on: str = Field(pattern=DAY)
+    payout_type: str = Field(pattern=r"^(staff_pay|invoice_pay|refund|supplier_bill)$")
+    recipient_name: str = Field(default="", max_length=120)
+    recipient_user_id: int | None = None
+    invoice_id: int | None = None
+    amount_cents: int = Field(gt=0, le=500_000_000)
+    from_account: str = Field(default="", max_length=100)
+    method: str = Field(default="bank", pattern=r"^(bank|cash|card|other)$")
+    reference: str = Field(default="", max_length=120)
+    note: str = Field(default="", max_length=400)
+
+
 class SafetyReportIn(Strict):
     kind: str = Field(pattern=r"^(incident|first_aid)$")
     occurred_on: str = Field(pattern=DAY)
@@ -679,15 +702,88 @@ def register(app, *, settings, database, session_user, management, http_call, st
         def run():
             with database.session() as conn:
                 cfg = tax_cfg(conn)
+                staff_rows = conn.execute(
+                    "SELECT id, first_name, last_name, role FROM users WHERE role IN ('owner','manager','staff') AND active=1 ORDER BY first_name, last_name"
+                ).fetchall()
+                inv_rows = conn.execute(
+                    "SELECT i.id, COALESCE(i.number, 'INV-' || i.id) AS invoice_number, "
+                    "i.amount_cents AS total_cents, i.status, "
+                    "COALESCE(u.first_name || ' ' || u.last_name, '') AS client_name "
+                    "FROM invoices i LEFT JOIN users u ON u.id=i.family_id "
+                    "WHERE i.status != 'void' ORDER BY i.id DESC LIMIT 60"
+                ).fetchall()
                 return {
                     "summary": treasury.summary(conn, tax_cfg=cfg),
+                    "bank_account": treasury.get_bank_account(conn),
                     "transactions": treasury.list_transactions(conn, kind=kind),
+                    "payouts": treasury.list_payouts(conn),
+                    "staff_list": [dict(r) for r in staff_rows],
+                    "invoices_list": [dict(r) for r in inv_rows],
                     "tax_registered": bool(cfg.get("tax_registered")),
                     "tax_label": cfg.get("tax_label") or "Tax",
                     "currency": currency_for(conn),
                     "can_withdraw": user["role"] == "owner",
                 }
         return http_call(run)
+
+    @app.put("/api/treasury/bank")
+    def treasury_save_bank(payload: OwnerBankIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return treasury.save_bank_account(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/treasury/payout", status_code=201)
+    def treasury_create_payout(payload: OwnerPayoutIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return treasury.record_payout(
+                    conn,
+                    occurred_on=payload.occurred_on,
+                    payout_type=payload.payout_type,
+                    recipient_name=payload.recipient_name,
+                    recipient_user_id=payload.recipient_user_id,
+                    invoice_id=payload.invoice_id,
+                    amount_cents=payload.amount_cents,
+                    from_account=payload.from_account,
+                    method=payload.method,
+                    reference=payload.reference,
+                    note=payload.note,
+                    actor_id=user["id"],
+                )
+        return http_call(run)
+
+    @app.delete("/api/treasury/payouts/{payout_id}")
+    def treasury_void_payout(payout_id: int, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return treasury.void_payout(conn, payout_id, user["id"])
+        return http_call(run)
+
+    @app.get("/api/treasury/payouts/{payout_id}/receipt")
+    def treasury_payout_receipt(payout_id: int, user: dict = Depends(management)):
+        with database.session() as conn:
+            row = conn.execute(
+                "SELECT p.*, COALESCE(inv.number, 'INV-' || inv.id) AS invoice_number "
+                "FROM owner_payouts p LEFT JOIN invoices inv ON inv.id=p.invoice_id WHERE p.id=?",
+                (payout_id,),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Payout not found.")
+            html = treasury.payout_receipt_html(
+                dict(row),
+                bank=treasury.get_bank_account(conn),
+                brand=brand(conn),
+                tax_cfg=tax_cfg(conn),
+                currency=currency_for(conn),
+            )
+        return HTMLResponse(html)
 
     @app.post("/api/treasury", status_code=201)
     def treasury_create(payload: OwnerTxIn, user: dict = Depends(management)):
@@ -842,7 +938,32 @@ def register(app, *, settings, database, session_user, management, http_call, st
         with database.session() as conn:
             workers = staffing.list_workers(conn)
             if user["role"] == "staff":
-                workers = [w for w in workers if w["id"] == user["id"]]
+                safe_workers = []
+                for w in workers:
+                    if w["id"] == user["id"]:
+                        safe_workers.append({**w, "is_self": True})
+                    else:
+                        # Privacy rule: staff can only see coworkers' name, photo, title & direct message
+                        safe_workers.append({
+                            "id": w["id"],
+                            "first_name": w["first_name"],
+                            "last_name": w["last_name"],
+                            "role": w["role"],
+                            "job_title": w["job_title"],
+                            "employee_code": w["employee_code"],
+                            "avatar_url": w["avatar_url"],
+                            "email": "",
+                            "phone": "",
+                            "date_of_birth": "",
+                            "emergency_contact": "",
+                            "hourly_rate_cents": 0,
+                            "has_resume": False,
+                            "resume_name": "",
+                            "is_self": False,
+                        })
+                workers = safe_workers
+            else:
+                workers = [{**w, "is_self": w["id"] == user["id"]} for w in workers]
             return {"workers": workers, "can_manage": user["role"] in {"owner", "manager"}}
 
     @app.post("/api/staff", status_code=201)
@@ -860,6 +981,61 @@ def register(app, *, settings, database, session_user, management, http_call, st
             with database.session() as conn:
                 return staffing.update_worker(conn, user_id, payload.model_dump(), actor_id=user["id"])
         return http_call(run)
+
+    @app.put("/api/staff/{user_id}/resume")
+    async def staff_upload_resume(user_id: int, request: Request, user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager"} and user["id"] != user_id:
+            raise HTTPException(403, t("error.staffOnly"))
+        raw = await read_body(request, 5 * 1024 * 1024)
+        if not raw:
+            raise HTTPException(400, "Empty file.")
+        ctype = (request.headers.get("content-type") or "application/pdf").split(";")[0].strip().lower()
+        allowed = {
+            "application/pdf": ".pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+            "application/msword": ".doc",
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+        }
+        if ctype not in allowed:
+            raise HTTPException(400, "Resume must be PDF, Word (.doc/.docx), PNG, or JPEG.")
+        fname = (request.headers.get("x-filename") or f"resume{allowed[ctype]}").strip()[:120]
+        fname = "".join(ch for ch in fname if ch.isalnum() or ch in " ._-()") or f"resume{allowed[ctype]}"
+        with database.session() as conn:
+            staffing.ensure_employee_codes(conn)
+            prev = conn.execute("SELECT resume_key FROM staff_profiles WHERE user_id=?", (user_id,)).fetchone()
+            key = storage.put(conn, scope="receipt", mime=ctype, data=raw, owner_id=user_id)
+            conn.execute(
+                "UPDATE staff_profiles SET resume_key=?, resume_name=?, resume_mime=?, updated_at=? WHERE user_id=?",
+                (key, fname, ctype, now_iso(), user_id),
+            )
+            if prev and prev["resume_key"]:
+                storage.delete(conn, prev["resume_key"])
+            audit(conn, user["id"], "worker_resume_upload", "user", user_id, fname)
+        return {"uploaded": True, "resume_name": fname}
+
+    @app.get("/api/staff/{user_id}/resume")
+    def staff_get_resume(user_id: int, user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager"} and user["id"] != user_id:
+            raise HTTPException(403, t("error.staffOnly"))
+        with database.session() as conn:
+            staffing.ensure_employee_codes(conn)
+            row = conn.execute(
+                "SELECT resume_key, resume_name, resume_mime FROM staff_profiles WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+            if not row or not row["resume_key"]:
+                raise HTTPException(404, "No resume uploaded.")
+            found = storage.get(conn, row["resume_key"], "receipt")
+        if found is None:
+            raise HTTPException(404, "Resume file missing.")
+        blob, mime = found
+        safe_name = (row["resume_name"] or "resume.pdf").replace('"', "")
+        return Response(
+            blob,
+            media_type=mime or row["resume_mime"] or "application/pdf",
+            headers={"Content-Disposition": f'inline; filename="{safe_name}"', "X-Content-Type-Options": "nosniff"},
+        )
 
     @app.get("/api/leave")
     def leave_list(user: dict = Depends(session_user)):

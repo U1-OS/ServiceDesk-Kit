@@ -27,6 +27,15 @@ def _next_employee_code(conn) -> str:
 
 def ensure_employee_codes(conn) -> None:
     """Auto-assign a unique EMP-XXXX code to every active owner/manager/staff user who doesn't have one yet."""
+    for col, coldef in (
+        ("resume_key", "TEXT NOT NULL DEFAULT ''"),
+        ("resume_name", "TEXT NOT NULL DEFAULT ''"),
+        ("resume_mime", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        try:
+            conn.execute(f"ALTER TABLE staff_profiles ADD COLUMN {col} {coldef}")
+        except Exception:
+            pass
     users = conn.execute(
         "SELECT id, phone FROM users WHERE active=1 AND role IN ('owner','manager','staff') ORDER BY id"
     ).fetchall()
@@ -48,7 +57,8 @@ def list_workers(conn) -> list[dict]:
         """SELECT u.id, u.email, u.first_name, u.last_name, u.role, u.phone AS user_phone,
                   u.avatar_url, u.active, u.created_at,
                   p.employee_code, p.date_of_birth, p.phone AS profile_phone,
-                  p.job_title, p.emergency_contact, p.hourly_rate_cents
+                  p.job_title, p.emergency_contact, p.hourly_rate_cents,
+                  p.resume_key, p.resume_name
            FROM users u
            LEFT JOIN staff_profiles p ON p.user_id = u.id
            WHERE u.active = 1 AND u.role IN ('owner','manager','staff')
@@ -58,6 +68,7 @@ def list_workers(conn) -> list[dict]:
     for r in rows:
         d = dict(r)
         d["phone"] = d["profile_phone"] or d["user_phone"] or ""
+        d["has_resume"] = bool(d.pop("resume_key", ""))
         out.append(d)
     return out
 

@@ -88,3 +88,53 @@ def test_worker_profiles_auto_emp_codes_and_leave_workflow(make_client):
     body = ros.json()
     assert any(s["employee_code"] == w["employee_code"] for s in body["staff"])
     assert any(r["id"] == lv_data["id"] for r in body["leave"])
+
+    # 6. Upload and download a worker resume (PDF)
+    pdf_bytes = b"%PDF-1.4\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n"
+    up_res = client.put(
+        f"/api/staff/{w['id']}/resume",
+        content=pdf_bytes,
+        headers={"Content-Type": "application/pdf", "X-Filename": "Taylor_Nguyen_CV.pdf"},
+    )
+    assert up_res.status_code == 200, up_res.text
+    assert up_res.json()["resume_name"] == "Taylor_Nguyen_CV.pdf"
+
+    dl_res = client.get(f"/api/staff/{w['id']}/resume")
+    assert dl_res.status_code == 200
+    assert dl_res.content == pdf_bytes
+
+    after_list = client.get("/api/staff").json()["workers"]
+    taylor = next(x for x in after_list if x["id"] == w["id"])
+    assert taylor["has_resume"] is True
+    assert taylor["resume_name"] == "Taylor_Nguyen_CV.pdf"
+
+    # 7. Security overview includes the all-users 2FA check
+    sec = client.get("/api/security/overview")
+    assert sec.status_code == 200, sec.text
+    check_ids = {c["id"] for c in sec.json()["checks"]}
+    assert "all_mfa" in check_ids
+
+    # 8. Staff privacy rule: coworkers only see name, photo, job title, EMP code & direct message
+    from test_portal import login
+    client.cookies.clear()
+    login(client, "staff@example.test", "StaffPortal!26")
+
+    staff_view = client.get("/api/staff")
+    assert staff_view.status_code == 200, staff_view.text
+    staff_workers = staff_view.json()["workers"]
+    self_card = next(x for x in staff_workers if x["is_self"])
+    coworker_card = next(x for x in staff_workers if x["id"] == w["id"])
+    assert self_card["email"] == "staff@example.test"
+    assert coworker_card["is_self"] is False
+    assert coworker_card["first_name"] == "Taylor"
+    assert coworker_card["employee_code"] == w["employee_code"]
+    assert coworker_card["email"] == ""
+    assert coworker_card["phone"] == ""
+    assert coworker_card["date_of_birth"] == ""
+    assert coworker_card["emergency_contact"] == ""
+    assert coworker_card["hourly_rate_cents"] == 0
+    assert coworker_card["has_resume"] is False
+
+    # Staff cannot download another staff member's resume
+    forbidden_resume = client.get(f"/api/staff/{w['id']}/resume")
+    assert forbidden_resume.status_code == 403

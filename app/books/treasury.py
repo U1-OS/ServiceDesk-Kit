@@ -15,11 +15,200 @@ from . import expenses as exp_mod
 from . import taxsummary
 
 KINDS = ("deposit", "withdrawal", "tax_reserve", "transfer")
+PAYOUT_TYPES = ("staff_pay", "invoice_pay", "refund", "supplier_bill")
 METHODS = ("bank", "cash", "card", "other")
 
 
+def get_bank_account(conn) -> dict | None:
+    row = conn.execute("SELECT * FROM owner_bank_accounts ORDER BY id DESC LIMIT 1").fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    num = d.get("account_number") or ""
+    d["account_number_masked"] = (f"•••• {num[-4:]}" if len(num) > 4 else num)
+    return d
+
+
+def save_bank_account(conn, payload: dict, actor_id: int) -> dict:
+    label = (payload.get("account_label") or "Main Business Account").strip()[:80]
+    bank_name = (payload.get("bank_name") or "").strip()[:80]
+    holder = (payload.get("account_holder") or "").strip()[:100]
+    routing = (payload.get("routing_code") or "").strip()[:40]
+    acct_num = (payload.get("account_number") or "").strip()[:40]
+    iban = (payload.get("iban_or_swift") or "").strip()[:48]
+    opening = int(payload.get("opening_balance_cents") or 0)
+    if not bank_name:
+        raise PortalError(400, "Bank or institution name is required.")
+    if not holder:
+        raise PortalError(400, "Account holder name is required.")
+    ts = now_iso()
+    existing = conn.execute("SELECT id FROM owner_bank_accounts ORDER BY id DESC LIMIT 1").fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE owner_bank_accounts SET account_label=?, bank_name=?, account_holder=?, "
+            "routing_code=?, account_number=?, iban_or_swift=?, opening_balance_cents=?, updated_by=?, updated_at=? "
+            "WHERE id=?",
+            (label, bank_name, holder, routing, acct_num, iban, opening, actor_id, ts, existing["id"]),
+        )
+        bid = existing["id"]
+    else:
+        bid = conn.execute(
+            "INSERT INTO owner_bank_accounts(account_label, bank_name, account_holder, routing_code, account_number, "
+            "iban_or_swift, opening_balance_cents, updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (label, bank_name, holder, routing, acct_num, iban, opening, actor_id, ts),
+        ).lastrowid
+    audit(conn, actor_id, "treasury_bank_link", "owner_bank_account", bid, f"{bank_name} ({label})")
+    return get_bank_account(conn)
+
+
+def list_payouts(conn, *, include_void: bool = False) -> list[dict]:
+    where = "" if include_void else "WHERE p.voided_at IS NULL"
+    rows = conn.execute(
+        f"SELECT p.*, u.first_name AS actor_first_name, u.last_name AS actor_last_name, "
+        f"COALESCE(inv.number, '') AS invoice_number "
+        f"FROM owner_payouts p "
+        f"LEFT JOIN users u ON u.id=p.created_by "
+        f"LEFT JOIN invoices inv ON inv.id=p.invoice_id "
+        f"{where} ORDER BY p.occurred_on DESC, p.id DESC"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def record_payout(
+    conn,
+    *,
+    occurred_on: str,
+    payout_type: str,
+    recipient_name: str,
+    amount_cents: int,
+    from_account: str,
+    method: str,
+    reference: str,
+    note: str,
+    actor_id: int,
+    recipient_user_id: int | None = None,
+    invoice_id: int | None = None,
+) -> dict:
+    if payout_type not in PAYOUT_TYPES:
+        raise PortalError(400, "Invalid payout type.")
+    if method not in METHODS:
+        method = "bank"
+    if amount_cents <= 0:
+        raise PortalError(400, "Amount must be greater than zero.")
+    try:
+        date.fromisoformat(occurred_on)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid date.") from exc
+    recip = (recipient_name or "").strip()[:120]
+    if not recip and recipient_user_id:
+        u = conn.execute("SELECT first_name, last_name FROM users WHERE id=?", (recipient_user_id,)).fetchone()
+        if u:
+            recip = f"{u['first_name']} {u['last_name']}".strip()
+    if not recip:
+        raise PortalError(400, "Recipient name is required.")
+    bank = get_bank_account(conn)
+    acct = (from_account or (f"{bank['bank_name']} — {bank['account_label']}" if bank else "Main Business Account")).strip()[:100]
+    ref = (reference or "").strip()[:120]
+    memo = (note or "").strip()[:400]
+    ts = now_iso()
+    synced = 0
+    if payout_type == "refund" and invoice_id:
+        inv = conn.execute("SELECT id, number FROM invoices WHERE id=?", (invoice_id,)).fetchone()
+        if inv:
+            conn.execute(
+                "INSERT INTO payments(invoice_id, kind, amount_cents, method, reference, paid_at, recorded_by, created_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (inv["id"], "refund", int(amount_cents), method, ref or f"Owner portal refund ({acct})", f"{occurred_on}T12:00:00Z", actor_id, ts),
+            )
+            synced = 1
+    pid = conn.execute(
+        "INSERT INTO owner_payouts(occurred_on, payout_type, recipient_name, recipient_user_id, invoice_id, "
+        "amount_cents, from_account, method, reference, note, synced_to_ledger, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (occurred_on, payout_type, recip, recipient_user_id, invoice_id, int(amount_cents), acct, method, ref, memo, synced, actor_id, ts),
+    ).lastrowid
+    audit(conn, actor_id, f"treasury_payout_{payout_type}", "owner_payout", pid, f"{amount_cents}c to {recip}")
+    row = conn.execute(
+        "SELECT p.*, COALESCE(inv.number, '') AS invoice_number FROM owner_payouts p "
+        "LEFT JOIN invoices inv ON inv.id=p.invoice_id WHERE p.id=?",
+        (pid,),
+    ).fetchone()
+    return dict(row)
+
+
+def void_payout(conn, payout_id: int, actor_id: int) -> dict:
+    row = conn.execute("SELECT * FROM owner_payouts WHERE id=?", (payout_id,)).fetchone()
+    if not row:
+        raise PortalError(404, "Payout not found.")
+    if row["voided_at"]:
+        return dict(row)
+    ts = now_iso()
+    conn.execute("UPDATE owner_payouts SET voided_at=?, voided_by=? WHERE id=?", (ts, actor_id, payout_id))
+    audit(conn, actor_id, "treasury_payout_void", "owner_payout", payout_id, f"{row['payout_type']} {row['amount_cents']}c")
+    updated = conn.execute("SELECT * FROM owner_payouts WHERE id=?", (payout_id,)).fetchone()
+    return dict(updated)
+
+
+def _payout_label(ptype: str) -> str:
+    return {
+        "staff_pay": "Staff Payroll Payout",
+        "invoice_pay": "Invoice / Bill Payment",
+        "refund": "Client Refund",
+        "supplier_bill": "Supplier Bill Payment",
+    }.get(ptype, ptype.replace("_", " ").title())
+
+
+def payout_receipt_html(payout: dict, *, bank: dict | None, brand: dict, tax_cfg: dict, currency: str) -> str:
+    """White-label printable remittance / payout receipt from the linked business account."""
+    biz = escape(brand.get("business_name") or tax_cfg.get("legal_name") or "Business")
+    abn = escape(tax_cfg.get("business_number") or "")
+    abn_lbl = escape(tax_cfg.get("business_number_label") or "ABN")
+    addr = escape(tax_cfg.get("business_address") or brand.get("contact", {}).get("address") or "")
+    accent = escape(brand.get("accent") or brand.get("colours", {}).get("blue") or "#4f46e5")
+    logo = brand.get("logo") or ""
+    logo_html = f'<img src="{escape(logo)}" alt="" style="height:40px;max-width:160px;object-fit:contain;margin-bottom:8px;">' if logo else ""
+    amt = escape(documents.money(int(payout["amount_cents"]), currency))
+    kind_lbl = escape(_payout_label(payout["payout_type"]))
+    bank_line = escape(payout.get("from_account") or "")
+    if bank and bank.get("account_number_masked"):
+        bank_line = f"{bank_line} ({escape(bank['account_number_masked'])})"
+    return f"""<!doctype html><html><head><meta charset="utf-8">
+<title>Payout Receipt PAY-{payout['id']:04d} — {biz}</title>
+<style>
+  body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:32px;font-size:14px}}
+  .sheet{{max-width:680px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:32px;box-shadow:0 12px 30px rgba(15,23,42,.08)}}
+  .top{{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;border-bottom:3px solid {accent};padding-bottom:18px;margin-bottom:22px}}
+  h1{{margin:0;font-size:20px;letter-spacing:-.02em}} .muted{{color:#64748b;font-size:12.5px;margin:4px 0 0}}
+  .badge{{display:inline-block;padding:4px 10px;border-radius:999px;background:#eef2ff;color:{accent};font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.06em}}
+  .amt{{font-size:32px;font-weight:800;letter-spacing:-.03em;margin:14px 0 18px;font-variant-numeric:tabular-nums}}
+  table{{width:100%;border-collapse:collapse}} td{{padding:10px 0;border-bottom:1px solid #e2e8f0}} td:first-child{{color:#64748b;width:42%}} td:last-child{{font-weight:600;text-align:right}}
+  .bar{{max-width:680px;margin:0 auto 14px;display:flex;justify-content:flex-end;gap:8px}}
+  .btn{{padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer}}
+  @media print{{body{{background:#fff;padding:0}}.bar{{display:none}}.sheet{{border:0;box-shadow:none}}}}
+</style></head><body>
+<div class="bar"><button class="btn" onclick="window.print()">Print / Save PDF</button></div>
+<article class="sheet">
+  <header class="top">
+    <div>{logo_html}<h1>{biz}</h1>{f'<p class="muted">{abn_lbl}: {abn}</p>' if abn else ''}{f'<p class="muted">{addr}</p>' if addr else ''}</div>
+    <div style="text-align:right"><span class="badge">{kind_lbl}</span><p class="muted">Remittance #PAY-{payout['id']:04d}</p><p class="muted">Date: {escape(payout['occurred_on'])}</p></div>
+  </header>
+  <div class="amt">{amt}</div>
+  <table>
+    <tr><td>Paid To</td><td>{escape(payout['recipient_name'])}</td></tr>
+    <tr><td>Paid From Account</td><td>{bank_line}</td></tr>
+    <tr><td>Payment Method</td><td>{escape((payout.get('method') or 'bank').title())}</td></tr>
+    {f"<tr><td>Invoice</td><td>{escape(payout['invoice_number'])}</td></tr>" if payout.get("invoice_number") else ""}
+    {f"<tr><td>Reference</td><td>{escape(payout['reference'])}</td></tr>" if payout.get("reference") else ""}
+    {f"<tr><td>Notes</td><td>{escape(payout['note'])}</td></tr>" if payout.get("note") else ""}
+  </table>
+</article></body></html>"""
+
+
 def summary(conn, *, tax_cfg: dict | None = None) -> dict:
-    """Compute plain-English business cash, owner deposits/drawings, tax reserve, and safe-to-take-home."""
+    """Compute plain-English business cash, linked bank opening balance, payouts, owner deposits/drawings, tax reserve, and safe-to-take-home."""
+    bank = get_bank_account(conn)
+    opening_balance = int(bank["opening_balance_cents"] or 0) if bank else 0
+
     pay_row = conn.execute(
         "SELECT "
         "COALESCE(SUM(CASE WHEN kind='payment' THEN amount_cents ELSE 0 END), 0) AS paid, "
@@ -47,6 +236,15 @@ def summary(conn, *, tax_cfg: dict | None = None) -> dict:
     tax_reserved = int(tx_row["tax_reserved"] or 0)
     transfers = int(tx_row["transfers"] or 0)
 
+    payout_row = conn.execute(
+        "SELECT "
+        "COALESCE(SUM(amount_cents), 0) AS total_payouts, "
+        "COALESCE(SUM(CASE WHEN synced_to_ledger=0 THEN amount_cents ELSE 0 END), 0) AS unsynced_payouts "
+        "FROM owner_payouts WHERE voided_at IS NULL"
+    ).fetchone()
+    total_payouts = int(payout_row["total_payouts"] or 0)
+    unsynced_payouts = int(payout_row["unsynced_payouts"] or 0)
+
     # Estimate net GST/tax owed across all time when tax-registered.
     estimated_tax_owed = 0
     if tax_cfg and tax_cfg.get("tax_registered"):
@@ -57,15 +255,17 @@ def summary(conn, *, tax_cfg: dict | None = None) -> dict:
         purchase_tax = int(exp_row["exp_tax"] or 0)
         estimated_tax_owed = max(0, sales_tax - purchase_tax)
 
-    net_business_cash = collected - spent + deposits - withdrawals
+    net_business_cash = opening_balance + collected - spent + deposits - withdrawals - unsynced_payouts
     unreserved_tax = max(0, estimated_tax_owed - tax_reserved)
     safe_to_withdraw = max(0, net_business_cash - unreserved_tax)
 
     return {
+        "opening_balance_cents": opening_balance,
         "collected_cents": collected,
         "expenses_cents": spent,
         "deposits_cents": deposits,
         "withdrawals_cents": withdrawals,
+        "payouts_cents": total_payouts,
         "tax_reserved_cents": tax_reserved,
         "transfers_cents": transfers,
         "estimated_tax_owed_cents": estimated_tax_owed,
