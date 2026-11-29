@@ -2467,6 +2467,7 @@ body[data-role="public"] .topbar {
 .emp-code {
   display: inline-flex;
   align-items: center;
+  width: fit-content;
   padding: 2px 7px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--primary) 11%, transparent);
