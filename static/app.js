@@ -1,5 +1,5 @@
 import { createI18n } from "./i18n.js";
-import { icon, emptyArt, sparkline, areaChart, skeleton, createPalette } from "./ui.js";
+import { icon, emptyArt, sparkline, areaChart, skeleton, createPalette, initials, avatarStack, confetti } from "./ui.js";
 
 const state = {config: null, session: null, view: "home"};
 const i18n = createI18n();
@@ -88,21 +88,70 @@ function setTheme(theme) {
 }
 const isLight = () => document.documentElement.dataset.theme === "light";
 
-/** Top bar buttons: theme toggle, search trigger and sign out, in the current language. */
+/** Top bar: theme toggle, search trigger, notifications and the account menu, in the current language. */
 function paintChrome() {
+  const light = isLight();
+  const toggleLabel = light ? t("theme.toDark") : t("theme.toLight");
   const toggle = document.querySelector("#theme-toggle");
-  const toggleLabel = isLight() ? t("theme.toDark") : t("theme.toLight");
-  toggle.innerHTML = icon(isLight() ? "moon" : "sun");
+  toggle.innerHTML = icon(light ? "moon" : "sun");
   toggle.setAttribute("aria-label", toggleLabel);
   toggle.title = toggleLabel;
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const trigger = document.querySelector("#open-palette");
-  trigger.hidden = !state.session;
+  const signed = Boolean(state.session);
+  trigger.hidden = !signed;
   trigger.innerHTML = `${icon("search")}<span class="label-text">${esc(t("palette.open"))}</span><kbd>${mac ? "⌘K" : "Ctrl K"}</kbd>`;
   trigger.setAttribute("aria-label", t("palette.open"));
   const signOut = document.querySelector("#sign-out");
-  signOut.innerHTML = `${icon("logout")}<span class="label-text">${esc(t("auth.signOut"))}</span>`;
-  signOut.setAttribute("aria-label", t("auth.signOut"));
+  signOut.innerHTML = `${icon("logout")}<span>${esc(t("auth.signOut"))}</span>`;
+  document.querySelector("#account-theme").innerHTML = `${icon(light ? "moon" : "sun")}<span>${esc(toggleLabel)}</span>`;
+  document.querySelector("#account").hidden = !signed;
+  document.querySelector("#notify").hidden = !signed || Boolean(state.session?.mfa_setup_required);
+  if (!signed) { closeAccount(); return; }
+  const me = state.session.user;
+  const name = [me.first_name, me.last_name].filter(Boolean).join(" ") || me.email || "";
+  const avatar = (size = "") => `<span class="avatar ${size}" data-tone="${(Number(me.id) || 0) % 6}">${esc(initials(me.first_name || me.email, me.last_name))}</span>`;
+  const button = document.querySelector("#account-button");
+  button.innerHTML = avatar();
+  button.setAttribute("aria-label", `${t("nav.profile")}: ${name}`);
+  document.querySelector("#account-head").innerHTML = `${avatar("lg")}<span><b>${esc(name)}</b><small>${esc(me.email || "")}</small><em>${esc(me.role === "family" ? label("family") : t("role." + me.role))}</em></span>`;
+  paintNotify();
+}
+
+function paintNotify() {
+  const bell = document.querySelector("#notify");
+  const count = state.notify?.count || 0;
+  const text = count ? `${t("nav.notifications")}: ${t("nav.attention", {count})}` : t("nav.notifications");
+  bell.innerHTML = `${icon("bell")}${count ? `<span class="badge-dot">${count > 9 ? "9+" : esc(numberFormat(count))}</span>` : ""}`;
+  bell.setAttribute("aria-label", text);
+  bell.title = text;
+}
+
+/** Turn dashboard metrics into a bell count and the page that clears it. */
+function noteMetrics(metrics = []) {
+  const role = state.session?.user?.role;
+  const value = (index) => Number(metrics[index]?.value) || 0;
+  if (role === "owner" || role === "manager") {
+    const enquiries = value(7), held = value(6), overdue = value(1) > 0 ? 1 : 0;
+    state.notify = {count: enquiries + held + overdue, view: enquiries ? "enquiries" : held ? "notices" : "finance", at: Date.now()};
+  } else if (role === "family") {
+    state.notify = {count: value(3) > 0 ? 1 : 0, view: "finance", at: Date.now()};
+  } else {
+    state.notify = {count: value(2), view: "attendance", at: Date.now()};
+  }
+  paintNotify();
+}
+async function refreshNotify() {
+  if (!state.session || state.session.mfa_setup_required) return;
+  if (state.notify && Date.now() - state.notify.at < 60000) return paintNotify();
+  try { noteMetrics((await api("/api/dashboard")).metrics); } catch (_) { /* the bell just stays quiet */ }
+}
+
+function closeAccount() {
+  const menu = document.querySelector("#account-menu");
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  document.querySelector("#account-button").setAttribute("aria-expanded", "false");
 }
 
 function navItems() {
@@ -138,46 +187,162 @@ function heroTitle(text) {
   const value = String(text || "").trim();
   const cut = value.search(/[.!?。！？]\s*\S/);
   if (cut < 0) return `<span class="gradient-text">${esc(value)}</span>`;
-  return `${esc(value.slice(0, cut + 1))} <span class="gradient-text">${esc(value.slice(cut + 1).trim())}</span>`;
+  return `<span class="h-line">${esc(value.slice(0, cut + 1))}</span> <span class="gradient-text">${esc(value.slice(cut + 1).trim())}</span>`;
+}
+
+let fieldId = 0;
+/** Floating-label field with an optional leading icon and trailing button. */
+function floatField({name, text, type = "text", art = "", auto = "", required = false, extra = "", area = false, trail = ""}) {
+  const id = `f-${name}-${fieldId += 1}`;
+  const control = area
+    ? `<textarea class="textarea" id="${id}" name="${name}" placeholder=" " ${required ? "required" : ""} ${extra}></textarea>`
+    : `<input class="input" id="${id}" name="${name}" type="${type}" placeholder=" " ${auto ? `autocomplete="${auto}"` : ""} ${required ? "required" : ""} ${extra}>`;
+  return `<div class="float ${art ? "" : "no-icon"} ${trail ? "has-trail" : ""}">${art ? `<span class="lead">${icon(art)}</span>` : ""}${control}<label for="${id}">${esc(text)}</label>${trail}</div>`;
+}
+
+/** Decorative, aria-hidden live mock of the owner dashboard for the landing page. */
+function productPreview() {
+  const weeks = [32, 41, 38, 52, 47, 58, 55, 69, 64, 78, 74, 91].map((value) => value * 1000);
+  const short = new Intl.DateTimeFormat(i18n.locale(), {day: "numeric", month: "short", timeZone: "UTC"});
+  const labels = weeks.map((_, index) => esc(short.format(new Date(Date.UTC(2026, 8, 7 + index * 7)))));
+  const side = [["home", t("nav.home")], ["people", label("participant_plural")], ["schedule", t("nav.schedule")], ["enrolments", t("nav.bookings")], ["finance", t("nav.invoices")], ["settings", t("nav.settings")]]
+    .map(([id, name], index) => `<span class="pv-nav ${index === 0 ? "on" : ""}">${icon(id)}<span>${esc(name)}</span></span>`).join("");
+  const kpi = (art, name, value, extra = "") => `<div class="pv-kpi"><span class="pv-kpi-top"><i>${icon(art)}</i>${esc(name)}</span><b>${esc(value)}</b>${extra}</div>`;
+  const people = [["AM", 0], ["JT", 1], ["RK", 2], ["LS", 3], ["NB", 4], ["CP", 5]];
+  const row = (time, width, count, hot) => `<div class="pv-row ${hot ? "hot" : ""}"><span class="pv-time">${time}</span><i class="pv-dot"></i><span class="pv-bars"><i style="width:${width}%"></i><i style="width:${Math.round(width * 0.55)}%"></i></span>${avatarStack(people.slice(0, count).map(([ini, tone]) => ({initials: ini, tone, name: ini})), esc)}</div>`;
+  return `<div class="preview-wrap" aria-hidden="true"><div class="preview">
+    <div class="pv-bar"><i></i><i></i><i></i><span class="pv-url">${icon("lock")}${esc(state.config.business_name)}</span><span class="pv-search">${icon("search")}<span>${esc(t("palette.open"))}</span><kbd>⌘K</kbd></span></div>
+    <div class="pv-body"><div class="pv-side">${side}</div>
+      <div class="pv-main">
+        <div class="pv-kpis">${kpi("wallet", t("home.outstanding"), money(184200))}${kpi("trend", t("home.receivedMonth"), money(612450), sparkline([3, 5, 4, 7, 6, 8, 7, 10], ""))}${kpi("enquiries", t("home.newEnquiries"), numberFormat(6))}</div>
+        <div class="pv-grid"><div class="pv-chart"><span class="pv-label">${esc(t("home.revenueTrend"))}</span><b class="pv-total">${esc(money(749000))}</b>${areaChart(weeks, labels, "")}</div>
+        <div class="pv-next"><span class="pv-label">${esc(t("home.upNext"))}</span>${row("9:00", 78, 4, true)}${row("11:30", 62, 3)}${row("14:00", 70, 5)}${row("16:15", 48, 2)}</div></div>
+      </div></div></div></div>`;
+}
+
+function demoDialog() {
+  const demo = state.demo;
+  if (!demo) return "";
+  const roles = [["owner", t("auth.openOwner"), "sparkle"], ["staff", t("auth.openStaff"), "roster"], ["family", t("auth.openClient"), "user"]];
+  const cards = roles.map(([role, title, art]) => {
+    const names = demo.accounts.filter((account) => account.role === role).map((account) => account.name).join(", ");
+    return `<button class="role-card" type="button" data-demo-role="${role}"><span class="role-icon">${icon(art)}</span><span class="role-text"><b>${esc(title)}</b><small>${esc(names || (role === "family" ? label("family") : t("role." + role)))}</small></span>${icon("arrow")}</button>`;
+  }).join("");
+  return `<dialog id="demo-dialog" class="demo-dialog" aria-labelledby="demo-title"><div class="demo-inner">
+    <button class="icon-button dialog-close" type="button" data-close aria-label="${esc(t("common.close"))}">${icon("close")}</button>
+    <p class="eyebrow">${esc(t("auth.demoPick"))}</p><h2 id="demo-title">${esc(t("auth.tryDemo"))}</h2><p class="micro">${esc(t("auth.demoBody"))}</p>
+    <div class="role-grid" role="group" aria-labelledby="demo-title">${cards}</div>
+    <p class="demo-pass">${icon("key")}<span>${esc(t("auth.sharedPassword"))}</span> <code>${esc(demo.password)}</code></p></div></dialog>`;
 }
 
 function loginView(error = "") {
   const demo = state.demo;
-  const demoCard = demo ? `<section class="panel demo-card" aria-label="${esc(t("auth.tryDemo"))}"><h2><span class="live-dot" aria-hidden="true"></span>${esc(t("auth.tryDemo"))}</h2><p>${esc(t("auth.demoBody"))}</p><div class="row-actions"><button class="button" type="button" data-demo-role="owner">${esc(t("auth.openOwner"))}</button><button class="button secondary" type="button" data-demo-role="staff">${esc(t("auth.openStaff"))}</button><button class="button secondary" type="button" data-demo-role="family">${esc(t("auth.openClient"))}</button></div><p class="micro">${esc(t("auth.sharedPassword"))} <strong>${esc(demo.password)}</strong></p><ul>${demo.accounts.map((account) => `<li>${esc(account.name)} · ${esc(account.role === "family" ? label("family") : t("role." + account.role))}</li>`).join("")}</ul></section>` : "";
-  app.innerHTML = `<section class="hero"><div class="hero-copy"><p class="eyebrow">${esc(label("family"))} · ${esc(label("staff"))} · ${esc(label("owner"))}</p><h1>${heroTitle(state.config.tagline || state.config.business_name)}</h1><p class="section-intro">${esc(t("home.clientBookBody"))}</p><div class="hero-cta"><a class="button" href="#public-booking">${esc(t("booking.title"))}${icon("arrow")}</a><a class="button secondary" href="#enquiry-form">${esc(t("enquiry.title"))}</a></div>${demoCard}</div>
-    <form id="login-form" class="panel login-card"><h2>${esc(t("auth.signIn"))}</h2>
-      <label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" autocomplete="username" required></label>
-      <label class="field">${esc(t("auth.password"))}<input class="input" name="password" type="password" autocomplete="current-password" required></label>
-      <label class="field">${esc(t("auth.code"))}<input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="code-hint"></label>
-      <p id="code-hint" class="micro">${esc(t("auth.codeHint"))}</p>
-      <p class="error" id="login-error" role="alert">${esc(error)}</p>
-      <div class="row-actions"><button class="button" type="submit">${esc(t("auth.signIn"))}</button>${state.config.needs_setup ? `<button class="button secondary" type="button" id="show-setup">${esc(t("auth.firstRun"))}</button>` : ""}</div>
-    </form></section>
-    <div class="public-grid"><section id="public-booking" class="panel booking-panel" aria-label="${esc(t("booking.title"))}"><h2>${esc(t("booking.title"))}</h2><p id="public-booking-copy">${esc(t("booking.loading"))}</p></section>
-    <form id="enquiry-form" class="panel"><h2>${esc(t("enquiry.title"))}</h2><p>${esc(t("enquiry.body"))}</p><label class="field">${esc(t("enquiry.name"))}<input class="input" name="name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" required></label><label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel"></label><label class="field">${esc(t("enquiry.message"))}<textarea class="textarea" name="message" required></textarea></label><p class="error" id="enquiry-error" role="alert"></p><div class="row-actions"><button class="button secondary" type="submit">${esc(t("enquiry.send"))}</button></div></form></div>`;
+  const audience = `${esc(label("family"))} · ${esc(label("staff"))} · ${esc(label("owner"))}`;
+  const eye = `<button class="trail" type="button" id="toggle-password" aria-pressed="false" aria-label="${esc(t("auth.showPassword"))}" title="${esc(t("auth.showPassword"))}">${icon("eye")}</button>`;
+  app.innerHTML = `<section class="landing" id="landing">
+    <div class="stage" aria-hidden="true"><div class="beam"></div><div class="orb"><i class="ring"></i><i class="core"></i></div><div class="floor"></div></div>
+    <div class="landing-grid">
+      <div class="hero-copy">
+        ${demo ? `<button class="news-pill" type="button" data-open-demo><span class="live-dot"></span><span class="news-tag">${esc(t("auth.tryDemo"))}</span><span class="news-text">${audience}</span>${icon("chevron")}</button>` : `<p class="news-pill static"><span class="live-dot"></span><span class="news-text">${audience}</span></p>`}
+        <h1 class="display">${heroTitle(state.config.tagline || state.config.business_name)}</h1>
+        <p class="lede">${esc(t("home.clientBookBody"))}</p>
+        <div class="hero-cta"><a class="button magic lg" href="#public-booking">${esc(t("booking.title"))}${icon("arrow")}</a>${demo ? `<button class="button rim lg" type="button" data-open-demo>${icon("play")}${esc(t("auth.tryDemo"))}</button>` : `<a class="button rim lg" href="#enquiry-form">${esc(t("enquiry.title"))}</a>`}</div>
+      </div>
+      <form id="login-form" class="signin-card">
+        <div class="signin-head"><span class="signin-mark"><img src="${esc(state.config.logo || "/static/logo.svg")}" alt="" width="40" height="40"></span><div><h2>${esc(t("auth.welcomeBack"))}</h2><p class="micro">${esc(state.config.business_name)}</p></div></div>
+        ${floatField({name: "email", text: t("auth.email"), type: "email", art: "mail", auto: "username", required: true})}
+        ${floatField({name: "password", text: t("auth.password"), type: "password", art: "lock", auto: "current-password", required: true, trail: eye})}
+        <div class="code-row" id="code-row" ${error ? "" : "hidden"}>${floatField({name: "code", text: t("auth.code"), art: "key", auto: "one-time-code", extra: 'inputmode="numeric" maxlength="6" aria-describedby="code-hint"'})}<p id="code-hint" class="micro">${esc(t("auth.codeHint"))}</p></div>
+        <button class="link-button" type="button" id="show-code" aria-controls="code-row" aria-expanded="${error ? "true" : "false"}" ${error ? "hidden" : ""}>${icon("key")}${esc(t("auth.useCode"))}</button>
+        <p class="error" id="login-error" role="alert">${esc(error)}</p>
+        <button class="button magic lg block" type="submit">${esc(t("auth.signIn"))}${icon("arrow")}</button>
+        ${state.config.needs_setup ? `<button class="button rim block" type="button" id="show-setup">${esc(t("auth.firstRun"))}</button>` : ""}
+        ${demo ? `<button class="card-foot" type="button" data-open-demo><span class="live-dot"></span>${esc(t("auth.tryDemo"))}${icon("chevron")}</button>` : ""}
+      </form>
+    </div>
+    ${productPreview()}
+  </section>
+  <section id="public-booking" class="book-section" aria-labelledby="book-title">
+    <div class="section-head"><p class="eyebrow">${esc(t("booking.openTimes"))}</p><h2 id="book-title" class="section-title">${esc(t("booking.title"))}</h2><p class="section-intro" id="public-booking-copy">${esc(t("booking.loading"))}</p></div>
+    <div id="booking-body"></div>
+  </section>
+  <section class="enquiry-section" aria-labelledby="enquiry-title">
+    <div class="section-head"><p class="eyebrow">${icon("messages")}${esc(t("nav.enquiries"))}</p><h2 id="enquiry-title" class="section-title">${esc(t("enquiry.title"))}</h2><p class="section-intro">${esc(t("enquiry.body"))}</p></div>
+    <form id="enquiry-form" class="enquiry-card">
+      <div class="float-grid">${floatField({name: "name", text: t("enquiry.name"), art: "user", auto: "name", required: true})}${floatField({name: "email", text: t("auth.email"), type: "email", art: "mail", auto: "email", required: true})}${floatField({name: "phone", text: t("enquiry.phone"), type: "tel", art: "phone", auto: "tel"})}</div>
+      ${floatField({name: "message", text: t("enquiry.message"), art: "messages", area: true, required: true})}
+      <p class="error" id="enquiry-error" role="alert"></p>
+      <div class="row-actions"><button class="button rim lg" type="submit">${esc(t("enquiry.send"))}${icon("arrow")}</button></div>
+    </form>
+  </section>
+  ${demoDialog()}`;
   document.querySelector("#sign-out").hidden = true;
   document.body.dataset.role = "public";
+  paintChrome();
+  const landing = document.querySelector("#landing");
+  if (window.matchMedia("(prefers-reduced-motion: no-preference) and (pointer: fine)").matches) {
+    let frame = 0;
+    landing.addEventListener("pointermove", (event) => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const box = landing.getBoundingClientRect();
+        landing.style.setProperty("--mx", ((event.clientX - box.left) / box.width - 0.5).toFixed(3));
+        landing.style.setProperty("--my", ((event.clientY - box.top) / box.height - 0.5).toFixed(3));
+      });
+    });
+  }
+  const password = document.querySelector('#login-form input[name="password"]');
+  document.querySelector("#toggle-password").addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    const show = password.type === "password";
+    password.type = show ? "text" : "password";
+    button.setAttribute("aria-pressed", String(show));
+    const text = show ? t("auth.hidePassword") : t("auth.showPassword");
+    button.setAttribute("aria-label", text);
+    button.title = text;
+    button.innerHTML = icon(show ? "eyeOff" : "eye");
+  });
+  const revealCode = () => {
+    document.querySelector("#code-row").hidden = false;
+    const link = document.querySelector("#show-code");
+    link.setAttribute("aria-expanded", "true");
+    link.hidden = true;
+  };
+  document.querySelector("#show-code").addEventListener("click", () => { revealCode(); document.querySelector('#login-form input[name="code"]').focus(); });
   document.querySelector("#login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
     if (!data.code) delete data.code;
+    const submit = event.target.querySelector('button[type="submit"]');
+    submit.disabled = true;
     try {
       state.session = await api("/api/login", {method:"POST", body: JSON.stringify(data)});
       if (state.session.user?.locale) await i18n.load(state.session.user.locale);
       state.view = state.session.mfa_setup_required ? "mfa" : "home";
-      render();
+      await render();
+      window.scrollTo({top: 0});
     } catch (err) {
-      loginView(err.message);
+      submit.disabled = false;
+      document.querySelector("#login-error").textContent = err.message;
+      revealCode();
     }
   });
+  const dialog = document.querySelector("#demo-dialog");
+  document.querySelectorAll("[data-open-demo]").forEach((button) => button.addEventListener("click", () => dialog?.showModal()));
+  dialog?.querySelector("[data-close]").addEventListener("click", () => dialog.close());
+  dialog?.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
   document.querySelectorAll("[data-demo-role]").forEach((button) => button.addEventListener("click", async () => {
     try {
       state.session = await api("/api/demo/enter", {method:"POST", body: JSON.stringify({role: button.dataset.demoRole})});
       if (state.session.user?.locale) await i18n.load(state.session.user.locale);
+      dialog?.close();
       state.view = "home";
-      render();
+      await render();
+      window.scrollTo({top: 0});
     } catch (err) {
-      loginView(err.message);
+      dialog?.close();
+      document.querySelector("#login-error").textContent = err.message;
     }
   }));
   document.querySelector("#show-setup")?.addEventListener("click", () => { state.view = "setup"; setupView(); });
@@ -195,45 +360,171 @@ function loginView(error = "") {
   loadPublicBooking();
 }
 
+/** Public booking: a three-step flow (time, details, confirm) over /api/public/open-times. */
 async function loadPublicBooking() {
   const box = document.querySelector("#public-booking");
   if (!box) return;
+  const copy = box.querySelector("#public-booking-copy");
+  const body = box.querySelector("#booking-body");
   try {
     const data = await api("/api/public/open-times");
     const policy = data.policy || {};
-    const deposit = policy.payments_enabled && policy.deposit_cents ? ` ${t("booking.deposit", {amount: money(policy.deposit_cents)})}` : "";
+    const deposit = policy.payments_enabled && policy.deposit_cents ? t("booking.deposit", {amount: money(policy.deposit_cents)}) : "";
     if (!policy.public_enabled) {
-      box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><p>${esc(t("booking.closed"))}</p>`;
+      copy.textContent = t("booking.closed");
+      body.innerHTML = "";
       return;
     }
+    copy.textContent = t("home.clientBookBody");
+    if (!data.times.length) { body.innerHTML = `<div class="booker">${empty("booking.none")}</div>`; return; }
     const zone = activeZone();
-    const part = (slot, opts) => {
+    const fmt = (slot, opts) => {
       const when = slot.starts_at ? new Date(slot.starts_at) : null;
       return when && !Number.isNaN(when.getTime()) ? new Intl.DateTimeFormat(i18n.locale(), {...opts, timeZone: zone}).format(when) : "";
     };
-    const options = data.times.map((slot, index) => `<label class="slot-option"><input type="radio" name="slot" value="${slot.class_id}|${esc(slot.occurrence_date)}" ${index === 0 ? "checked" : ""} required aria-label="${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}"><span class="slot-face"><span class="date-chip" aria-hidden="true"><small>${esc(part(slot, {weekday: "short"}) || formatDay(slot.occurrence_date))}</small><b>${esc(part(slot, {day: "numeric"}))}</b></span><span class="slot-time">${esc(part(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</span><span class="slot-title">${esc(slot.title)}</span><span class="slot-left">${esc(t("booking.openCount", {count: slot.remaining}))}</span></span></label>`).join("");
+    const times = [...data.times].sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+    const days = [];
+    times.forEach((slot) => {
+      let day = days.find((item) => item.date === slot.occurrence_date);
+      if (!day) days.push(day = {date: slot.occurrence_date, slots: []});
+      day.slots.push(slot);
+    });
     const policies = [
       policy.cancellation_policy ? `<p>${icon("shield")}<span>${esc(policy.cancellation_policy)}</span></p>` : "",
       `<p>${icon("clock")}<span>${esc(policy.noshow_policy || "")} ${esc(t("booking.cancelWindow", {hours: policy.cancel_window_hours}))}</span></p>`,
-      deposit ? `<p>${icon("card")}<span>${esc(deposit.trim())}</span></p>` : "",
+      deposit ? `<p>${icon("card")}<span>${esc(deposit)}</span></p>` : "",
     ].join("");
-    box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><div class="policy">${policies}</div>
-      ${options ? `<form id="public-book-form"><fieldset class="slot-picker"><legend>${esc(t("booking.openTime"))}</legend><div class="slot-grid">${options}</div></fieldset><div class="form-grid"><label class="field">${esc(t("enquiry.name"))}<input class="input" name="name" autocomplete="name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" autocomplete="email" required></label><label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel" autocomplete="tel"></label></div><div class="booking-submit"><button class="button" type="submit">${esc(t("booking.book"))}${icon("arrow")}</button><p id="booking-result" role="status"></p><p class="error" id="booking-error" role="alert"></p></div></form>` : empty("booking.none")}`;
-    box.querySelector("#public-book-form")?.addEventListener("submit", async (event) => {
+    const strip = days.map((day, index) => {
+      const slot = day.slots[0];
+      return `<button type="button" class="day" data-day="${esc(day.date)}" aria-pressed="${index === 0}"><small>${esc(fmt(slot, {weekday: "short"}))}</small><b>${esc(fmt(slot, {day: "numeric"}))}</b><span>${esc(fmt(slot, {month: "short"}))}</span><i class="day-dots" aria-hidden="true">${"<em></em>".repeat(Math.min(day.slots.length, 3))}</i></button>`;
+    }).join("");
+    const steps = [["1", t("booking.stepTime")], ["2", t("booking.stepDetails")], ["3", t("booking.confirm")]]
+      .map(([n, name]) => `<li data-n="${n}"><span class="step-dot"><span class="step-num">${n}</span>${icon("check", 2.5)}</span><span class="step-name">${esc(name)}</span></li>`).join("");
+    body.innerHTML = `<form id="public-book-form" class="booker" data-step="1" novalidate>
+      <input type="hidden" name="slot" id="slot-input" value="">
+      <ol class="stepper" aria-label="${esc(t("booking.steps"))}">${steps}</ol>
+      <div class="booker-grid">
+        <div class="booker-main">
+          <fieldset class="step" data-step="1"><legend class="visually-hidden">${esc(t("booking.openTime"))}</legend>
+            <p class="step-label">${esc(t("booking.pickDay"))}</p>
+            <div class="strip-wrap"><div class="day-strip" id="day-strip">${strip}</div></div>
+            <p class="step-label">${esc(t("booking.pickTime"))}</p>
+            <div class="time-grid" id="time-grid"></div>
+          </fieldset>
+          <fieldset class="step" data-step="2" hidden><legend class="visually-hidden">${esc(t("booking.stepDetails"))}</legend>
+            <div class="float-stack">${floatField({name: "name", text: t("enquiry.name"), art: "user", auto: "name", required: true})}${floatField({name: "email", text: t("auth.email"), type: "email", art: "mail", auto: "email", required: true})}${floatField({name: "phone", text: t("enquiry.phone"), type: "tel", art: "phone", auto: "tel"})}</div>
+          </fieldset>
+          <div class="step" data-step="3" hidden><p class="review-lead">${esc(t("booking.review"))}</p><dl class="review" id="review"></dl><div class="policy">${policies}</div></div>
+          <div class="booking-success" id="booking-success" hidden></div>
+          <p class="error" id="booking-error" role="alert"></p>
+          <p id="booking-result" class="visually-hidden" role="status"></p>
+        </div>
+        <aside class="booker-summary">
+          <p class="eyebrow">${esc(t("booking.summary"))}</p>
+          <div class="summary-body" id="summary-body" aria-live="polite"></div>
+          <div class="policy summary-policy">${policies}</div>
+          <div class="booker-actions"><button class="button rim" type="button" id="booker-back" hidden>${icon("back")}<span>${esc(t("booking.back"))}</span></button><button class="button magic" type="button" id="booker-next"><span>${esc(t("booking.next"))}</span>${icon("arrow")}</button></div>
+        </aside>
+      </div>
+    </form>`;
+    const form = body.querySelector("#public-book-form");
+    const grid = form.querySelector("#time-grid");
+    const errorBox = form.querySelector("#booking-error");
+    let step = 1;
+    let picked = null;
+    const pickedSlot = () => times.find((slot) => `${slot.class_id}|${slot.occurrence_date}` === picked);
+    const whenText = (slot) => `${fmt(slot, {weekday: "long", day: "numeric", month: "long"})} · ${fmt(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || ""}`;
+    const paintSummary = () => {
+      const slot = pickedSlot();
+      form.querySelector("#summary-body").innerHTML = slot
+        ? `<p class="summary-when">${esc(fmt(slot, {weekday: "short", day: "numeric", month: "short"}))}<b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</b></p><p class="summary-what">${esc(slot.title)}</p><p class="summary-left">${esc(t("booking.openCount", {count: slot.remaining}))}</p>`
+        : `<p class="summary-empty">${esc(t("booking.nothingPicked"))}</p>`;
+    };
+    const paintTimes = (date) => {
+      const day = days.find((item) => item.date === date) || days[0];
+      grid.innerHTML = day.slots.map((slot) => {
+        const key = `${slot.class_id}|${slot.occurrence_date}`;
+        const used = slot.capacity ? Math.max(0, Math.min(1, (slot.capacity - slot.remaining) / slot.capacity)) : 0;
+        return `<button type="button" class="time-chip" data-slot="${esc(key)}" aria-pressed="${key === picked}" aria-label="${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}"><b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</b><span class="chip-title">${esc(slot.title)}</span><span class="seats"><i style="--fill:${used.toFixed(2)}"></i>${esc(t("booking.openCount", {count: slot.remaining}))}</span></button>`;
+      }).join("");
+      grid.querySelectorAll(".time-chip").forEach((chip) => chip.addEventListener("click", () => {
+        picked = chip.dataset.slot;
+        form.querySelector("#slot-input").value = picked;
+        grid.querySelectorAll(".time-chip").forEach((other) => other.setAttribute("aria-pressed", String(other === chip)));
+        errorBox.textContent = "";
+        paintSummary();
+      }));
+    };
+    form.querySelectorAll(".day").forEach((button) => button.addEventListener("click", () => {
+      form.querySelectorAll(".day").forEach((other) => other.setAttribute("aria-pressed", String(other === button)));
+      paintTimes(button.dataset.day);
+      button.scrollIntoView({block: "nearest", inline: "nearest", behavior: "smooth"});
+    }));
+    const showStep = (next) => {
+      step = next;
+      form.dataset.step = String(step);
+      form.querySelectorAll(".step").forEach((panel) => { panel.hidden = Number(panel.dataset.step) !== step; });
+      form.querySelectorAll(".stepper li").forEach((item) => {
+        const n = Number(item.dataset.n);
+        item.dataset.state = n < step ? "done" : n === step ? "current" : "todo";
+        if (n === step) item.setAttribute("aria-current", "step"); else item.removeAttribute("aria-current");
+      });
+      form.querySelector("#booker-back").hidden = step === 1;
+      form.querySelector("#booker-next span").textContent = step === 3 ? t("booking.book") : t("booking.next");
+      if (step === 3) {
+        const slot = pickedSlot();
+        const fields = new FormData(form);
+        form.querySelector("#review").innerHTML = [[t("booking.openTime"), whenText(slot)], [label("session"), slot.title], [t("enquiry.name"), fields.get("name")], [t("auth.email"), fields.get("email")], [t("enquiry.phone"), fields.get("phone")]]
+          .filter(([, value]) => value).map(([name, value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join("");
+      }
+      if (step === 2) form.querySelector('input[name="name"]').focus({preventScroll: true});
+    };
+    form.querySelector("#booker-back").addEventListener("click", () => showStep(step - 1));
+    form.querySelector("#booker-next").addEventListener("click", () => {
+      errorBox.textContent = "";
+      if (step === 1) {
+        if (!pickedSlot()) { errorBox.textContent = t("booking.nothingPicked"); return; }
+        return showStep(2);
+      }
+      if (step === 2) {
+        const inputs = [...form.querySelectorAll('[data-step="2"] .input')];
+        const bad = inputs.find((input) => !input.checkValidity());
+        if (bad) { bad.reportValidity(); return; }
+        return showStep(3);
+      }
+      form.requestSubmit();
+    });
+    form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const form = new FormData(event.target);
-      const [classId, occurrence] = String(form.get("slot") || "").split("|");
+      const fields = new FormData(form);
+      const [classId, occurrence] = String(fields.get("slot") || "").split("|");
+      const next = form.querySelector("#booker-next");
+      next.disabled = true;
       try {
-        const result = await api("/api/public/bookings", {method:"POST", body: JSON.stringify({class_id: Number(classId), occurrence_date: occurrence, name: form.get("name"), email: form.get("email"), phone: form.get("phone") || ""})});
-        document.querySelector("#booking-error").textContent = "";
-        document.querySelector("#booking-result").textContent = t("booking.booked", {code: result.cancel_token, delivery: result.delivery || ""});
-        event.target.reset();
+        const result = await api("/api/public/bookings", {method:"POST", body: JSON.stringify({class_id: Number(classId), occurrence_date: occurrence, name: fields.get("name"), email: fields.get("email"), phone: fields.get("phone") || ""})});
+        const message = t("booking.booked", {code: result.cancel_token, delivery: result.delivery || ""});
+        form.querySelector("#booking-result").textContent = message;
+        form.dataset.step = "done";
+        form.querySelectorAll(".stepper li").forEach((item) => { item.dataset.state = "done"; item.removeAttribute("aria-current"); });
+        form.querySelectorAll(".step").forEach((panel) => { panel.hidden = true; });
+        const success = form.querySelector("#booking-success");
+        success.hidden = false;
+        success.innerHTML = `<div class="success-mark">${icon("check", 3)}${confetti()}</div><h3>${esc(t("booking.successTitle"))}</h3><p>${esc(message)}</p><button class="button rim" type="button" id="book-another">${esc(t("booking.another"))}</button>`;
+        success.querySelector("#book-another").addEventListener("click", () => loadPublicBooking());
+        success.scrollIntoView({block: "center", behavior: "smooth"});
       } catch (err) {
-        document.querySelector("#booking-error").textContent = err.message;
+        next.disabled = false;
+        errorBox.textContent = err.message;
       }
     });
+    picked = `${days[0].slots[0].class_id}|${days[0].slots[0].occurrence_date}`;
+    form.querySelector("#slot-input").value = picked;
+    paintTimes(days[0].date);
+    paintSummary();
+    showStep(1);
   } catch (err) {
-    box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><p class="error">${esc(err.message)}</p>`;
+    copy.textContent = "";
+    body.innerHTML = `<p class="error">${esc(err.message)}</p>`;
   }
 }
 
@@ -257,15 +548,42 @@ function setupView() {
   });
 }
 
+const NAV_SECTIONS = () => [
+  [t("nav.sectionDaily"), ["mfa", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
+  [t("nav.sectionTeam"), ["roster", "attendance", "notes", "log", "enquiries"]],
+  [t("nav.sectionBusiness"), ["notices", "finance", "settings", "audit"]],
+];
+const navCollapsed = () => document.body.classList.contains("nav-collapsed");
+function setNavCollapsed(value) {
+  document.body.classList.toggle("nav-collapsed", value);
+  try { localStorage.setItem("kit-nav", value ? "collapsed" : "open"); } catch (_) { /* private mode */ }
+  const button = app.querySelector("[data-collapse]");
+  if (button) {
+    const text = value ? t("nav.expand") : t("nav.collapse");
+    button.setAttribute("aria-label", text);
+    button.setAttribute("aria-expanded", String(!value));
+    button.dataset.tip = text;
+    button.querySelector(".menu-label").textContent = text;
+  }
+}
+try { if (localStorage.getItem("kit-nav") === "collapsed") document.body.classList.add("nav-collapsed"); } catch (_) { /* private mode */ }
+
 function shell(title, inner) {
   const role = state.session.user.role;
   document.body.dataset.role = role;
   const items = navItems();
   const tabs = TAB_BAR[role] || TAB_BAR.family;
   const today = new Intl.DateTimeFormat(i18n.locale(), {dateStyle: "full", timeZone: activeZone()}).format(new Date());
-  const buttons = items.map(([id, name]) => `<button type="button" data-view="${id}" ${tabs.includes(id) || items.length === 1 ? "data-primary" : ""} aria-current="${state.view===id ? "page" : "false"}">${icon(id)}<span class="menu-label">${esc(name)}</span></button>`).join("");
+  const button = ([id, name]) => `<button type="button" data-view="${id}" data-tip="${esc(name)}" ${tabs.includes(id) || items.length === 1 ? "data-primary" : ""} aria-current="${state.view===id ? "page" : "false"}">${icon(id)}<span class="menu-label">${esc(name)}</span></button>`;
+  const groups = NAV_SECTIONS().map(([heading, ids], index) => {
+    const found = items.filter(([id]) => ids.includes(id));
+    if (!found.length) return "";
+    const name = role === "family" && index === 2 ? t("nav.sectionAccount") : heading;
+    return `<div class="menu-group"><p class="menu-section">${esc(name)}</p>${found.map(button).join("")}</div>`;
+  }).join("");
   const more = items.length > 1 ? `<button type="button" data-more aria-haspopup="dialog">${icon("more")}<span class="menu-label">${esc(t("nav.more"))}</span></button>` : "";
-  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}">${buttons}${more}</nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1></div><p class="today">${esc(today)}</p></div><div class="view-body">${inner}</div></section></div>`;
+  const collapseText = navCollapsed() ? t("nav.expand") : t("nav.collapse");
+  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}"><div class="menu-scroll">${groups}</div>${more}<button type="button" class="menu-collapse" data-collapse data-tip="${esc(collapseText)}" aria-label="${esc(collapseText)}" aria-expanded="${!navCollapsed()}">${icon("panel")}<span class="menu-label">${esc(collapseText)}</span></button></nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1></div><p class="today">${icon("schedule")}<span>${esc(today)}</span></p></div><div class="view-body">${inner}</div></section></div>`;
 }
 
 /** Give every table cell its column name so phones can show rows as cards. */
@@ -305,16 +623,19 @@ async function render() {
   state.lastView = state.view;
   app.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => go(button.dataset.view)));
   app.querySelector("[data-more]")?.addEventListener("click", () => palette.open());
+  app.querySelector("[data-collapse]")?.addEventListener("click", () => setNavCollapsed(!navCollapsed()));
+  if (state.view !== "home") refreshNotify();
 }
 
 const METRIC_ICONS = ["wallet", "alert", "trend", "people", "schedule", "finance", "notices", "enquiries"];
-function metricCard(item, index) {
+function metricCard(item, index, extra = "") {
+  if (!item) return "";
   const value = item.kind === "money" ? money(item.value) : numberFormat(item.value);
   const art = item.alert ? "alert" : (item.icon || METRIC_ICONS[index] || "sparkle");
-  return `<article class="metric ${item.kind === "money" ? "money" : ""} ${item.alert ? "alert" : ""}"><div class="metric-top"><span>${esc(item.label)}</span><i class="metric-icon">${icon(art)}</i></div><strong>${esc(value)}</strong>${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : ""}</article>`;
+  return `<article class="metric ${item.kind === "money" ? "money" : ""} ${item.alert ? "alert" : ""} ${extra}"><div class="metric-top"><i class="metric-icon">${icon(art)}</i><span>${esc(item.label)}</span></div><strong>${esc(value)}</strong>${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : ""}</article>`;
 }
 
-function revenuePanel(weeks) {
+function revenuePanel(weeks, month) {
   if (!weeks?.length) return "";
   const values = weeks.map((week) => week.cents);
   const total = values.reduce((sum, value) => sum + value, 0);
@@ -324,13 +645,38 @@ function revenuePanel(weeks) {
   const change = before ? Math.round(((recent - before) / before) * 100) : null;
   const short = new Intl.DateTimeFormat(i18n.locale(), {day: "numeric", month: "short", timeZone: "UTC"});
   const labels = weeks.map((week) => { const [y, m, d] = week.start.split("-").map(Number); return esc(short.format(new Date(Date.UTC(y, m - 1, d)))); });
-  const delta = change === null ? "" : `<span class="delta ${change < 0 ? "down" : ""}">${change < 0 ? "↓" : "↑"} ${esc(new Intl.NumberFormat(i18n.locale(), {maximumFractionDigits: 0}).format(Math.abs(change)))}%</span> <span class="micro">${esc(t("home.trendVs", {weeks: half}))}</span>`;
-  return `<section class="panel trend-card" aria-labelledby="trend-title"><div class="trend-head"><div><p class="eyebrow">${esc(t("home.revenueTrend"))}</p><h2 id="trend-title" class="visually-hidden">${esc(t("home.revenueTrend"))}</h2><p class="trend-total">${esc(money(total))}</p></div><div>${delta}</div></div>${areaChart(values, labels, esc(t("home.revenueTrend")))}</section>`;
+  const delta = change === null ? "" : `<span class="delta ${change < 0 ? "down" : ""}">${icon("trend", 2)}${change < 0 ? "−" : "+"}${esc(new Intl.NumberFormat(i18n.locale(), {maximumFractionDigits: 0}).format(Math.abs(change)))}%</span><span class="micro">${esc(t("home.trendVs", {weeks: half}))}</span>`;
+  const side = month ? `<div class="hero-side"><span>${esc(month.label)}</span><b>${esc(money(month.value))}</b></div>` : "";
+  return `<section class="card b-hero trend-card" aria-labelledby="trend-title"><div class="trend-head"><div><p class="eyebrow">${esc(t("home.revenueTrend"))}</p><h2 id="trend-title" class="visually-hidden">${esc(t("home.revenueTrend"))}</h2><p class="trend-total">${esc(money(total))}</p><p class="trend-delta">${delta}</p></div>${side}</div>${areaChart(values, labels, esc(t("home.revenueTrend")))}</section>`;
+}
+
+/** Up next: the coming open times with who is enrolled, as a timeline. */
+function upNextPanel(times, enrolments, cls = "") {
+  const zone = activeZone();
+  const fmt = (slot, opts) => new Intl.DateTimeFormat(i18n.locale(), {...opts, timeZone: zone}).format(new Date(slot.starts_at));
+  const byClass = {};
+  enrolments.filter((row) => row.status === "confirmed").forEach((row) => {
+    (byClass[row.class_id] ||= []).push({initials: initials(row.first_name, row.last_name), name: `${row.first_name || ""} ${row.last_name || ""}`.trim(), tone: (Number(row.participant_id) || 0) % 6});
+  });
+  const rows = [...times].filter((slot) => slot.starts_at).sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at))).slice(0, 5).map((slot, index) => {
+    const booked = Math.max(0, (Number(slot.capacity) || 0) - (Number(slot.remaining) || 0));
+    return `<li class="tl-item ${index === 0 ? "next" : ""}"><time datetime="${esc(slot.starts_at)}"><b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}))}</b><small>${esc(fmt(slot, {weekday: "short", day: "numeric"}))}</small></time><span class="tl-dot" aria-hidden="true"></span><div class="tl-body"><b>${esc(slot.title)}</b><span class="micro">${esc(t("home.booked", {count: booked}))} · ${esc(t("booking.openCount", {count: slot.remaining}))}</span></div>${avatarStack(byClass[slot.class_id] || [], esc)}</li>`;
+  }).join("");
+  return `<section class="card b-next ${cls}" aria-labelledby="next-title"><div class="card-head"><h2 id="next-title"><span class="card-icon">${icon("clock")}</span>${esc(t("home.upNext"))}</h2><button class="button ghost" type="button" data-view="schedule">${esc(t("nav.schedule"))}${icon("arrow")}</button></div>${rows ? `<ol class="timeline">${rows}</ol>` : empty("booking.none")}</section>`;
+}
+
+function shortcutsPanel(items, cls = "") {
+  return `<section class="card b-actions ${cls}" aria-labelledby="shortcut-title"><div class="card-head"><h2 id="shortcut-title"><span class="card-icon">${icon("bolt")}</span>${esc(t("home.shortcuts"))}</h2></div><div class="shortcut-grid">${items.map(([view, name]) => `<button class="shortcut" type="button" data-view="${view}"><span class="shortcut-icon">${icon(view)}</span><span>${esc(name)}</span></button>`).join("")}</div></section>`;
 }
 
 async function homeView() {
   const me = state.session.user;
-  const data = await api("/api/dashboard");
+  const [data, open, enrolled] = await Promise.all([
+    api("/api/dashboard"),
+    api("/api/open-times").catch(() => ({times: []})),
+    api("/api/enrolments").catch(() => ({enrolments: []})),
+  ]);
+  noteMetrics(data.metrics);
   let alerts = "";
   if (me.role === "family") {
     try {
@@ -340,13 +686,20 @@ async function homeView() {
       if (intake.required && !intake.submitted) alerts += `<p class="warn">${esc(t("home.intakeRequired"))}</p>`;
     } catch (_) { /* home still renders when a side panel is unavailable */ }
   }
-  const icons = me.role === "family" ? ["people", "enrolments", "clock", "wallet"] : me.role === "staff" ? ["schedule", "roster", "clock"] : METRIC_ICONS;
-  const metrics = data.metrics.map((item, index) => metricCard({...item, icon: icons[index]}, index)).join("");
-  const card = (art, title, body, action = "") => `<article class="card"><h3><span class="card-icon">${icon(art)}</span>${esc(title)}</h3><p>${esc(body)}</p>${action}</article>`;
-  const cards = me.role === "family"
-    ? `<div class="grid grid-2">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button" type="button" data-view="enrolments">${esc(t("booking.book"))}${icon("arrow")}</button>`)}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button secondary" type="button" data-view="finance">${esc(t("nav.invoices"))}</button>`)}</div>`
-    : `<div class="grid">${card("enrolments", t("home.bookingsTitle"), t("home.bookingsBody"))}${card("credits", t("home.creditsTitle"), t("home.creditsBody"))}${card("finance", t("home.invoicesTitle"), t("home.invoicesBody"))}</div>`;
-  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}<div class="metric-row">${metrics}</div>${revenuePanel(data.revenue_weeks)}${cards}`);
+  const m = data.metrics;
+  const card = (art, title, body, action = "", cls = "") => `<article class="card ${cls}"><h3><span class="card-icon">${icon(art)}</span>${esc(title)}</h3><p>${esc(body)}</p>${action}</article>`;
+  let bento;
+  if (me.role === "owner" || me.role === "manager") {
+    const stats = [[m[4], "schedule"], [m[5], "finance"], [m[6], "notices"]].map(([item, art]) => item ? `<div class="mini-stat"><i>${icon(art)}</i><span>${esc(item.label)}</span><b>${esc(numberFormat(item.value))}</b></div>` : "").join("");
+    bento = `<div class="bento owner">${revenuePanel(data.revenue_weeks, m[2])}${metricCard(m[0], 0, "b-k1")}${metricCard(m[1], 1, "b-k2")}${metricCard(m[7], 7, "b-k3")}${metricCard(m[3], 3, "b-k4")}${upNextPanel(open.times, enrolled.enrolments)}<section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}">${stats}</section>${shortcutsPanel([["finance", t("nav.invoices")], ["enrolments", t("nav.bookings")], ["people", label("participant_plural")], ["notices", t("nav.notices")], ["enquiries", t("nav.enquiries")], ["settings", t("nav.settings")]])}</div>`;
+  } else if (me.role === "staff") {
+    const icons = ["schedule", "roster", "clock"];
+    bento = `<div class="bento staff">${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`)).join("")}${upNextPanel(open.times, enrolled.enrolments, "wide")}${shortcutsPanel([["schedule", t("nav.schedule")], ["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")]], "wide")}</div>`;
+  } else {
+    const icons = ["people", "enrolments", "clock", "wallet"];
+    bento = `<div class="bento family">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button magic" type="button" data-view="enrolments">${esc(t("booking.title"))}${icon("arrow")}</button>`, "b-feature")}${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`)).join("")}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button rim" type="button" data-view="finance">${esc(t("nav.invoices"))}${icon("arrow")}</button>`, "b-pay")}${upNextPanel(open.times, enrolled.enrolments, "wide")}</div>`;
+  }
+  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}${bento}`);
 }
 
 function mfaView() {
@@ -359,7 +712,8 @@ function mfaView() {
       state.session.mfa_setup_required = false;
       state.session.user.mfa_enabled = true;
       state.view = "home";
-      render();
+      await render();
+      window.scrollTo({top: 0});
     } catch (err) { document.querySelector("#mfa-error").textContent = err.message; }
   });
 }
@@ -883,10 +1237,22 @@ function fillLocales() {
 async function signOut() {
   try { await api("/api/logout", {method:"POST", body:"{}"}); } catch (_) {}
   state.session = null;
+  state.notify = null;
   state.view = "home";
   render();
 }
-document.querySelector("#sign-out").addEventListener("click", signOut);
+document.querySelector("#sign-out").addEventListener("click", () => { closeAccount(); signOut(); });
+document.querySelector("#account-theme").addEventListener("click", () => setTheme(isLight() ? "dark" : "light"));
+document.querySelector("#account-button").addEventListener("click", (event) => {
+  const menu = document.querySelector("#account-menu");
+  const open = menu.hidden;
+  menu.hidden = !open;
+  event.currentTarget.setAttribute("aria-expanded", String(open));
+  if (open) menu.querySelector("button")?.focus();
+});
+document.addEventListener("click", (event) => { if (!event.target.closest("#account")) closeAccount(); });
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !document.querySelector("#account-menu").hidden) { closeAccount(); document.querySelector("#account-button").focus(); } });
+document.querySelector("#notify").addEventListener("click", () => go(state.notify?.view || "messages"));
 document.querySelector("#theme-toggle").addEventListener("click", () => setTheme(isLight() ? "dark" : "light"));
 document.querySelector("#open-palette").addEventListener("click", () => palette.open());
 document.querySelector("#locale-select").addEventListener("change", (event) => {

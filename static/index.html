@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex,nofollow">
   <meta name="description" content="Appointments, clients, staff and invoices in one private portal.">
-  <meta name="theme-color" content="#06070c">
+  <meta name="theme-color" content="#05060a">
   <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
   <title>Client portal</title>
   <script src="/static/boot.js"></script>
@@ -18,13 +18,21 @@
   <a class="skip-link" href="#app">Skip to content</a>
   <header class="topbar">
     <div class="shell nav">
-      <a class="brand" href="/"><img id="brand-logo" alt="" width="34" height="34" src="/static/logo.svg"><span id="brand-name">Client portal</span></a>
+      <a class="brand" href="/"><img id="brand-logo" alt="" width="32" height="32" src="/static/logo.svg"><span id="brand-name">Client portal</span></a>
       <div class="nav-links"><span id="brand-tagline"></span></div>
+      <button class="search-trigger" id="open-palette" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" hidden></button>
       <div class="nav-actions">
-        <button class="search-trigger" id="open-palette" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" hidden></button>
+        <button class="icon-button" id="notify" type="button" hidden></button>
         <button class="icon-button" id="theme-toggle" type="button"></button>
         <label class="locale-picker"><span class="visually-hidden" id="locale-label">Language</span><select id="locale-select" aria-labelledby="locale-label"></select></label>
-        <button class="button secondary" id="sign-out" type="button" hidden>Sign out</button>
+        <div class="account" id="account" hidden>
+          <button class="avatar-button" id="account-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="account-menu"></button>
+          <div class="account-menu" id="account-menu" hidden>
+            <div class="account-head" id="account-head"></div>
+            <button class="menu-item" id="account-theme" type="button"></button>
+            <button class="menu-item" id="sign-out" type="button" hidden>Sign out</button>
+          </div>
+        </div>
       </div>
     </div>
   </header>

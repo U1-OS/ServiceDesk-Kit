@@ -37,6 +37,21 @@ const PATHS = {
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   card: '<rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="M3 10h18M7 15h3"/>',
+  bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M4 4l16 16"/><path d="M10.6 6.1A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a16 16 0 0 1-2.8 3.5M6.5 7.6A15.6 15.6 0 0 0 2.5 12S6 18 12 18c1.6 0 3-.4 4.2-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  mail: '<rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="m4 7.5 8 6 8-6"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+  user: '<circle cx="12" cy="8.5" r="4"/><path d="M4.5 20.5c1-4 4-6 7.5-6s6.5 2 7.5 6"/>',
+  phone: '<path d="M5 4h3.5l1.5 4.5-2 1.5a11 11 0 0 0 6 6l1.5-2 4.5 1.5V19a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/>',
+  back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/><path d="m15.5 10-2 2 2 2"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  play: '<path d="M7 5.5v13l11-6.5z"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  bolt: '<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>',
 };
 
 export function icon(name, width = 1.75) {
@@ -101,12 +116,33 @@ export function areaChart(values, labels, ariaLabel) {
   const area = `${line} L${width},${height} L0,${height} Z`;
   const grid = [0.25, 0.5, 0.75].map((f) => `<path class="grid-line" d="M0,${(height * f).toFixed(0)} H${width}" ${LINE}="currentColor" ${LINE}-width="1" vector-effect="non-scaling-${LINE}"/>`).join("");
   const ticks = labels.map((text, index) => (index === 0 || index === labels.length - 1 || index === Math.floor(labels.length / 2)) ? `<span>${text}</span>` : "").filter(Boolean).join("");
-  return `<svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${ariaLabel}">
+  const last = pts[pts.length - 1];
+  const dot = `<span class="chart-dot" style="left:${(last[0] / width * 100).toFixed(2)}%;top:${(last[1] / height * 100).toFixed(2)}%"></span>`;
+  return `<div class="chart-wrap"><svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${ariaLabel}">
     <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--primary);stop-opacity:.45"/><stop offset=".6" style="stop-color:var(--accent);stop-opacity:.10"/><stop offset="1" style="stop-color:var(--accent);stop-opacity:0"/></linearGradient>
     <linearGradient id="${id}l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" style="stop-color:var(--primary)"/><stop offset="1" style="stop-color:var(--accent)"/></linearGradient></defs>
     ${grid}<path d="${area}" fill="url(#${id})"/>
     <path d="${line}" fill="none" ${LINE}="url(#${id}l)" ${LINE}-width="2.5" ${LINE}-linecap="round" vector-effect="non-scaling-${LINE}"/>
-  </svg><div class="chart-axis">${ticks}</div>`;
+  </svg>${dot}</div><div class="chart-axis">${ticks}</div>`;
+}
+
+/** Initials for an avatar, from a name. */
+export function initials(first = "", last = "") {
+  const a = String(first || "").trim(), b = String(last || "").trim();
+  return ((a[0] || "") + (b[0] || (a[1] || ""))).toUpperCase();
+}
+
+/** Avatar stack: up to four circles, then +N. */
+export function avatarStack(people, esc) {
+  if (!people.length) return "";
+  const shown = people.slice(0, 4).map((person, index) => `<span class="avatar" data-tone="${(person.tone ?? index) % 6}" title="${esc(person.name)}">${esc(person.initials)}</span>`).join("");
+  const extra = people.length > 4 ? `<span class="avatar more">+${people.length - 4}</span>` : "";
+  return `<span class="avatars" aria-hidden="true">${shown}${extra}</span>`;
+}
+
+/** Celebration burst: CSS confetti pieces (skipped by the reduced-motion rule). */
+export function confetti(count = 28) {
+  return `<span class="confetti" aria-hidden="true">${Array.from({length: count}, (_, i) => `<i style="--x:${(Math.cos(i * 2.39) * (60 + (i * 37) % 120)).toFixed(0)}px;--y:${(-80 - (i * 53) % 140).toFixed(0)}px;--r:${(i * 47) % 360}deg;--d:${(i % 7) * 30}ms;--c:${i % 4}"></i>`).join("")}</span>`;
 }
 
 export function skeleton() {

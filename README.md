@@ -66,11 +66,15 @@ The script does nothing if any account already exists, and it refuses `KIT_ENV=p
 
 ## Look and feel
 
-The portal ships dark-first with a full light mode (the sun / moon button in the top bar, remembered per device). Glass cards, a soft aurora background, big KPI numbers with trend lines, a 12-week received chart on the owner home, and a Cmd/Ctrl+K menu to jump to any page, switch language or theme. On phones the main pages sit on a floating tab bar with safe-area insets; everything else is under More.
+The portal ships dark-first with a full light mode (the sun / moon button, remembered per device).
+
+- **Public page:** a landing hero with a large headline, a glowing orb and grid floor that follow the pointer slightly, a decorative live preview of the dashboard, and a frosted sign-in card (floating labels, show password, the authenticator code tucked behind a link). In demo mode a Try the demo button opens a dialog with the three roles.
+- **Booking:** three steps (time, details, confirm). Pick a day on a scrollable strip, pick a time chip, then confirm. On phones the summary becomes a sticky confirm bar, and a booked time ends with a check mark and a small confetti burst.
+- **Dashboard:** a bento layout with a large 12-week received chart, KPI tiles, an Up next timeline with who is booked, and shortcuts. The sidebar is grouped into sections and can collapse to icons. The top bar has Cmd/Ctrl+K search, a notification bell for things that need attention, and an account menu. On phones the main pages sit on a floating tab bar; everything else is under More.
 
 - Everything is plain CSS and JavaScript: `static/theme.css` (tokens and components), `static/kit.css` (layout), `static/ui.js` (icons, charts, the quick-jump menu). No framework and no CDN.
 - Fonts are bundled in `static/fonts/` (Inter and Space Grotesk, SIL Open Font Licence, licence files alongside), subset to Latin and served with `font-display: swap`. Chinese text uses the system font.
-- Motion respects `prefers-reduced-motion`. Printed invoices and receipts stay white.
+- Motion is short (150-250 ms) and decorative. With `prefers-reduced-motion` it is switched off, including the confetti and the pointer parallax. Printed invoices and receipts stay white.
 
 ## Configuration
 
