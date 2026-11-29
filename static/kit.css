@@ -148,15 +148,18 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .nav-links { display: none; }
   .brand { min-width: 0; }
   .brand span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .workspace { grid-template-columns: minmax(0, 1fr); padding-bottom: 108px; }
+  .workspace { grid-template-columns: minmax(0, 1fr); padding-bottom: 0; }
   .workspace > * { min-width: 0; }
   .login-layout { grid-template-columns: minmax(0, 1fr); }
   .panel, .field, form, .card { min-width: 0; max-width: 100%; }
   .input, .textarea, select { min-width: 0; max-width: 100%; }
+  /* Sticky after the content (not fixed over it): pinned to the bottom while you
+     scroll, and it can never cover the last card. */
   .menu {
-    position: fixed;
-    inset-inline: 0;
+    order: 2;
+    position: sticky;
     bottom: 0;
+    margin-inline: -12px;
     z-index: 15;
     display: flex;
     gap: var(--space-2);
@@ -172,5 +175,32 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .table { display: block; width: 100%; max-width: 100%; overflow-x: auto; }
   .slot { flex-direction: column; align-items: stretch; }
   .slot .button, .row-actions .button, .row-actions .button.secondary, .row-actions .button.ghost, .row-actions .button.danger { width: 100%; }
-  .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .footer { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+}
+
+/* Money, invoices and payments */
+.metric.money strong { font-size: clamp(1.25rem, 4vw, 1.75rem); }
+.metric.alert { border-top-color: var(--danger, #b42318); }
+.metric.alert strong { color: var(--danger, #b42318); }
+.pill[data-status="paid"], .pill[data-status="sent"] { background: var(--success-bg); color: var(--success); }
+.pill[data-status="partial"], .pill[data-status="unpaid"] { background: var(--warning-bg); color: var(--warning); }
+.pill[data-status="overdue"], .pill[data-status="failed"] { background: color-mix(in srgb, #b42318 14%, var(--surface)); color: #b42318; }
+.pill[data-status="void"], .pill[data-status="skipped"] { background: var(--surface-2); color: var(--muted); }
+.line-grid { display: grid; gap: var(--space-2); }
+.line-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(64px, 1fr) minmax(90px, 1.2fr) auto auto; gap: var(--space-2); align-items: end; }
+.line-row .check { display: flex; gap: 6px; align-items: center; padding-bottom: 10px; white-space: nowrap; }
+.preview-total { font-size: var(--text-lg, 1.25rem); font-weight: 750; font-variant-numeric: tabular-nums; }
+.status-grid { display: grid; gap: var(--space-2); grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: var(--space-3) 0; }
+.status-grid > div { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.status-grid strong { display: block; font-size: 1.1rem; }
+.ok { color: var(--success); font-weight: 700; }
+.off { color: var(--muted); font-weight: 700; }
+dialog.sheet-dialog { border: 0; border-radius: var(--radius); padding: var(--space-5); width: min(440px, calc(100% - 24px)); background: var(--surface); color: var(--ink); box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+dialog.sheet-dialog::backdrop { background: rgba(10, 18, 28, .45); }
+.copy-field { display: flex; gap: var(--space-2); }
+.copy-field .input { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; }
+.reschedule-box { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: end; width: 100%; }
+@media (max-width: 850px) {
+  .line-row { grid-template-columns: 1fr 1fr; }
+  .line-row > :first-child { grid-column: 1 / -1; }
 }

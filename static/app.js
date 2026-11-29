@@ -192,7 +192,7 @@ function shell(title, inner) {
   if (role !== "staff") items.push(["credits", t("nav.credits")]);
   items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
   if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
-  if (role === "family") items.push(["settings", t("nav.settings")]);
+  if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")]);
   if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["audit", t("nav.audit")]);
   if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", t("nav.mfa")]);
   return `<div class="workspace"><nav class="menu" aria-label="Portal">${items.map(([id, name]) => `<button type="button" data-view="${id}" aria-current="${state.view===id ? "page" : "false"}">${esc(name)}</button>`).join("")}</nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1></div></div>${inner}</section></div>`;
@@ -223,7 +223,7 @@ async function homeView() {
       if (intake.required && !intake.submitted) alerts += `<p class="warn">${esc(t("home.intakeRequired"))}</p>`;
     } catch (_) { /* home still renders when a side panel is unavailable */ }
   }
-  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}<div class="metric-row">${data.metrics.map((item) => `<article class="metric"><span>${esc(item.label)}</span><strong>${esc(numberFormat(item.value))}</strong></article>`).join("")}</div><div class="grid"><article class="card"><h3>${esc(t("home.bookingsTitle"))}</h3><p>${esc(t("home.bookingsBody"))}</p></article><article class="card"><h3>${esc(t("home.creditsTitle"))}</h3><p>${esc(t("home.creditsBody"))}</p></article><article class="card"><h3>${esc(t("home.invoicesTitle"))}</h3><p>${esc(t("home.invoicesBody"))}</p></article></div>`);
+  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}<div class="metric-row">${data.metrics.map((item) => `<article class="metric ${item.kind === "money" ? "money" : ""} ${item.alert ? "alert" : ""}"><span>${esc(item.label)}</span><strong>${esc(item.kind === "money" ? money(item.value) : numberFormat(item.value))}</strong></article>`).join("")}</div>${me.role === "family" ? `<div class="grid"><article class="card"><h3>${esc(t("home.clientBookTitle"))}</h3><p>${esc(t("home.clientBookBody"))}</p><button class="button" type="button" data-view="enrolments">${esc(t("booking.book"))}</button></article><article class="card"><h3>${esc(t("home.clientPayTitle"))}</h3><p>${esc(t("home.clientPayBody"))}</p><button class="button secondary" type="button" data-view="finance">${esc(t("nav.invoices"))}</button></article></div>` : `<div class="grid"><article class="card"><h3>${esc(t("home.bookingsTitle"))}</h3><p>${esc(t("home.bookingsBody"))}</p></article><article class="card"><h3>${esc(t("home.creditsTitle"))}</h3><p>${esc(t("home.creditsBody"))}</p></article><article class="card"><h3>${esc(t("home.invoicesTitle"))}</h3><p>${esc(t("home.invoicesBody"))}</p></article></div>`}`);
 }
 
 function mfaView() {
@@ -258,7 +258,7 @@ async function scheduleView() {
 async function enrolmentView() {
   const family = state.session.user.role === "family";
   const [people, classes, enrolments, waiting, dated, openTimes] = await Promise.all([api("/api/participants"), api("/api/classes"), api("/api/enrolments"), api("/api/waitlist"), api("/api/bookings"), api("/api/open-times")]);
-  const visitRows = dated.bookings.map((row) => `<article class="slot"><div><strong>${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(formatWhen(row))}</p>${pill(row.status)}</div><div class="row-actions">${row.status==="booked" ? `<button class="button secondary" type="button" data-cancel-booking="${row.id}">${esc(t("booking.cancel"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button" type="button" data-attend="${row.id}">${esc(t("booking.attended"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button danger" type="button" data-noshow="${row.id}">${esc(t("booking.noShow"))}</button>` : ""}${row.payment_url ? `<a class="button ghost" href="${esc(row.payment_url)}">${esc(t("booking.pay"))}</a>` : ""}</div></article>`).join("");
+  const visitRows = dated.bookings.map((row) => `<article class="slot"><div><strong>${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(formatWhen(row))}</p>${pill(row.status)}</div><div class="row-actions">${row.status==="booked" ? `<button class="button secondary" type="button" data-cancel-booking="${row.id}">${esc(t("booking.cancel"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button" type="button" data-attend="${row.id}">${esc(t("booking.attended"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button danger" type="button" data-noshow="${row.id}">${esc(t("booking.noShow"))}</button>` : ""}${row.payment_url ? `<a class="button ghost" href="${esc(row.payment_url)}">${esc(t("booking.pay"))}</a>` : ""}${row.status==="booked" && state.session.user.role !== "staff" ? `<button class="button ghost" type="button" data-reschedule="${row.id}">${esc(t("booking.reschedule"))}</button>` : ""}${row.status==="booked" ? `<a class="button ghost" href="/api/bookings/${row.id}/ics">${esc(t("calendar.add"))}</a>` : ""}${isManager() && row.status==="booked" ? `<button class="button ghost" type="button" data-deposit="${row.id}">${esc(t("payments.deposit"))}</button>` : ""}${isManager() && row.family_id && (row.status==="no_show" || row.status==="cancelled") ? `<button class="button ghost danger" type="button" data-fee="${row.status==="no_show" ? "no_show" : "late_cancel"}|${row.id}">${esc(row.status==="no_show" ? t("fees.noShow") : t("fees.lateCancel"))}</button>` : ""}</div></article>`).join("");
   const slots = openTimes.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}">${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}</option>`).join("");
   app.innerHTML = shell(t("nav.bookings"), `<div class="panel"><h2>${esc(t("booking.openTimes"))}</h2><p>${esc(openTimes.policy.cancellation_policy || "")} ${esc(t("booking.cancelWindow", {hours: openTimes.policy.cancel_window_hours}))}</p>
     <h2>${esc(t("booking.dated"))}</h2><div class="slot-list">${visitRows || empty("booking.datedNone")}</div>
@@ -285,6 +285,26 @@ async function enrolmentView() {
   app.querySelectorAll("[data-cancel-booking]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/bookings/${button.dataset.cancelBooking}/cancel`, {method:"POST", body:"{}"}); render(); }));
   app.querySelectorAll("[data-attend]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/bookings/${button.dataset.attend}/attend`, {method:"POST", body:"{}"}); render(); }));
   app.querySelectorAll("[data-noshow]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/bookings/${button.dataset.noshow}/no-show`, {method:"POST", body:"{}"}); render(); }));
+  app.querySelectorAll("[data-reschedule]").forEach((button) => button.addEventListener("click", () => {
+    const box = button.closest(".row-actions");
+    box.innerHTML = `<div class="reschedule-box"><label class="field">${esc(t("booking.newTime"))}<select class="input" name="slot">${slots}</select></label><button class="button" type="button" data-move>${esc(t("booking.move"))}</button><button class="button secondary" type="button" data-keep>${esc(t("common.cancel"))}</button><p class="error" role="alert"></p></div>`;
+    box.querySelector("[data-keep]").addEventListener("click", () => render());
+    box.querySelector("[data-move]").addEventListener("click", async () => {
+      const [classId, occurrence] = String(box.querySelector("select").value || "").split("|");
+      try { await api(`/api/bookings/${button.dataset.reschedule}/reschedule`, {method: "POST", body: JSON.stringify({class_id: Number(classId), occurrence_date: occurrence})}); render(); }
+      catch (err) { box.querySelector(".error").textContent = err.message; }
+    });
+  }));
+  app.querySelectorAll("[data-deposit]").forEach((button) => button.addEventListener("click", () => {
+    const methods = ["bank", "cash", "card", "link", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+    openDialog(`<h2>${esc(t("payments.deposit"))}</h2><label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" required></label><label class="field">${esc(t("invoice.method"))}<select class="input" name="method">${methods}</select></label><label class="field">${esc(t("invoice.referenceLabel"))}<input class="input" name="reference"></label>`,
+      async (data) => { await api(`/api/bookings/${button.dataset.deposit}/deposit`, {method: "POST", body: JSON.stringify({amount_cents: toCents(data.get("amount")), method: data.get("method"), reference: data.get("reference") || ""})}); });
+  }));
+  app.querySelectorAll("[data-fee]").forEach((button) => button.addEventListener("click", async () => {
+    const [fee, id] = button.dataset.fee.split("|");
+    try { await api(`/api/bookings/${id}/fee`, {method: "POST", body: JSON.stringify({fee})}); window.alert(t("fees.drafted")); state.view = "finance"; render(); }
+    catch (err) { window.alert(err.message); }
+  }));
 }
 
 async function creditsView() {
@@ -436,25 +456,211 @@ async function noticeView() {
   app.querySelectorAll("[data-approve-notice]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/notices/${button.dataset.approveNotice}/approve`, {method:"POST", body:"{}"}); render(); }));
 }
 
-async function financeView() {
-  const data = await api("/api/invoices");
-  app.innerHTML = shell(t("nav.invoices"), `<div class="panel"><p>${esc(state.config.xero_enabled ? t("finance.on") : t("finance.off"))} ${esc(t("finance.tax", {tax: state.config.tax_label || t("settings.taxLabel")}))}</p>
-    <table class="table"><thead><tr><th>${esc(t("finance.description"))}</th><th>${esc(t("finance.amount"))}</th><th>${esc(t("common.status"))}</th><th></th></tr></thead><tbody>${data.invoices.map((invoice) => `<tr><td>${esc(invoice.description)}</td><td>${cash(invoice.amount_cents)}</td><td>${pill(invoice.status)}</td><td class="row-actions">${invoice.status==="draft" ? `<button class="button" type="button" data-approve-invoice="${invoice.id}">${esc(t("finance.approve"))}</button>` : ""}${invoice.status==="approved" ? `<button class="button" type="button" data-send-invoice="${invoice.id}">${esc(t("finance.send"))}</button>` : ""}${invoice.payment_url ? `<a class="button ghost" href="${esc(invoice.payment_url)}">${esc(t("booking.pay"))}</a>` : ""}${data.payments_enabled && state.session.user.role!=="family" ? `<button class="button ghost" type="button" data-pay-link="${invoice.id}">${esc(t("finance.attach"))}</button>` : ""}</td></tr>`).join("")}</tbody></table>
-    ${state.session.user.role==="family" ? "" : `<form id="invoice-form"><label class="field">${esc(t("credits.familyId"))}<input class="input" name="family_id" type="number" required></label><label class="field">${esc(t("finance.description"))}<input class="input" name="description" required></label><label class="field">${esc(t("finance.cents"))}<input class="input" name="amount_cents" type="number" required></label><button class="button" type="submit">${esc(t("finance.draft"))}</button></form>`}</div>`);
-  app.querySelector("#invoice-form")?.addEventListener("submit", async (event) => {
+const toCents = (value) => Math.round((Number(String(value ?? "").replace(/,/g, "")) || 0) * 100);
+const centsToInput = (cents) => ((Number(cents) || 0) / 100).toFixed(2);
+const isOwner = () => state.session?.user?.role === "owner";
+const isManager = () => ["owner", "manager"].includes(state.session?.user?.role);
+
+function openDialog(html, onSubmit) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "sheet-dialog";
+  dialog.innerHTML = `<form method="dialog" class="stack">${html}<p class="error" role="alert" data-dialog-error></p><div class="row-actions"><button class="button" type="submit" value="ok">${esc(t("common.save"))}</button><button class="button secondary" type="button" data-dialog-cancel>${esc(t("common.cancel"))}</button></div></form>`;
+  document.body.appendChild(dialog);
+  const close = () => { dialog.close(); dialog.remove(); };
+  dialog.querySelector("[data-dialog-cancel]").addEventListener("click", close);
+  dialog.querySelector("form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.target));
-    await api("/api/invoices", {method:"POST", body: JSON.stringify({family_id: Number(data.family_id), description: data.description, amount_cents: Number(data.amount_cents)})});
-    render();
+    try { await onSubmit(new FormData(event.target)); close(); render(); }
+    catch (err) { dialog.querySelector("[data-dialog-error]").textContent = err.message; }
   });
-  app.querySelectorAll("[data-approve-invoice]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/invoices/${button.dataset.approveInvoice}/approve`, {method:"POST", body:"{}"}); render(); }));
-  app.querySelectorAll("[data-send-invoice]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/invoices/${button.dataset.sendInvoice}/send`, {method:"POST", body:"{}"}); render(); }));
-  app.querySelectorAll("[data-pay-link]").forEach((button) => button.addEventListener("click", async () => {
+  dialog.showModal();
+}
+
+function paymentDialog(invoice) {
+  const today = new Date().toISOString().slice(0, 10);
+  const methods = ["bank", "cash", "card", "link", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+  openDialog(`<h2>${esc(t("payments.record"))}</h2><p>${esc(invoice.number || "")} · ${esc(t("invoice.balance"))} ${esc(money(invoice.balance_cents))}</p>
+    <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" value="${esc(centsToInput(invoice.balance_cents))}" required></label>
+    <label class="field">${esc(t("invoice.method"))}<select class="input" name="method">${methods}</select></label>
+    <label class="field">${esc(t("payments.date"))}<input class="input" name="received_on" type="date" value="${today}"></label>
+    <label class="field">${esc(t("invoice.referenceLabel"))}<input class="input" name="reference" maxlength="120"></label>
+    <label class="field"><span>${esc(t("payments.isRefund"))}</span><input type="checkbox" name="refund"></label>`,
+  async (data) => {
+    await api(`/api/invoices/${invoice.id}/payments`, {method: "POST", body: JSON.stringify({
+      amount_cents: toCents(data.get("amount")), method: data.get("method"), reference: data.get("reference") || "",
+      received_on: data.get("received_on") || "", kind: data.get("refund") === "on" ? "refund" : "payment"})});
+  });
+}
+
+function lineRow(index, taxOn) {
+  return `<div class="line-row" data-line="${index}"><label class="field">${esc(t("finance.description"))}<input class="input" name="desc" required></label><label class="field">${esc(t("invoice.qty"))}<input class="input" name="qty" inputmode="decimal" value="1"></label><label class="field">${esc(t("invoice.unit"))}<input class="input" name="unit" inputmode="decimal" placeholder="0.00" required></label>${taxOn ? `<label class="check"><input type="checkbox" name="taxable" checked> ${esc(state.config.tax_label || "GST")}</label>` : "<span></span>"}<button class="button ghost" type="button" data-remove-line aria-label="${esc(t("invoice.removeLine"))}">×</button></div>`;
+}
+
+async function financeView() {
+  const manage = isManager();
+  if (!manage) return clientInvoicesView();
+  const [data, clients, taxCfg, payments] = await Promise.all([api("/api/invoices"), api("/api/clients"), api("/api/tax-settings"), api("/api/payments")]);
+  const summary = data.summary || {};
+  const taxOn = taxCfg.tax_registered && taxCfg.tax_rate_bp > 0;
+  const clientName = (row) => `${row.client_first_name || ""} ${row.client_last_name || ""}`.trim();
+  const rows = data.invoices.map((invoice) => {
+    const status = invoice.payment_status;
+    const actions = [
+      `<a class="button ghost" href="/invoices/${invoice.id}/print" target="_blank" rel="noopener">${esc(t("invoice.view"))}</a>`,
+      status === "draft" ? `<button class="button" type="button" data-approve-invoice="${invoice.id}">${esc(t("finance.approve"))}</button>` : "",
+      invoice.status === "approved" && status !== "void" ? `<button class="button" type="button" data-send-invoice="${invoice.id}">${esc(t("finance.send"))}</button>` : "",
+      ["unpaid", "partial", "overdue"].includes(status) ? `<button class="button secondary" type="button" data-pay="${invoice.id}">${esc(t("payments.record"))}</button>` : "",
+      data.payments_enabled && status !== "void" ? `<button class="button ghost" type="button" data-pay-link="${invoice.id}">${esc(t("finance.attach"))}</button>` : "",
+      status !== "void" && !invoice.paid_cents ? `<button class="button ghost danger" type="button" data-void="${invoice.id}">${esc(t("invoice.void"))}</button>` : "",
+    ].join("");
+    return `<tr><td><strong>${esc(invoice.number || t("invoice.noNumber"))}</strong><br><span class="micro">${esc(invoice.description)}</span></td><td>${esc(clientName(invoice))}</td><td>${cash(invoice.amount_cents)}</td><td>${cash(invoice.balance_cents)}</td><td>${pill(status)}</td><td>${esc(invoice.due_date ? formatDay(invoice.due_date) : "—")}</td><td class="row-actions">${actions}</td></tr>`;
+  }).join("");
+  const options = clients.clients.map((c) => `<option value="${c.id}">${esc(`${c.first_name} ${c.last_name}`.trim())} · ${esc(c.email)}</option>`).join("");
+  const paymentRows = payments.payments.slice(0, 20).map((p) => `<tr><td>${esc(formatDay(p.received_on))}</td><td>${esc(`${p.first_name || ""} ${p.last_name || ""}`.trim())}</td><td>${pill(p.kind)} ${esc(t(`status.${p.method}`))}</td><td>${cash(p.kind === "refund" ? -p.amount_cents : p.amount_cents)}</td><td>${esc(p.invoice_number || "")}</td><td class="row-actions"><a class="button ghost" href="/receipts/${p.id}/print" target="_blank" rel="noopener">${esc(t("invoice.receipt"))}</a>${p.voided_at ? pill("void") : `<button class="button ghost danger" type="button" data-void-payment="${p.id}">${esc(t("invoice.void"))}</button>`}</td></tr>`).join("");
+  app.innerHTML = shell(t("nav.invoices"), `<div class="metric-row"><article class="metric money"><span>${esc(t("home.outstanding"))}</span><strong>${esc(money(summary.outstanding_cents))}</strong></article><article class="metric money ${summary.overdue_cents ? "alert" : ""}"><span>${esc(t("home.overdue"))}</span><strong>${esc(money(summary.overdue_cents))}</strong></article><article class="metric money"><span>${esc(t("home.receivedMonth"))}</span><strong>${esc(money(summary.received_month_cents))}</strong></article></div>
+    <div class="panel"><p>${esc(taxOn ? t("finance.taxOn", {tax: taxCfg.tax_label, number: taxCfg.business_number || "—"}) : t("finance.taxOff"))} ${esc(state.config.xero_enabled ? t("finance.on") : t("finance.off"))}</p>
+    <table class="table"><thead><tr><th>${esc(t("invoice.number"))}</th><th>${esc(label("family"))}</th><th>${esc(t("invoice.total"))}</th><th>${esc(t("invoice.balance"))}</th><th>${esc(t("common.status"))}</th><th>${esc(t("invoice.due"))}</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="7">${empty("finance.none")}</td></tr>`}</tbody></table></div>
+    <form id="invoice-form" class="panel"><h2>${esc(t("finance.newInvoice"))}</h2>
+      <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${options}</select></label>
+      <div class="line-grid" id="lines">${lineRow(0, taxOn)}</div>
+      <div class="row-actions"><button class="button ghost" type="button" id="add-line">${esc(t("invoice.addLine"))}</button></div>
+      <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="notes" maxlength="1000"></textarea></label>
+      <p class="preview-total" id="invoice-preview" aria-live="polite"></p>
+      <p class="error" id="invoice-error" role="alert"></p><button class="button" type="submit">${esc(t("finance.draft"))}</button></form>
+    <div class="panel"><h2>${esc(t("payments.recent"))}</h2><table class="table"><tbody>${paymentRows || `<tr><td>${empty("payments.none")}</td></tr>`}</tbody></table></div>`);
+  const form = app.querySelector("#invoice-form");
+  const lines = form.querySelector("#lines");
+  const rate = taxOn ? taxCfg.tax_rate_bp / 10000 : 0;
+  const preview = () => {
+    let total = 0, taxable = 0;
+    lines.querySelectorAll(".line-row").forEach((row) => {
+      const amount = Math.round((Number(row.querySelector("[name=qty]").value) || 0) * toCents(row.querySelector("[name=unit]").value));
+      total += amount;
+      if (row.querySelector("[name=taxable]")?.checked) taxable += amount;
+    });
+    let tax = 0;
+    if (rate) tax = taxCfg.prices_include_tax ? Math.round(taxable * rate / (1 + rate)) : Math.round(taxable * rate);
+    const grand = rate && !taxCfg.prices_include_tax ? total + tax : total;
+    form.querySelector("#invoice-preview").textContent = rate ? t("invoice.previewTax", {total: money(grand), tax: money(tax), label: taxCfg.tax_label}) : t("invoice.preview", {total: money(grand)});
+  };
+  form.addEventListener("input", preview);
+  form.querySelector("#add-line").addEventListener("click", () => { lines.insertAdjacentHTML("beforeend", lineRow(lines.children.length, taxOn)); });
+  lines.addEventListener("click", (event) => { if (event.target.matches("[data-remove-line]") && lines.children.length > 1) { event.target.closest(".line-row").remove(); preview(); } });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const body = {family_id: Number(form.family_id.value), notes: form.notes.value, lines: [...lines.querySelectorAll(".line-row")].map((row) => ({
+      description: row.querySelector("[name=desc]").value, quantity: Number(row.querySelector("[name=qty]").value) || 1,
+      unit_cents: toCents(row.querySelector("[name=unit]").value), taxable: row.querySelector("[name=taxable]") ? row.querySelector("[name=taxable]").checked : true}))};
+    try { await api("/api/invoices", {method: "POST", body: JSON.stringify(body)}); render(); }
+    catch (err) { form.querySelector("#invoice-error").textContent = err.message; }
+  });
+  const byId = Object.fromEntries(data.invoices.map((row) => [String(row.id), row]));
+  const act = (selector, handler) => app.querySelectorAll(selector).forEach((button) => button.addEventListener("click", async () => {
+    try { await handler(button); } catch (err) { window.alert(err.message); }
+  }));
+  act("[data-approve-invoice]", async (b) => { await api(`/api/invoices/${b.dataset.approveInvoice}/approve`, {method: "POST", body: "{}"}); render(); });
+  act("[data-send-invoice]", async (b) => { const r = await api(`/api/invoices/${b.dataset.sendInvoice}/send`, {method: "POST", body: "{}"}); if (r.delivery) window.alert(r.delivery); render(); });
+  act("[data-void]", async (b) => { if (!window.confirm(t("invoice.voidConfirm"))) return; await api(`/api/invoices/${b.dataset.void}/void`, {method: "POST", body: "{}"}); render(); });
+  act("[data-void-payment]", async (b) => { if (!window.confirm(t("payments.voidConfirm"))) return; await api(`/api/payments/${b.dataset.voidPayment}/void`, {method: "POST", body: "{}"}); render(); });
+  act("[data-pay]", async (b) => paymentDialog(byId[b.dataset.pay]));
+  act("[data-pay-link]", async (b) => {
     const note = window.prompt(t("finance.prompt"));
     if (note === null) return;
-    try { await api(`/api/invoices/${button.dataset.payLink}/payment-link`, {method:"POST", body: JSON.stringify({note})}); render(); }
-    catch (err) { window.alert(err.message); }
+    await api(`/api/invoices/${b.dataset.payLink}/payment-link`, {method: "POST", body: JSON.stringify({note})}); render();
+  });
+}
+
+async function clientInvoicesView() {
+  const data = await api("/api/invoices");
+  const owing = data.invoices.filter((row) => ["unpaid", "partial", "overdue"].includes(row.payment_status)).reduce((sum, row) => sum + row.balance_cents, 0);
+  const cards = data.invoices.map((invoice) => `<article class="slot"><div><strong>${esc(invoice.number || "")}</strong> ${pill(invoice.payment_status)}<p>${esc(invoice.description)}</p><p>${esc(t("invoice.total"))} ${cash(invoice.amount_cents)} · ${esc(t("invoice.balance"))} ${cash(invoice.balance_cents)}${invoice.due_date ? ` · ${esc(t("invoice.due"))} ${esc(formatDay(invoice.due_date))}` : ""}</p>${invoice.payment_note ? `<p class="micro">${esc(invoice.payment_note)}</p>` : ""}</div><div class="row-actions"><a class="button secondary" href="/invoices/${invoice.id}/print" target="_blank" rel="noopener">${esc(t("invoice.view"))}</a>${invoice.payment_url && invoice.balance_cents ? `<a class="button" href="${esc(invoice.payment_url)}" rel="noopener">${esc(t("booking.pay"))}</a>` : ""}</div></article>`).join("");
+  app.innerHTML = shell(t("nav.invoices"), `<div class="metric-row"><article class="metric money ${owing ? "alert" : ""}"><span>${esc(t("home.owing"))}</span><strong>${esc(money(owing))}</strong></article></div><div class="panel"><div class="slot-list">${cards || empty("finance.none")}</div></div>`);
+}
+
+function calendarPanel() {
+  return `<section class="panel" id="calendar-panel"><h2>${esc(t("calendar.title"))}</h2><p>${esc(t("calendar.body"))}</p><div class="copy-field"><input class="input" id="calendar-url" readonly placeholder="${esc(t("calendar.none"))}"><button class="button" type="button" id="calendar-make">${esc(t("calendar.make"))}</button></div><p class="micro">${esc(t("calendar.private"))}</p></section>`;
+}
+
+function bindCalendarPanel() {
+  app.querySelector("#calendar-make")?.addEventListener("click", async () => {
+    const data = await api("/api/calendar-feed", {method: "POST", body: "{}"});
+    const url = data.url.startsWith("/") ? `${location.origin}${data.url}` : data.url;
+    const field = app.querySelector("#calendar-url");
+    field.value = url;
+    field.select();
+    try { await navigator.clipboard.writeText(url); app.querySelector("#calendar-make").textContent = t("calendar.copied"); } catch (_) { /* clipboard may be blocked */ }
+  });
+}
+
+async function businessPanels() {
+  const section = app.querySelector('section[aria-labelledby="view-title"]');
+  if (!section) return;
+  const [cfg, messages, xero] = await Promise.all([api("/api/tax-settings"), api("/api/messaging"), api("/api/xero/status")]);
+  const on = (value) => value ? `<span class="ok">${esc(t("settings.ready"))}</span>` : `<span class="off">${esc(t("settings.notSet"))}</span>`;
+  const check = (name, value) => `<input type="checkbox" name="${name}" ${value ? "checked" : ""}>`;
+  const html = `
+  <form id="tax-form" class="panel"><h2>${esc(t("tax.title"))}</h2><p>${esc(t("tax.body"))}</p>
+    <label class="field"><span>${esc(t("tax.registered", {tax: cfg.tax_label}))}</span>${check("tax_registered", cfg.tax_registered)}</label>
+    <label class="field">${esc(t("tax.rate", {tax: cfg.tax_label}))}<input class="input" name="tax_rate" inputmode="decimal" value="${esc(cfg.tax_rate_bp / 100)}"></label>
+    <label class="field"><span>${esc(t("tax.inclusive", {tax: cfg.tax_label}))}</span>${check("prices_include_tax", cfg.prices_include_tax)}</label>
+    <label class="field">${esc(cfg.business_number_label)}<input class="input" name="business_number" value="${esc(cfg.business_number)}" autocomplete="off"></label>
+    ${cfg.abn_valid === false ? `<p class="warn">${esc(t("error.abnInvalid"))}</p>` : ""}
+    <label class="field">${esc(t("tax.legalName"))}<input class="input" name="legal_name" value="${esc(cfg.legal_name)}"></label>
+    <label class="field">${esc(t("tax.address"))}<input class="input" name="business_address" value="${esc(cfg.business_address)}"></label>
+    <label class="field">${esc(t("tax.prefix"))}<input class="input" name="invoice_prefix" value="${esc(cfg.invoice_prefix)}" maxlength="12"></label>
+    <label class="field">${esc(t("tax.terms"))}<input class="input" name="payment_terms_days" type="number" min="0" max="365" value="${esc(cfg.payment_terms_days)}"></label>
+    <label class="field">${esc(t("tax.bank"))}<textarea class="textarea" name="bank_details">${esc(cfg.bank_details)}</textarea></label>
+    <label class="field">${esc(t("tax.footer"))}<input class="input" name="invoice_footer" value="${esc(cfg.invoice_footer)}"></label>
+    <h3>${esc(t("tax.feesTitle"))}</h3>
+    <label class="field">${esc(t("tax.noShowFee"))}<input class="input" name="noshow_fee" inputmode="decimal" value="${esc(centsToInput(cfg.noshow_fee_cents))}"></label>
+    <label class="field">${esc(t("tax.lateFee"))}<input class="input" name="late_fee" inputmode="decimal" value="${esc(centsToInput(cfg.late_cancel_fee_cents))}"></label>
+    <label class="field"><span>${esc(t("tax.chase"))}</span>${check("overdue_reminders", cfg.overdue_reminders)}</label>
+    <h3>${esc(t("reviews.title"))}</h3><p class="micro">${esc(t("reviews.body"))}</p>
+    <label class="field">${esc(t("reviews.link"))}<input class="input" name="review_link" type="url" placeholder="https://g.page/r/…" value="${esc(cfg.review_link)}"></label>
+    <label class="field">${esc(t("reviews.delay"))}<input class="input" name="review_delay_hours" type="number" min="0" max="336" value="${esc(cfg.review_delay_hours)}"></label>
+    <button class="button" type="submit">${esc(t("settings.save"))}</button><p id="tax-result" role="status"></p><p class="error" id="tax-error" role="alert"></p></form>
+  <section class="panel" id="messaging-panel"><h2>${esc(t("messages.title"))}</h2><p>${esc(t("messages.body"))}</p>
+    <div class="status-grid"><div>${esc(t("messages.email"))}<strong>${on(messages.email.configured)}</strong></div><div>${esc(t("messages.sms"))}<strong>${on(messages.sms.configured)}</strong>${messages.sms.configured ? `<span class="micro">${esc(messages.sms.provider)} · ${esc(messages.sms.channel)}</span>` : ""}</div><div>${esc(t("messages.auto"))}<strong>${messages.auto_send_seconds ? esc(t("messages.every", {seconds: messages.auto_send_seconds})) : `<span class="off">${esc(t("audit.off"))}</span>`}</strong></div><div>${esc(t("messages.counts"))}<strong>${esc(t("messages.countLine", {sent: messages.sent, queued: messages.queued, failed: messages.failed}))}</strong></div></div>
+    ${messages.last_failed ? `<p class="warn">${esc(t("messages.lastFailed", {to: messages.last_failed.to_address, detail: messages.last_failed.detail}))}</p>` : ""}
+    ${!messages.email.configured ? `<p class="micro">${esc(t("messages.setupHint"))}</p>` : ""}
+    <div class="row-actions"><button class="button secondary" type="button" data-test-message="email">${esc(t("messages.testEmail"))}</button><button class="button secondary" type="button" data-test-message="sms">${esc(t("messages.testSms"))}</button><button class="button ghost" type="button" id="send-due">${esc(t("messages.sendDue"))}</button></div><p id="messaging-result" role="status"></p></section>
+  <section class="panel" id="xero-panel"><h2>Xero</h2><p>${esc(xero.enabled ? (xero.connected ? t("xero.connected", {org: xero.tenant_name}) : (xero.credentials ? t("xero.ready") : t("xero.needsKeys"))) : t("xero.off"))}</p>
+    ${xero.enabled ? `<p class="micro">${esc(t("xero.pending", {count: xero.pending}))} ${esc(t("xero.drafts"))}</p>` : `<p class="micro">${esc(t("xero.howTo"))}</p>`}
+    <div class="row-actions">${xero.enabled && xero.credentials && !xero.connected && isOwner() ? `<button class="button" type="button" id="xero-connect">${esc(t("xero.connect"))}</button>` : ""}${xero.connected ? `<button class="button" type="button" id="xero-sync">${esc(t("xero.sync"))}</button><button class="button ghost" type="button" id="xero-disconnect">${esc(t("xero.disconnect"))}</button>` : ""}</div><p id="xero-result" role="status"></p></section>
+  ${isOwner() ? `<section class="panel" id="export-panel"><h2>${esc(t("export.title"))}</h2><p>${esc(t("export.body"))}</p><div class="row-actions"><a class="button" href="/api/export/csv" download>${esc(t("export.csv"))}</a><a class="button secondary" href="/api/export/database" download>${esc(t("export.database"))}</a></div><p class="micro">${esc(t("export.note"))}</p></section>` : ""}
+  ${calendarPanel()}`;
+  section.insertAdjacentHTML("beforeend", html);
+  bindCalendarPanel();
+  app.querySelector("#tax-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const f = new FormData(event.target);
+    try {
+      await api("/api/tax-settings", {method: "PUT", body: JSON.stringify({
+        tax_registered: f.get("tax_registered") === "on", tax_rate_bp: Math.round((Number(f.get("tax_rate")) || 0) * 100),
+        prices_include_tax: f.get("prices_include_tax") === "on", business_number: f.get("business_number") || "",
+        business_number_label: cfg.business_number_label, legal_name: f.get("legal_name") || "", business_address: f.get("business_address") || "",
+        invoice_prefix: f.get("invoice_prefix") || "INV-", receipt_prefix: cfg.receipt_prefix, payment_terms_days: Number(f.get("payment_terms_days")) || 0,
+        bank_details: f.get("bank_details") || "", invoice_footer: f.get("invoice_footer") || "",
+        noshow_fee_cents: toCents(f.get("noshow_fee")), late_cancel_fee_cents: toCents(f.get("late_fee")),
+        overdue_reminders: f.get("overdue_reminders") === "on", review_link: f.get("review_link") || "",
+        review_delay_hours: Number(f.get("review_delay_hours")) || 0})});
+      app.querySelector("#tax-result").textContent = t("settings.saved");
+      app.querySelector("#tax-error").textContent = "";
+    } catch (err) { app.querySelector("#tax-error").textContent = err.message; }
+  });
+  const say = (id, text) => { app.querySelector(id).textContent = text; };
+  app.querySelectorAll("[data-test-message]").forEach((button) => button.addEventListener("click", async () => {
+    try { const r = await api("/api/messaging/test", {method: "POST", body: JSON.stringify({channel: button.dataset.testMessage})}); say("#messaging-result", r.delivery); }
+    catch (err) { say("#messaging-result", err.message); }
   }));
+  app.querySelector("#send-due").addEventListener("click", async () => { const r = await api("/api/outbound/process", {method: "POST", body: "{}"}); say("#messaging-result", r.delivery); });
+  app.querySelector("#xero-connect")?.addEventListener("click", async () => {
+    try { const r = await api("/api/xero/connect", {method: "POST", body: "{}"}); location.href = r.url; } catch (err) { say("#xero-result", err.message); }
+  });
+  app.querySelector("#xero-sync")?.addEventListener("click", async () => {
+    try { const r = await api("/api/xero/sync", {method: "POST", body: "{}"}); say("#xero-result", t("xero.synced", {pushed: r.pushed, failed: r.failed})); } catch (err) { say("#xero-result", err.message); }
+  });
+  app.querySelector("#xero-disconnect")?.addEventListener("click", async () => { await api("/api/xero/disconnect", {method: "POST", body: "{}"}); render(); });
 }
 
 async function settingsView() {
@@ -462,7 +668,8 @@ async function settingsView() {
   if (!manage) {
     const locales = (state.config.locales || []).map((item) => `<option value="${esc(item.id)}" ${item.id===(state.session.user.locale || state.config.locale) ? "selected" : ""}>${esc(item.name)}</option>`).join("");
     const zones = (state.config.time_zones || []).map((zone) => `<option value="${esc(zone)}" ${zone===state.session.user.time_zone ? "selected" : ""}>${esc(zone)}</option>`).join("");
-    app.innerHTML = shell(t("nav.settings"), `<form id="locale-form" class="panel"><h2>${esc(t("settings.myLanguage"))}</h2><label class="field">${esc(t("settings.myLanguage"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.myZone"))}<select class="input" name="time_zone"><option value="">${esc(t("settings.zoneHint"))}</option>${zones}</select></label><button class="button" type="submit">${esc(t("settings.save"))}</button><p id="locale-result" role="status"></p></form>`);
+    app.innerHTML = shell(t("nav.settings"), `<form id="locale-form" class="panel"><h2>${esc(t("settings.myLanguage"))}</h2><label class="field">${esc(t("settings.myLanguage"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.myZone"))}<select class="input" name="time_zone"><option value="">${esc(t("settings.zoneHint"))}</option>${zones}</select></label><button class="button" type="submit">${esc(t("settings.save"))}</button><p id="locale-result" role="status"></p></form>${calendarPanel()}`);
+    bindCalendarPanel();
     app.querySelector("#locale-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       const data = new FormData(event.target);
@@ -518,6 +725,7 @@ async function settingsView() {
       render();
     } catch (err) { document.querySelector("#region-error").textContent = err.message; }
   });
+  await businessPanels();
 }
 
 async function auditView() {

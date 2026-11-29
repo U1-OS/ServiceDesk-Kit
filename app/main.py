@@ -1,6 +1,9 @@
 """Back-office HTTP API for a service business."""
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -8,7 +11,8 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -16,6 +20,12 @@ from . import booking as booking_service
 from . import credits as credit_service
 from . import intake as intake_service
 from . import mailer as mailer_service
+from . import calendar_feed
+from . import documents
+from . import exporter
+from . import invoicing
+from . import messaging
+from . import tax as tax_service
 from .i18n import LOCALES, LOCALE_NAMES, canonical, get_locale, resolve_locale, reset_locale, set_locale, t
 from .config import load_settings
 from .crypto import decrypt_text, encrypt_text, fernet_for
@@ -33,7 +43,7 @@ COMMON_ZONES = (
     "Asia/Shanghai", "Asia/Singapore", "Asia/Tokyo", "Asia/Kolkata",
 )
 from .seed import demo_directory, seed_if_empty
-from .xero import XeroIntegration, XeroNotConfigured
+from .xero import XeroError, XeroIntegration, XeroNotConfigured
 
 ROOT = Path(__file__).resolve().parent.parent
 MANAGEMENT = {"owner", "manager"}
@@ -155,11 +165,88 @@ class MessageIn(BaseModel):
     participant_id: int | None = None
 
 
+class InvoiceLineIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    description: str = Field(min_length=2, max_length=200)
+    quantity: float = Field(default=1, gt=0, le=1000)
+    unit_cents: int = Field(ge=0, le=10_000_000)
+    taxable: bool = True
+
+
 class InvoiceIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     family_id: int
-    description: str = Field(min_length=2, max_length=200)
+    description: str | None = Field(default=None, min_length=2, max_length=200)
+    amount_cents: int | None = Field(default=None, ge=1, le=10_000_000)
+    lines: list[InvoiceLineIn] = Field(default_factory=list, max_length=50)
+    notes: str = Field(default="", max_length=1000)
+    booking_id: int | None = None
+
+
+class PaymentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     amount_cents: int = Field(ge=1, le=10_000_000)
+    method: str = Field(pattern=r"^(cash|bank|card|link|other)$")
+    kind: str = Field(default="payment", pattern=r"^(payment|refund)$")
+    reference: str = Field(default="", max_length=120)
+    received_on: str = Field(default="", max_length=10)
+
+    @field_validator("received_on")
+    @classmethod
+    def real_day(cls, value: str) -> str:
+        return _day(value) if value else ""
+
+
+class DepositIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    amount_cents: int = Field(ge=1, le=10_000_000)
+    method: str = Field(pattern=r"^(cash|bank|card|link|other)$")
+    reference: str = Field(default="", max_length=120)
+
+
+class FeeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fee: str = Field(pattern=r"^(no_show|late_cancel)$")
+    amount_cents: int | None = Field(default=None, ge=1, le=10_000_000)
+
+
+class RescheduleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    class_id: int
+    occurrence_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    cancel_token: str | None = Field(default=None, min_length=10, max_length=200)
+
+    @field_validator("occurrence_date")
+    @classmethod
+    def real_date(cls, value: str) -> str:
+        return _day(value)
+
+
+class TaxSettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    tax_registered: bool = False
+    tax_rate_bp: int = Field(default=0, ge=0, le=5000)
+    prices_include_tax: bool = True
+    business_number: str = Field(default="", max_length=40)
+    business_number_label: str = Field(default="", max_length=40)
+    legal_name: str = Field(default="", max_length=120)
+    business_address: str = Field(default="", max_length=300)
+    invoice_prefix: str = Field(default="INV-", min_length=1, max_length=12, pattern=r"^[A-Za-z0-9/_.-]+$")
+    receipt_prefix: str = Field(default="RCT-", min_length=1, max_length=12, pattern=r"^[A-Za-z0-9/_.-]+$")
+    payment_terms_days: int = Field(default=7, ge=0, le=365)
+    bank_details: str = Field(default="", max_length=500)
+    invoice_footer: str = Field(default="", max_length=500)
+    noshow_fee_cents: int = Field(default=0, ge=0, le=10_000_000)
+    late_cancel_fee_cents: int = Field(default=0, ge=0, le=10_000_000)
+    overdue_reminders: bool = False
+    review_link: str = Field(default="", max_length=500)
+    review_delay_hours: int = Field(default=2, ge=0, le=24 * 14)
+
+
+class TestMessageIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    channel: str = Field(pattern=r"^(email|sms)$")
+    to: str = Field(default="", max_length=254)
 
 
 class CodeIn(BaseModel):
@@ -328,7 +415,23 @@ def create_app():
         app.state.db.init()
         if app.state.settings.demo:
             seed_if_empty(app.state.db, app.state.settings)
-        yield
+        task = None
+        if app.state.settings.outbound_interval_seconds > 0:
+            task = asyncio.create_task(outbound_loop(app.state.settings.outbound_interval_seconds))
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
+
+    async def outbound_loop(interval: int):
+        """Send due reminders, invoice emails and review requests without anyone pressing a button."""
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await asyncio.to_thread(background_tick)
+            except Exception:  # noqa: BLE001 - keep the loop alive, the queue shows failures
+                logging.getLogger("portal").exception("Background send failed")
 
     app = FastAPI(title=settings.business_name, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.settings = settings
@@ -337,7 +440,32 @@ def create_app():
     database = app.state.db
     app.state.xero = XeroIntegration(settings)
     app.state.mailer = mailer_service.Mailer(settings)
-    app.state.sms_transport = None
+    try:
+        app.state.sms_transport = messaging.build_transport(settings, country=os.environ.get("KIT_SMS_COUNTRY", "AU"))
+    except ValueError as exc:
+        logging.getLogger("portal").warning("Text messages off: %s", exc)
+        app.state.sms_transport = None
+
+    def load_xero_tokens() -> dict:
+        with database.session() as conn:
+            row = conn.execute("SELECT value FROM portal_settings WHERE key='xero_tokens'").fetchone()
+        if not row or not row["value"]:
+            return {}
+        try:
+            return json.loads(decrypt_text(cipher, row["value"]) or "{}")
+        except ValueError:
+            return {}
+
+    def save_xero_tokens(tokens: dict) -> None:
+        sealed = encrypt_text(cipher, json.dumps(tokens)) if tokens else ""
+        with database.session() as conn:
+            conn.execute(
+                """INSERT INTO portal_settings(key, value) VALUES('xero_tokens', ?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                (sealed,),
+            )
+
+    app.state.xero.bind_store(load_xero_tokens, save_xero_tokens)
 
     def http_call(func):
         try:
@@ -475,7 +603,8 @@ def create_app():
             conn.execute("SELECT 1 AS ok").fetchone()
         return {"status": "ok", "database": database.backend, "xero_enabled": settings.xero_enabled,
                 "demo": settings.demo, "payments_enabled": settings.payments_enabled,
-                "mailer_configured": bool(settings.smtp_host and settings.smtp_from), "time": now_iso()}
+                "mailer_configured": bool(settings.smtp_host and settings.smtp_from),
+                "sms_configured": app.state.sms_transport is not None, "time": now_iso()}
 
     @app.get("/api/public-config")
     def public_config(request: Request):
@@ -950,56 +1079,119 @@ def create_app():
             audit(conn, user["id"], "post_message", "message", ident)
         return {"id": ident}
 
+    def stored_settings(conn) -> dict:
+        return {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM portal_settings").fetchall()}
+
+    def tax_cfg(conn) -> dict:
+        region = region_settings(conn)
+        return tax_service.read_settings(stored_settings(conn), region["country"], region["tax_label"])
+
+    def business_today(conn):
+        zone = booking_service.zone_for(region_settings(conn)["time_zone"])
+        return datetime.now(zone).date()
+
+    def brand(conn) -> dict:
+        stored = stored_settings(conn)
+        return {
+            "business_name": stored.get("business_name") or settings.business_name,
+            "logo": settings.logo, "colours": settings.colours, "contact": settings.contact,
+        }
+
+    def currency_for(conn) -> str:
+        return region_settings(conn)["currency"]
+
+    def invoice_email(conn, invoice: dict, *, kind: str) -> str:
+        buyer = invoice.get("buyer") or {}
+        if not buyer.get("email"):
+            return ""
+        currency = currency_for(conn)
+        cfg = tax_cfg(conn)
+        business = brand(conn)["business_name"]
+        lines = [
+            t("mail.body.invoice", business=business, number=invoice.get("number") or "",
+              total=documents.money(invoice["balance_cents"] or invoice["amount_cents"], currency), due=invoice.get("due_date") or ""),
+        ]
+        if kind == "invoice_overdue":
+            lines.insert(0, t("mail.body.overdue", number=invoice.get("number") or ""))
+        if settings.public_url:
+            lines.append(t("mail.body.invoiceLink", url=f"{settings.public_url}/invoices/{invoice['id']}/print"))
+        if cfg["bank_details"]:
+            lines.append(cfg["bank_details"])
+        if invoice.get("payment_url"):
+            lines.append(t("mail.body.link", url=invoice["payment_url"]))
+        lines.append(t("invoice.reference", number=invoice.get("number") or ""))
+        mailer_service.enqueue(
+            conn, channel="email", kind=kind, to_address=buyer["email"],
+            subject=t(f"mail.subject.{kind}", number=invoice.get("number") or "", business=business),
+            body="\n".join(lines), booking_id=None, scheduled_for=now_iso(),
+        )
+        return buyer["email"]
+
+    def own_invoice(conn, user: dict, invoice_id: int) -> dict:
+        today = business_today(conn)
+        item = invoicing.detail(conn, invoice_id, today)
+        if user["role"] == "staff":
+            raise HTTPException(403, t("error.invoicesLimited"))
+        if user["role"] == "family" and (item["family_id"] != user["id"] or item["status"] == "draft"):
+            raise HTTPException(404, t("error.invoiceMissing"))
+        pay = conn.execute("SELECT payment_url, payment_note FROM invoice_payments WHERE invoice_id=?", (invoice_id,)).fetchone()
+        item["payment_url"] = pay["payment_url"] if pay and settings.payments_enabled else ""
+        item["payment_note"] = pay["payment_note"] if pay and settings.payments_enabled else ""
+        return item
+
     @app.get("/api/invoices")
     def list_invoices(user: dict = Depends(session_user)):
         if user["role"] == "staff":
             raise HTTPException(403, t("error.invoicesLimited"))
         with database.session() as conn:
-            if user["role"] == "family":
-                rows = conn.execute(
-                    """SELECT i.id, i.description, i.amount_cents, i.status, i.created_at, i.sent_at,
-                              COALESCE(p.payment_url, '') AS payment_url, COALESCE(p.payment_note, '') AS payment_note
-                       FROM invoices i LEFT JOIN invoice_payments p ON p.invoice_id=i.id
-                       WHERE i.family_id=? ORDER BY i.id DESC""",
-                    (user["id"],),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """SELECT i.*, COALESCE(p.payment_url, '') AS payment_url, COALESCE(p.payment_note, '') AS payment_note
-                       FROM invoices i LEFT JOIN invoice_payments p ON p.invoice_id=i.id
-                       ORDER BY i.id DESC"""
-                ).fetchall()
+            today = business_today(conn)
+            rows = invoicing.list_invoices(conn, family_id=user["id"] if user["role"] == "family" else None, today=today)
             if not settings.payments_enabled:
                 for row in rows:
                     row["payment_url"] = ""
                     row["payment_note"] = ""
-        return {"invoices": rows, "currency": settings.currency, "payments_enabled": settings.payments_enabled}
+            if user["role"] == "family":
+                keep = ("id", "number", "description", "amount_cents", "status", "created_at", "sent_at", "issue_date", "due_date",
+                        "payment_url", "payment_note", "paid_cents", "balance_cents", "payment_status", "tax_cents", "kind")
+                rows = [{key: row.get(key) for key in keep} for row in rows]
+            currency = currency_for(conn)
+            summary = invoicing.money_summary(conn, today) if user["role"] in MANAGEMENT else None
+        return {"invoices": rows, "currency": currency, "payments_enabled": settings.payments_enabled, "summary": summary}
+
+    @app.get("/api/invoices/{invoice_id}")
+    def get_invoice(invoice_id: int, user: dict = Depends(session_user)):
+        def run():
+            with database.session() as conn:
+                return own_invoice(conn, user, invoice_id)
+        return http_call(run)
 
     @app.post("/api/invoices")
     def create_invoice(payload: InvoiceIn, user: dict = Depends(management)):
-        with database.session() as conn:
-            family = conn.execute("SELECT id FROM users WHERE id=? AND role='family' AND active=1", (payload.family_id,)).fetchone()
-            if not family:
-                raise HTTPException(404, t("error.familyMissing"))
-            ident = conn.execute(
-                """INSERT INTO invoices(family_id,description,amount_cents,status,created_by,created_at)
-                   VALUES(?,?,?,'draft',?,?)""",
-                (payload.family_id, payload.description, payload.amount_cents, user["id"], now_iso()),
-            ).lastrowid
-            audit(conn, user["id"], "draft_invoice", "invoice", ident)
-        return {"id": ident, "status": "draft"}
+        lines = [line.model_dump() for line in payload.lines]
+        if not lines:
+            if not payload.description or not payload.amount_cents:
+                raise HTTPException(400, t("error.lineNeeded"))
+            lines = [{"description": payload.description, "quantity": 1, "unit_cents": payload.amount_cents, "taxable": True}]
+
+        def run():
+            with database.session() as conn:
+                created = invoicing.create_invoice(
+                    conn, family_id=payload.family_id, lines=lines, notes=payload.notes, kind="invoice",
+                    booking_id=payload.booking_id, actor_id=user["id"], cfg=tax_cfg(conn),
+                )
+                audit(conn, user["id"], "draft_invoice", "invoice", created["id"])
+                return created
+        return http_call(run)
 
     @app.post("/api/invoices/{invoice_id}/approve")
     def approve_invoice(invoice_id: int, user: dict = Depends(management)):
-        with database.session() as conn:
-            row = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
-            if not row:
-                raise HTTPException(404, t("error.invoiceMissing"))
-            if row["status"] != "draft":
-                raise HTTPException(409, t("error.invoiceDraft"))
-            conn.execute("UPDATE invoices SET status='approved', approved_by=?, approved_at=? WHERE id=?", (user["id"], now_iso(), invoice_id))
-            audit(conn, user["id"], "approve_invoice", "invoice", invoice_id)
-        return {"id": invoice_id, "status": "approved"}
+        def run():
+            with database.session() as conn:
+                result = invoicing.approve(conn, invoice_id, actor_id=user["id"], cfg=tax_cfg(conn),
+                                           seller={"business_name": brand(conn)["business_name"]}, today=business_today(conn))
+                audit(conn, user["id"], "approve_invoice", "invoice", invoice_id, result["number"])
+                return result
+        return http_call(run)
 
     @app.post("/api/invoices/{invoice_id}/send")
     def send_invoice(invoice_id: int, user: dict = Depends(management)):
@@ -1007,19 +1199,230 @@ def create_app():
             row = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
             if not row:
                 raise HTTPException(404, t("error.invoiceMissing"))
-            if row["status"] != "approved":
+            if row["status"] != "approved" or row.get("voided_at"):
                 raise HTTPException(409, t("error.invoiceApproveFirst"))
+            item = own_invoice(conn, user, invoice_id)
             family = conn.execute("SELECT id, email, first_name, last_name FROM users WHERE id=?", (row["family_id"],)).fetchone()
             try:
-                pushed = app.state.xero.push_approved_invoice(dict(row), dict(family))
-            except XeroNotConfigured as exc:
+                pushed = app.state.xero.push_approved_invoice({**dict(row), **item}, dict(family))
+            except (XeroNotConfigured, XeroError) as exc:
                 raise HTTPException(409, str(exc)) from exc
             conn.execute(
-                "UPDATE invoices SET status='issued', sent_at=?, provider=?, provider_id=? WHERE id=?",
-                (now_iso(), pushed["provider"], pushed["provider_id"], invoice_id),
+                "UPDATE invoices SET status='issued', sent_at=?, provider=?, provider_id=?, provider_contact_id=? WHERE id=?",
+                (now_iso(), pushed["provider"], pushed["provider_id"], pushed.get("contact_id"), invoice_id),
             )
+            emailed = invoice_email(conn, item, kind="invoice")
+            delivery = deliver_due(conn)
             audit(conn, user["id"], "send_invoice", "invoice", invoice_id, pushed["provider_status"])
-        return {"id": invoice_id, "status": "issued", **pushed}
+        return {"id": invoice_id, "status": "issued", "emailed_to": emailed, "delivery": delivery["delivery"],
+                **{key: pushed[key] for key in ("provider", "provider_id", "provider_status")}}
+
+    @app.post("/api/invoices/{invoice_id}/void")
+    def void_invoice(invoice_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                result = invoicing.void_invoice(conn, invoice_id)
+                audit(conn, user["id"], "void_invoice", "invoice", invoice_id)
+                return result
+        return http_call(run)
+
+    @app.post("/api/invoices/{invoice_id}/payments")
+    def add_payment(invoice_id: int, payload: PaymentIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                result = invoicing.record_payment(
+                    conn, invoice_id, amount_cents=payload.amount_cents, method=payload.method, kind=payload.kind,
+                    reference=payload.reference, received_on=payload.received_on, actor_id=user["id"],
+                    cfg=tax_cfg(conn), today=business_today(conn),
+                )
+                audit(conn, user["id"], "record_payment", "invoice", invoice_id, f"{payload.kind} {payload.method} {payload.amount_cents}")
+                return result
+        return http_call(run)
+
+    @app.post("/api/payments/{payment_id}/void")
+    def void_payment(payment_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                result = invoicing.void_payment(conn, payment_id)
+                audit(conn, user["id"], "void_payment", "payment", payment_id)
+                return result
+        return http_call(run)
+
+    @app.get("/api/payments")
+    def list_payments(user: dict = Depends(management)):
+        with database.session() as conn:
+            rows = conn.execute(
+                """SELECT p.*, i.number AS invoice_number, u.first_name, u.last_name FROM payments p
+                   LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN users u ON u.id=p.family_id
+                   ORDER BY p.id DESC LIMIT 300"""
+            ).fetchall()
+        return {"payments": rows}
+
+    @app.get("/invoices/{invoice_id}/print", response_class=HTMLResponse)
+    def print_invoice(invoice_id: int, user: dict = Depends(session_user)):
+        def run():
+            with database.session() as conn:
+                item = own_invoice(conn, user, invoice_id)
+                return documents.invoice_html(item, currency=currency_for(conn), brand=brand(conn), cfg=tax_cfg(conn))
+        return HTMLResponse(http_call(run), headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
+
+    @app.get("/receipts/{payment_id}/print", response_class=HTMLResponse)
+    def print_receipt(payment_id: int, user: dict = Depends(session_user)):
+        def run():
+            with database.session() as conn:
+                payment = conn.execute("SELECT * FROM payments WHERE id=?", (payment_id,)).fetchone()
+                if not payment or user["role"] == "staff" or (user["role"] == "family" and payment["family_id"] != user["id"]):
+                    raise PortalError(404, t("error.paymentMissing"))
+                invoice = own_invoice(conn, user, payment["invoice_id"]) if payment["invoice_id"] else None
+                buyer = conn.execute("SELECT first_name, last_name, email FROM users WHERE id=?", (payment["family_id"],)).fetchone() if payment["family_id"] else None
+                return documents.receipt_html(payment, invoice, currency=currency_for(conn), brand=brand(conn), cfg=tax_cfg(conn), buyer=buyer or {})
+        return HTMLResponse(http_call(run), headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
+
+    @app.get("/api/clients")
+    def list_clients(user: dict = Depends(management)):
+        with database.session() as conn:
+            return {"clients": invoicing.client_balances(conn, business_today(conn)), "currency": currency_for(conn)}
+
+    @app.get("/api/tax-settings")
+    def get_tax_settings(user: dict = Depends(management)):
+        with database.session() as conn:
+            cfg = tax_cfg(conn)
+        cfg.pop("preset", None)
+        cfg["abn_valid"] = tax_service.abn_valid(cfg["business_number"]) if cfg["country"] == "AU" and cfg["business_number"] else None
+        return cfg
+
+    @app.put("/api/tax-settings")
+    def put_tax_settings(payload: TaxSettingsIn, user: dict = Depends(management)):
+        data = payload.model_dump()
+        for key in ("invoice_footer", "legal_name", "business_address"):
+            reject_card_material(data[key])
+        if data["review_link"] and not data["review_link"].startswith("https://"):
+            raise HTTPException(400, t("error.reviewHttps"))
+        with database.session() as conn:
+            country = region_settings(conn)["country"]
+            if country == "AU" and data["business_number"] and not tax_service.abn_valid(data["business_number"]):
+                raise HTTPException(400, t("error.abnInvalid"))
+            if data["tax_registered"] and country == "AU" and not data["business_number"]:
+                raise HTTPException(400, t("error.abnNeeded"))
+            for key, value in data.items():
+                if isinstance(value, bool):
+                    value = "true" if value else "false"
+                save_setting(conn, key, str(value))
+            audit(conn, user["id"], "update_tax_settings", "portal", country)
+        return {"ok": True}
+
+    @app.get("/api/messaging")
+    def messaging_status(user: dict = Depends(management)):
+        with database.session() as conn:
+            return messaging.status(conn, settings, app.state.sms_transport)
+
+    @app.post("/api/messaging/test")
+    def messaging_test(payload: TestMessageIn, user: dict = Depends(management)):
+        with database.session() as conn:
+            account = conn.execute("SELECT email, phone FROM users WHERE id=?", (user["id"],)).fetchone()
+            target = payload.to or (account["email"] if payload.channel == "email" else account["phone"])
+            if not target:
+                raise HTTPException(400, t("error.testTarget"))
+            business = brand(conn)["business_name"]
+            mailer_service.enqueue(
+                conn, channel=payload.channel, kind="test", to_address=target,
+                subject=t("mail.subject.test", business=business), body=t("mail.body.test", business=business),
+                booking_id=None, scheduled_for=now_iso(),
+            )
+            delivery = deliver_due(conn)
+            audit(conn, user["id"], "test_message", "outbound", None, payload.channel)
+        return delivery
+
+    @app.get("/api/export/csv")
+    def export_csv(user: dict = Depends(session_user)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        with database.session() as conn:
+            data = exporter.csv_zip(conn, unseal)
+            audit(conn, user["id"], "export_csv", "portal", None)
+        name = f"portal-export-{datetime.now(timezone.utc).strftime('%Y%m%d')}.zip"
+        return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/api/export/database")
+    def export_database(user: dict = Depends(session_user)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        if database.backend != "sqlite":
+            raise HTTPException(409, t("error.exportPostgres"))
+        copy = exporter.sqlite_copy(settings.sqlite_path)
+        with database.session() as conn:
+            audit(conn, user["id"], "export_database", "portal", None)
+        name = f"portal-{datetime.now(timezone.utc).strftime('%Y%m%d')}.db"
+        return FileResponse(copy, media_type="application/vnd.sqlite3", filename=name, background=BackgroundTask(copy.unlink))
+
+    @app.get("/api/xero/status")
+    def xero_status(user: dict = Depends(management)):
+        with database.session() as conn:
+            pending = conn.execute(
+                "SELECT COUNT(*) AS n FROM invoices WHERE status='issued' AND (provider_id IS NULL OR provider_id='') AND voided_at IS NULL"
+            ).fetchone()["n"]
+        return {**app.state.xero.status(), "pending": pending}
+
+    @app.post("/api/xero/connect")
+    def xero_connect(user: dict = Depends(session_user)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        state_token = new_token(24)
+        try:
+            url = app.state.xero.authorize_url(state_token)
+        except XeroNotConfigured as exc:
+            raise HTTPException(409, str(exc)) from exc
+        with database.session() as conn:
+            save_setting(conn, "xero_oauth_state", f"{session_digest(state_token)}|{user['id']}|{now_iso()}")
+        return {"url": url}
+
+    @app.get("/xero/callback")
+    def xero_callback(code: str = "", state: str = "", error: str = "", user: dict = Depends(session_user)):
+        with database.session() as conn:
+            row = conn.execute("SELECT value FROM portal_settings WHERE key='xero_oauth_state'").fetchone()
+            save_setting(conn, "xero_oauth_state", "")
+        expected = (row["value"] if row else "").split("|")
+        if error or not code or len(expected) < 2 or not tokens_match(session_digest(state), expected[0]) or str(user["id"]) != expected[1]:
+            return RedirectResponse("/?xero=failed", status_code=303)
+        try:
+            result = app.state.xero.exchange_code(code)
+        except (XeroError, XeroNotConfigured):
+            return RedirectResponse("/?xero=failed", status_code=303)
+        with database.session() as conn:
+            audit(conn, user["id"], "xero_connect", "portal", None, result.get("tenant_name", ""))
+        return RedirectResponse("/?xero=connected", status_code=303)
+
+    @app.post("/api/xero/disconnect")
+    def xero_disconnect(user: dict = Depends(management)):
+        app.state.xero.disconnect()
+        with database.session() as conn:
+            audit(conn, user["id"], "xero_disconnect", "portal", None)
+        return {"connected": False}
+
+    @app.post("/api/xero/sync")
+    def xero_sync(user: dict = Depends(management)):
+        if not app.state.xero.enabled:
+            raise HTTPException(409, t("error.xeroOff"))
+        pushed, failed, errors = 0, 0, []
+        with database.session() as conn:
+            rows = conn.execute(
+                "SELECT id FROM invoices WHERE status='issued' AND (provider_id IS NULL OR provider_id='') AND voided_at IS NULL ORDER BY id"
+            ).fetchall()
+            for row in rows[:50]:
+                item = own_invoice(conn, user, row["id"])
+                try:
+                    result = app.state.xero.push_approved_invoice(item, item["buyer"])
+                except (XeroNotConfigured, XeroError) as exc:
+                    failed += 1
+                    errors.append(f"{item.get('number')}: {exc}")
+                    if isinstance(exc, XeroNotConfigured):
+                        break
+                    continue
+                conn.execute("UPDATE invoices SET provider=?, provider_id=?, provider_contact_id=? WHERE id=?",
+                             (result["provider"], result["provider_id"], result.get("contact_id"), row["id"]))
+                pushed += 1
+            audit(conn, user["id"], "xero_sync", "portal", None, f"pushed {pushed} failed {failed}")
+        return {"pushed": pushed, "failed": failed, "errors": errors[:5]}
 
     @app.get("/api/audit")
     def audit_feed(user: dict = Depends(management)):
@@ -1058,10 +1461,13 @@ def create_app():
                        WHERE p.family_id=? AND w.status='waiting'""",
                     (user["id"],),
                 ).fetchone()["n"]
+                owing = sum(row["balance_cents"] for row in invoicing.list_invoices(conn, family_id=user["id"], today=business_today(conn))
+                            if row["payment_status"] in {"unpaid", "partial", "overdue"})
                 metrics = [
                     metric(word("participant_plural"), people),
                     metric(t("home.confirmedPlaces"), places),
                     metric(t("booking.waitlist"), waiting),
+                    {**metric(t("home.owing"), owing), "kind": "money"},
                 ]
             elif user["role"] == "staff":
                 metrics = [
@@ -1077,6 +1483,12 @@ def create_app():
                     metric(t("home.heldNotices"), conn.execute("SELECT COUNT(*) AS n FROM notices WHERE status='held'").fetchone()["n"]),
                     metric(t("home.newEnquiries"), conn.execute("SELECT COUNT(*) AS n FROM enquiries WHERE status='new'").fetchone()["n"]),
                 ]
+                money = invoicing.money_summary(conn, business_today(conn))
+                metrics = [
+                    {**metric(t("home.outstanding"), money["outstanding_cents"]), "kind": "money"},
+                    {**metric(t("home.overdue"), money["overdue_cents"]), "kind": "money", "alert": money["overdue_cents"] > 0},
+                    {**metric(t("home.receivedMonth"), money["received_month_cents"]), "kind": "money"},
+                ] + metrics
         return {"metrics": metrics}
 
     @app.get("/api/waitlist")
@@ -1440,9 +1852,133 @@ def create_app():
                 result["credits"] = credit_service.apply_booking(
                     conn, booking_id=booking_id, family_id=result.get("family_id"), present=True, actor_id=user["id"],
                 )
+                cfg = tax_cfg(conn)
+                result["review_requested"] = booking_service.queue_review_request(
+                    conn, booking_id, business=brand(conn)["business_name"], review_link=cfg["review_link"],
+                    delay_hours=cfg["review_delay_hours"],
+                )
                 audit(conn, user["id"], "booking_attended", "booking", booking_id)
                 return result
         return http_call(run)
+
+    @app.post("/api/bookings/{booking_id}/fee")
+    def booking_fee(booking_id: int, payload: FeeIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                result = invoicing.fee_invoice(conn, booking_id, fee=payload.fee, amount_cents=payload.amount_cents,
+                                               actor_id=user["id"], cfg=tax_cfg(conn))
+                audit(conn, user["id"], "draft_fee", "invoice", result["id"], payload.fee)
+                return result
+        return http_call(run)
+
+    @app.post("/api/bookings/{booking_id}/deposit")
+    def booking_deposit(booking_id: int, payload: DepositIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                result = invoicing.record_deposit(conn, booking_id, amount_cents=payload.amount_cents, method=payload.method,
+                                                  reference=payload.reference, received_on="", actor_id=user["id"],
+                                                  cfg=tax_cfg(conn), today=business_today(conn))
+                audit(conn, user["id"], "record_deposit", "booking", booking_id, f"{payload.method} {payload.amount_cents}")
+                return result
+        return http_call(run)
+
+    @app.post("/api/bookings/{booking_id}/reschedule")
+    def booking_reschedule(booking_id: int, payload: RescheduleIn, user: dict = Depends(session_user)):
+        def run():
+            with database.session() as conn:
+                result = booking_service.reschedule_booking(conn, settings, booking_id, user, class_id=payload.class_id,
+                                                            occurrence_date=payload.occurrence_date)
+                result["delivery"] = deliver_due(conn)["delivery"]
+                audit(conn, user["id"], "reschedule_booking", "booking", booking_id, str(result["id"]))
+                if user["role"] != "family":
+                    result.pop("cancel_token", None)
+                return result
+        return http_call(run)
+
+    @app.post("/api/public/bookings/reschedule")
+    def public_reschedule(payload: RescheduleIn):
+        def run():
+            with database.session() as conn:
+                result = booking_service.reschedule_with_token(conn, settings, payload.cancel_token or "",
+                                                               class_id=payload.class_id, occurrence_date=payload.occurrence_date)
+                result["delivery"] = deliver_due(conn)["delivery"]
+                audit(conn, None, "public_reschedule", "booking", result["rescheduled_from"], str(result["id"]))
+                return {key: result.get(key) for key in ("id", "status", "occurrence_date", "title", "start_time", "cancel_token", "delivery")}
+        return http_call(run)
+
+    def calendar_rows(conn, role: str, user_id: int) -> list[dict]:
+        rows = booking_service.list_bookings(conn, role=role, user_id=user_id)
+        durations = {row["id"]: row["duration_minutes"] for row in conn.execute("SELECT id, duration_minutes FROM classes").fetchall()}
+        for row in rows:
+            row["duration_minutes"] = durations.get(row["class_id"], 60)
+        return [row for row in rows if row["status"] in {"booked", "attended", "cancelled"}]
+
+    def calendar_host() -> str:
+        from urllib.parse import urlparse
+        return urlparse(settings.public_url).hostname or "portal.local"
+
+    @app.get("/api/bookings/{booking_id}/ics")
+    def booking_ics(booking_id: int, user: dict = Depends(session_user)):
+        with database.session() as conn:
+            rows = [row for row in calendar_rows(conn, user["role"], user["id"]) if row["id"] == booking_id]
+            if not rows:
+                raise HTTPException(404, t("error.bookingMissing"))
+            body = calendar_feed.calendar(rows, tz_name=settings.timezone, business=brand(conn)["business_name"], host=calendar_host())
+        return Response(body, media_type="text/calendar; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="booking-{booking_id}.ics"'})
+
+    def feed_url(token: str) -> str:
+        return f"{settings.public_url}/calendar/{token}.ics" if settings.public_url else f"/calendar/{token}.ics"
+
+    @app.post("/api/calendar-feed")
+    def make_calendar_feed(user: dict = Depends(session_user)):
+        token = new_token(24)
+        with database.session() as conn:
+            conn.execute("DELETE FROM calendar_feeds WHERE user_id=?", (user["id"],))
+            conn.execute("INSERT INTO calendar_feeds(user_id, token_hash, created_at) VALUES(?,?,?)",
+                         (user["id"], session_digest(token), now_iso()))
+            audit(conn, user["id"], "calendar_feed", "user", user["id"])
+        return {"url": feed_url(token)}
+
+    @app.get("/calendar/{token}.ics")
+    def calendar_subscription(token: str):
+        with database.session() as conn:
+            row = conn.execute(
+                """SELECT u.id, u.role, u.active FROM calendar_feeds f JOIN users u ON u.id=f.user_id WHERE f.token_hash=?""",
+                (session_digest(token),),
+            ).fetchone()
+            if not row or not row["active"]:
+                raise HTTPException(404, t("error.notFound"))
+            body = calendar_feed.calendar(calendar_rows(conn, row["role"], row["id"]), tz_name=settings.timezone,
+                                          business=brand(conn)["business_name"], host=calendar_host())
+        return Response(body, media_type="text/calendar; charset=utf-8", headers={"Cache-Control": "private, max-age=900"})
+
+    def queue_overdue(conn) -> int:
+        cfg = tax_cfg(conn)
+        if not cfg["overdue_reminders"]:
+            return 0
+        today = business_today(conn)
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        queued = 0
+        for row in invoicing.list_invoices(conn, family_id=None, today=today):
+            if row["payment_status"] != "overdue" or row["status"] != "issued":
+                continue
+            if row.get("last_chased_at") and row["last_chased_at"] > cutoff:
+                continue
+            item = own_invoice(conn, {"role": "owner", "id": 0}, row["id"])
+            if invoice_email(conn, item, kind="invoice_overdue"):
+                conn.execute("UPDATE invoices SET last_chased_at=? WHERE id=?", (now_iso(), row["id"]))
+                queued += 1
+        return queued
+
+    def background_tick() -> dict:
+        with database.session() as conn:
+            chased = queue_overdue(conn)
+            summary = deliver_due(conn)
+        summary["chased"] = chased
+        return summary
+
+    app.state.background_tick = background_tick
 
     @app.get("/api/outbound")
     def list_outbound(user: dict = Depends(management)):

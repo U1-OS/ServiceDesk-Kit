@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CATALOG_DIR = ROOT / "static" / "i18n"
 LOCALES = ("en", "es", "fr", "de", "pt", "zh-Hans")
 SCAN_ROOTS = (ROOT / "app", ROOT / "static")
-DYNAMIC_PREFIXES = ("labels.", "status.", "mail.verb.", "mail.subject.", "role.")
+DYNAMIC_PREFIXES = ("labels.", "status.", "mail.verb.", "mail.subject.", "role.", "doctitle.")
 
 
 def catalogs() -> dict[str, dict]:
