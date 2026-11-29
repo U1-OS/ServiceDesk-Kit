@@ -3,6 +3,7 @@ import { icon, emptyArt, sparkline, areaChart, skeleton, createPalette, initials
 import { createDemand } from "./demand.js";
 import { createAuth } from "./auth.js";
 import { createGuest } from "./guest.js";
+import { createOnboarding } from "./onboard.js";
 
 const state = {config: null, session: null, view: "home"};
 const i18n = createI18n();
@@ -92,7 +93,11 @@ function applyBrand() {
   document.querySelector("#brand-tagline").textContent = config.tagline || "";
   document.querySelector("#brand-logo").src = config.logo || "/static/logo.svg";
   const contact = config.contact || {};
-  document.querySelector("#footer-contact").textContent = [config.business_name, contact.address, contact.phone, contact.email].filter(Boolean).join(" · ");
+  const hours = config.hours || {};
+  const todayIndex = (new Date().getDay() + 6) % 7;
+  const span = (hours[todayIndex] || hours[String(todayIndex)] || [])[0];
+  const todayText = Object.keys(hours).length ? (span ? t("footer.openToday", {from: span[0], to: span[1]}) : t("footer.closedToday")) : "";
+  document.querySelector("#footer-contact").textContent = [config.business_name, todayText, contact.address, contact.phone, contact.email].filter(Boolean).join(" · ");
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#06070c" : "#f5f6fb");
   paintChrome();
 }
@@ -178,6 +183,7 @@ function navItems() {
   items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
   if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
   if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")]);
+  if ((role === "owner" || role === "manager") && state.onboarding && !state.onboarding.finished) items.unshift(["guide", t("nav.guide")]);
   if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["refunds", t("nav.refunds")], ["settings", t("nav.settings")], ["audit", t("nav.audit")]);
   items.push(...demand().nav(role));
   if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", t("nav.mfa")]);
@@ -257,6 +263,9 @@ function demoDialog() {
 
 const guest = createGuest({api, esc, t, icon, confetti, app, pill, empty, toast: (...args) => toast(...args), isManager: () => isManager(),
   render: () => render(), locale: () => i18n.locale(), zone: () => activeZone()});
+const onboard = createOnboarding({api, esc, t, icon, app, shell: (...args) => shell(...args), state, toast: (...args) => toast(...args), confetti, go: (view) => go(view),
+  render: () => render(), weekdayName: (i) => weekdayName(i), weekOrder: () => weekOrder(), toCents: (v) => toCents(v), centsToInput: (v) => centsToInput(v),
+  money: (c) => money(c), applyBrand: () => applyBrand()});
 const auth = createAuth({t, esc, icon, api, state, app, floatField, render: () => render(), signOut: () => signOut(), locale: () => i18n.locale()});
 
 function loginView(error = "") {
@@ -563,27 +572,65 @@ async function loadPublicBooking() {
 }
 
 function setupView() {
-  const options = Object.keys(state.config.presets || {}).map((key) => `<option value="${esc(key)}">${esc(key)}</option>`).join("");
-  const locales = (state.config.locales || []).map((item) => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join("");
-  const zones = (state.config.time_zones || [state.config.time_zone || "UTC"]).map((zone) => `<option value="${esc(zone)}">${esc(zone)}</option>`).join("");
-  app.innerHTML = `<section class="portal-head"><div><p class="eyebrow">${esc(t("auth.firstRunEyebrow"))}</p><h1>${esc(t("auth.setupTitle"))}</h1><p class="section-intro">${esc(t("auth.setupBody"))}</p></div></section>
-    <form id="setup-form" class="panel" style="max-width:560px"><label class="field">${esc(t("auth.businessType"))}<select class="input" name="business_type">${options}</select></label><label class="field">${esc(t("auth.businessName"))}<input class="input" name="business_name" required></label><label class="field">${esc(t("auth.yourName"))}<input class="input" name="owner_name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="owner_email" type="email" required></label><label class="field">${esc(t("auth.password"))}<input class="input" name="owner_password" type="password" minlength="12" required></label><label class="field">${esc(t("settings.locale"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.country"))}<input class="input" name="country" maxlength="2" value="${esc(state.config.country || "AU")}" required></label><label class="field">${esc(t("settings.currency"))}<input class="input" name="currency" maxlength="3" value="${esc(state.config.currency || "AUD")}" required></label><label class="field">${esc(t("settings.timeZone"))}<select class="input" name="time_zone">${zones}</select></label><label class="field">${esc(t("settings.weekStart"))}<select class="input" name="week_start"><option value="1">${esc(t("settings.monday"))}</option><option value="0">${esc(t("settings.sunday"))}</option></select></label><label class="field">${esc(t("settings.dateStyle"))}<select class="input" name="date_style"><option value="short">${esc(t("settings.styleShort"))}</option><option value="medium" selected>${esc(t("settings.styleMedium"))}</option><option value="long">${esc(t("settings.styleLong"))}</option></select></label><label class="field">${esc(t("settings.taxLabel"))}<input class="input" name="tax_label" value="${esc(state.config.tax_label || "Tax")}" required></label><p class="micro">${esc(t("auth.passwordHint"))}</p><p class="error" id="setup-error" role="alert"></p><button class="button" type="submit">${esc(t("auth.createOwner"))}</button></form>`;
+  // Guess region from the browser so most owners only type their name, email and password.
+  const guessZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (_) { return ""; } })();
+  const langTag = (navigator.language || "en-AU");
+  const guessCountry = (langTag.split("-")[1] || state.config.country || "AU").toUpperCase().slice(0, 2);
+  const CURRENCY = {AU: "AUD", NZ: "NZD", US: "USD", CA: "CAD", GB: "GBP", IE: "EUR", DE: "EUR", FR: "EUR", ES: "EUR", IT: "EUR", NL: "EUR", PT: "EUR", AT: "EUR", BE: "EUR", BR: "BRL", MX: "MXN", SG: "SGD", CN: "CNY", HK: "HKD", JP: "JPY", IN: "INR", ZA: "ZAR", CH: "CHF"};
+  const country = /^[A-Z]{2}$/.test(guessCountry) ? guessCountry : (state.config.country || "AU");
+  const currency = CURRENCY[country] || state.config.currency || "AUD";
+  const zoneList = [...new Set([guessZone, ...(state.config.time_zones || [state.config.time_zone || "UTC"])].filter(Boolean))];
+  const types = Object.keys(state.config.presets || {});
+  const typeNames = {general: t("setup.type.general"), tutoring: t("setup.type.tutoring"), music: t("setup.type.music"), fitness: t("setup.type.fitness"), clinic: t("setup.type.clinic"), dance: t("setup.type.dance")};
+  const typeCards = types.map((key, index) => `<label class="type-card"><input type="radio" name="business_type" value="${esc(key)}" ${index === 0 ? "checked" : ""}><span>${esc(typeNames[key] || key)}</span></label>`).join("");
+  const locales = (state.config.locales || []).map((item) => `<option value="${esc(item.id)}" ${item.id === i18n.locale() ? "selected" : ""}>${esc(item.name)}</option>`).join("");
+  const zones = zoneList.map((zone) => `<option value="${esc(zone)}" ${zone === guessZone ? "selected" : ""}>${esc(zone)}</option>`).join("");
+  app.innerHTML = `<div class="first-run"><section class="portal-head"><div><p class="eyebrow">${esc(t("auth.firstRunEyebrow"))}</p><h1>${esc(t("auth.setupTitle"))}</h1><p class="section-intro">${esc(t("setup.lead"))}</p></div></section>
+    <form id="setup-form" class="card setup-card" novalidate>
+      <fieldset class="setup-set"><legend>${esc(t("auth.businessType"))}</legend><div class="type-grid">${typeCards}</div></fieldset>
+      <fieldset class="setup-set two"><legend>${esc(t("setup.aboutYou"))}</legend>
+        <label class="field">${esc(t("auth.businessName"))}<input class="input" name="business_name" required minlength="2" maxlength="80" autocomplete="organization"></label>
+        <label class="field">${esc(t("auth.yourName"))}<input class="input" name="owner_name" required minlength="2" maxlength="80" autocomplete="name"></label>
+        <label class="field">${esc(t("auth.email"))}<input class="input" name="owner_email" type="email" required autocomplete="email"></label>
+        <label class="field">${esc(t("auth.password"))}<input class="input" name="owner_password" type="password" minlength="12" required autocomplete="new-password" aria-describedby="pw-hint"></label>
+        <p class="micro wide" id="pw-hint">${esc(t("auth.passwordHint"))}</p></fieldset>
+      <details class="setup-more"><summary>${icon("globe")}<span>${esc(t("setup.region", {zone: guessZone || "UTC", currency}))}</span></summary><div class="setup-set two">
+        <label class="field">${esc(t("settings.locale"))}<select class="input" name="locale">${locales}</select></label>
+        <label class="field">${esc(t("settings.timeZone"))}<select class="input" name="time_zone">${zones}</select></label>
+        <label class="field">${esc(t("settings.country"))}<input class="input" name="country" maxlength="2" value="${esc(country)}" required autocomplete="country"></label>
+        <label class="field">${esc(t("settings.currency"))}<input class="input" name="currency" maxlength="3" value="${esc(currency)}" required></label>
+        <label class="field">${esc(t("settings.weekStart"))}<select class="input" name="week_start"><option value="1">${esc(t("settings.monday"))}</option><option value="0" ${country === "US" ? "selected" : ""}>${esc(t("settings.sunday"))}</option></select></label>
+        <label class="field">${esc(t("settings.dateStyle"))}<select class="input" name="date_style"><option value="short">${esc(t("settings.styleShort"))}</option><option value="medium" selected>${esc(t("settings.styleMedium"))}</option><option value="long">${esc(t("settings.styleLong"))}</option></select></label>
+        <label class="field">${esc(t("settings.taxLabel"))}<input class="input" name="tax_label" value="${esc(({AU: "GST", NZ: "GST", SG: "GST", GB: "VAT", IE: "VAT", DE: "MwSt.", FR: "TVA", ES: "IVA", PT: "IVA", BR: "ICMS", CA: "GST/HST", US: "Sales tax"})[country] || state.config.tax_label || "Tax")}" required></label>
+      </div></details>
+      <p class="error" id="setup-error" role="alert"></p>
+      <div class="setup-actions"><button class="button magic lg" type="submit">${esc(t("auth.createOwner"))}${icon("arrow")}</button><p class="micro">${icon("shield")}<span>${esc(t("setup.next2fa"))}</span></p></div></form></div>`;
   document.querySelector("#setup-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    const form = event.target;
+    const bad = [...form.querySelectorAll(".input")].find((input) => !input.checkValidity());
+    if (bad) { if (bad.closest("details")) bad.closest("details").open = true; bad.reportValidity(); return; }
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true;
     try {
-      await api("/api/setup", {method:"POST", body: JSON.stringify(Object.fromEntries(new FormData(event.target)))});
+      const body = Object.fromEntries(new FormData(form));
+      body.week_start = Number(body.week_start);
+      body.country = String(body.country).toUpperCase();
+      body.currency = String(body.currency).toUpperCase();
+      await api("/api/setup", {method:"POST", body: JSON.stringify(body)});
       state.config = await api("/api/public-config");
       applyBrand();
       state.view = "home";
       loginView(t("auth.created"));
     } catch (err) {
+      button.disabled = false;
       document.querySelector("#setup-error").textContent = err.message;
     }
   });
 }
 
 const NAV_SECTIONS = () => [
-  [t("nav.sectionDaily"), ["mfa", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
+  [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
   [t("nav.sectionTeam"), ["roster", "attendance", "notes", "log", "enquiries"]],
   [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "settings", "audit"]],
 ];
@@ -729,6 +776,15 @@ async function render() {
   }
   if (state.session.next && state.session.next !== "ready") return auth.flowView();
   if (state.recoveryCodes) return auth.flowView();
+  const role = state.session.user?.role;
+  if ((role === "owner" || role === "manager") && state.onboarding === undefined && !state.config.demo) {
+    state.onboarding = null;
+    try {
+      const status = await onboard.load();
+      // A brand-new portal opens on the setup guide once; after that it lives in the menu until finished.
+      if (!status.finished && status.done <= 2 && state.view === "home") state.view = "guide";
+    } catch (_) { state.onboarding = null; }
+  }
   const section = app.querySelector('section[aria-labelledby="view-title"] .view-body');
   const changed = state.lastView !== state.view;
   let wait = null;
@@ -736,7 +792,7 @@ async function render() {
     app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
     wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
   }
-  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, ...demand().views};
+  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views};
   try {
     await (views[state.view] || homeView)();
   } catch (err) {
@@ -830,7 +886,8 @@ async function homeView() {
     const icons = ["people", "enrolments", "clock", "wallet"];
     bento = `<div class="bento family">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button magic" type="button" data-view="enrolments">${esc(t("booking.title"))}${icon("arrow")}</button>`, "b-feature")}${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`)).join("")}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button rim" type="button" data-view="finance">${esc(t("nav.invoices"))}${icon("arrow")}</button>`, "b-pay")}${upNextPanel(open.times, enrolled.enrolments, "wide")}</div>`;
   }
-  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}${bento}`);
+  const guide = me.role === "owner" || me.role === "manager" ? onboard.homeCard() : "";
+  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${guide}${alerts}${bento}`);
 }
 
 async function peopleView() {
@@ -1370,6 +1427,7 @@ function fillLocales() {
 async function signOut() {
   try { await api("/api/logout", {method:"POST", body:"{}"}); } catch (_) {}
   state.session = null;
+  state.onboarding = undefined;
   state.notify = null;
   state.view = "home";
   render();

@@ -25,6 +25,7 @@ from . import mailer as mailer_service
 from . import calendar_feed
 from . import demand
 from . import guest_routes
+from . import onboarding
 from . import documents
 from . import pages
 from . import exporter
@@ -496,6 +497,7 @@ def create_app():
             except Exception:  # noqa: BLE001 - keep the loop alive, the queue shows failures
                 logging.getLogger("portal").exception("Background send failed")
 
+    onboard: dict = {}
     app = FastAPI(title=settings.business_name, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.settings = settings
     app.state.db = Database(settings)
@@ -690,6 +692,14 @@ def create_app():
                 import json
                 payload["labels"] = {**payload["labels"], **json.loads(stored["labels"])}
             payload["business_type"] = stored.get("business_type", "")
+            extra = onboard["brand_overrides"](stored) if onboard else {}
+            if extra.get("logo"):
+                payload["logo"] = extra["logo"]
+            if extra.get("accent"):
+                payload["colours"] = {**payload["colours"], "blue": extra["accent"]}
+            if extra.get("contact"):
+                payload["contact"] = {**payload["contact"], **extra["contact"]}
+            payload["hours"] = extra.get("hours", {})
             payload["needs_setup"] = user_count == 0 and not settings.demo
             payload["presets"] = {key: value for key, value in PRESETS.items()}
             region = region_settings(conn)
@@ -1135,9 +1145,11 @@ def create_app():
 
     def brand(conn) -> dict:
         stored = stored_settings(conn)
+        extra = onboard["brand_overrides"](stored) if onboard else {}
         return {
             "business_name": stored.get("business_name") or settings.business_name,
-            "logo": settings.logo, "colours": settings.colours, "contact": settings.contact,
+            "logo": extra.get("logo") or settings.logo, "colours": settings.colours,
+            "contact": {**settings.contact, **extra.get("contact", {})},
         }
 
     def currency_for(conn) -> str:
@@ -2363,6 +2375,21 @@ def create_app():
         brand=brand, currency_for=currency_for, own_invoice=own_invoice, invoice_email=invoice_email, deliver_due=deliver_due,
         visible_participant=visible_participant, region_settings=region_settings,
     )
+
+    def payments_status() -> dict:
+        stripe = getattr(app.state, "stripe", None)
+        return {"card": bool(stripe and stripe.enabled), "test_mode": bool(stripe and stripe.enabled and stripe.test_mode),
+                "mode": settings.payment_mode, "link": bool(settings.payment_link or settings.stripe_payment_link),
+                "mailer": bool(settings.smtp_host and settings.smtp_from)}
+
+    onboard.update(onboarding.register(
+        app, settings=settings, database=database, management=management, stored_settings=stored_settings,
+        save_setting=save_setting, payments_status=payments_status,
+    ))
+
+    @app.exception_handler(PortalError)
+    async def portal_error(request: Request, exc: PortalError):
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status)
 
     guest = SimpleNamespace(**guest_routes.register(
         app, settings=settings, database=database, session_user=session_user, management=management,
