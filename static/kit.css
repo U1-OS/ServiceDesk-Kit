@@ -34,23 +34,27 @@ body[data-role="public"] .nav {
 :root[data-theme="light"] body[data-role="public"] .nav { background: rgba(255, 255, 255, .72); box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 12px 40px -18px rgba(30, 24, 90, .25); }
 body[data-role="public"] .nav-links { visibility: hidden; }
 .locale-picker select {
-  min-height: 40px;
+  height: 40px;
   max-width: 9.5rem;
-  padding: 0 30px 0 12px;
+  padding: 0 32px 0 14px;
   border-radius: 12px;
   border: 1px solid var(--line);
   background-color: color-mix(in srgb, var(--surface-2) 70%, transparent);
   color: var(--ink);
-  font: 600 var(--text-sm) / 1 var(--font);
+  font: 600 var(--text-sm) / 40px var(--font);
   appearance: none;
   -webkit-appearance: none;
+  -moz-appearance: none;
   background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
   background-position: calc(100% - 16px) 52%, calc(100% - 11px) 52%;
   background-size: 5px 5px;
   background-repeat: no-repeat;
   cursor: pointer;
   box-shadow: var(--highlight);
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
 }
+.locale-picker select::picker-icon { display: none; }
+.locale-picker select:hover { border-color: var(--line-strong); background-color: var(--surface-3); }
 .locale-picker select option { background: var(--surface-solid); color: var(--ink); }
 .search-trigger {
   display: inline-flex;
@@ -1300,3 +1304,254 @@ form.panel > h2 { margin-bottom: 0; }
 .offline-bar { position: fixed; inset-inline: 0; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 90; width: max-content; max-width: calc(100% - 24px); margin-inline: auto; padding: 10px 16px; border-radius: 999px; background: #f4f5fb; color: #0a0b16; font: 600 var(--text-sm, 14px)/1.3 var(--font, system-ui); box-shadow: 0 10px 30px rgb(0 0 0 / .35); }
 body:not([data-role="public"]) .offline-bar { bottom: calc(84px + env(safe-area-inset-bottom)); }
 .offline-panel { max-width: 520px; margin: 12vh auto 0; text-align: center; }
+
+
+/* ==========================================================================
+   V4 Friendly, Animated & Interactive UI Rebuild
+   ========================================================================== */
+
+/* Softer, warmer light-mode hero atmosphere */
+:root[data-theme="light"] .floor { opacity: .14; }
+:root[data-theme="light"] .orb .ring { opacity: .35; }
+:root[data-theme="light"] .orb .core { opacity: .28; }
+:root[data-theme="light"] .signin-card {
+  background: rgba(255, 255, 255, .92);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .98) inset, 0 24px 60px -24px rgba(30, 41, 82, .20), 0 0 0 1px rgba(15, 23, 42, .06);
+}
+
+/* Unified 1-click Demo Bar (replaces 3x duplicate demo buttons) */
+.demo-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--surface-solid) 86%, transparent);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  box-shadow: var(--elev-1);
+  margin-bottom: var(--s4);
+  animation: pop-in 240ms var(--ease-spring) both;
+}
+.demo-bar-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+.demo-bar-lead strong { color: var(--ink); font-weight: 650; }
+.demo-bar-pills { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.demo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: 600 var(--text-xs) / 1 var(--font);
+  cursor: pointer;
+  transition: transform var(--fast) var(--ease), background var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+.demo-chip svg { width: 13px; height: 13px; color: var(--primary-text); }
+.demo-chip:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-ink);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--primary) 65%, transparent);
+}
+.demo-chip:hover svg { color: var(--primary-ink); }
+.demo-chip:active { transform: scale(.96); }
+.demo-chip:focus-visible { outline: none; box-shadow: var(--focus); }
+
+/* Friendly hero reassurance pills */
+.hero-trust {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-top: var(--s4);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 520;
+}
+.hero-trust span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.hero-trust svg {
+  width: 15px;
+  height: 15px;
+  color: var(--success);
+  flex: none;
+}
+
+/* Live "Next open time" interactive quick-book card in the hero */
+.next-open-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: var(--s4);
+  padding: 10px 16px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--line-strong));
+  background: color-mix(in srgb, var(--surface-solid) 90%, var(--primary) 4%);
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+  box-shadow: var(--elev-1);
+  transition: transform var(--med) var(--ease), border-color var(--fast), box-shadow var(--med) var(--ease);
+  animation: card-rise 260ms var(--ease) both;
+}
+.next-open-pill:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--line-strong));
+  box-shadow: var(--elev-2);
+}
+.next-open-pill:focus-visible { outline: none; box-shadow: var(--focus); }
+.next-open-pill svg { width: 16px; height: 16px; color: var(--primary-text); transition: transform var(--fast) var(--ease); }
+.next-open-pill:hover svg { transform: translateX(3px); }
+.next-open-text { display: grid; gap: 2px; }
+.next-open-text small { font-size: var(--text-2xs); font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--success); }
+.next-open-text b { font-size: var(--text-sm); font-weight: 620; color: var(--ink); }
+
+/* Friendly guest reassurance inside sign-in card */
+.signin-guest-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: var(--s4);
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.signin-guest-note svg { width: 15px; height: 15px; flex: none; color: var(--primary-text); }
+
+/* Interactive Revenue Area Chart: smooth reveal + hover crosshair + glass tooltip */
+.chart-wrap { cursor: crosshair; }
+.chart-area, .chart-line { animation: chart-reveal 620ms var(--ease) both; }
+.chart-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--primary) 60%, var(--line-strong)), transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+.chart-hover-dot {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: var(--primary);
+  border: 2px solid var(--surface-solid);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 26%, transparent);
+  pointer-events: none;
+  z-index: 3;
+  transition: left 60ms linear, top 60ms linear;
+}
+.chart-tip {
+  position: absolute;
+  top: 6px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--surface-solid) 94%, transparent);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  box-shadow: var(--elev-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 4;
+}
+.chart-tip span { color: var(--muted); font-weight: 560; }
+.chart-tip b { color: var(--ink); font-family: var(--font-display); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* Staggered Bento Dashboard Entrance + Cursor Spotlight Sheen */
+.bento > * {
+  animation: card-rise 260ms var(--ease) both;
+  animation-delay: calc(var(--stagger, 0) * 40ms);
+}
+.bento .card::before,
+.bento .metric::before,
+.shortcut::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(240px circle at var(--px, -200px) var(--py, -200px), color-mix(in srgb, var(--primary) 10%, transparent), transparent 65%);
+  opacity: 0;
+  transition: opacity var(--med) var(--ease);
+  pointer-events: none;
+}
+.bento .card:hover::before,
+.bento .metric:hover::before,
+.shortcut:hover::before { opacity: 1; }
+
+/* Interactive Clickable KPI Tiles */
+.metric.is-link { cursor: pointer; }
+.metric.is-link:hover {
+  transform: translateY(-3px);
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--line-strong));
+  box-shadow: var(--elev-3);
+}
+.metric.is-link:active { transform: translateY(-1px) scale(.99); }
+.metric.is-link:focus-visible { outline: none; box-shadow: var(--focus); }
+.metric-arrow {
+  margin-inline-start: auto;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: var(--faint);
+  transition: transform var(--fast) var(--ease), color var(--fast), background var(--fast);
+}
+.metric-arrow svg { width: 14px; height: 14px; }
+.metric.is-link:hover .metric-arrow {
+  color: var(--primary-text);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  transform: translateX(2px);
+}
+
+/* Session capacity bar inside Up Next timeline */
+.tl-bar {
+  display: block;
+  width: min(140px, 100%);
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.tl-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  transition: width 360ms var(--ease);
+}
+
+/* Smoother public booker chip physics */
+.day, .time-chip {
+  transition: transform var(--fast) var(--ease-spring), border-color var(--fast), background var(--fast), box-shadow var(--med) var(--ease);
+}
+.day:hover, .time-chip:hover { transform: translateY(-2px); }
+.day:active, .time-chip:active { transform: scale(.97); }

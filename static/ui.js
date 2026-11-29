@@ -108,8 +108,8 @@ export function sparkline(values, label = "") {
   </svg>`;
 }
 
-/** Area chart for weekly totals. Axis labels sit in HTML so text never stretches. */
-export function areaChart(values, labels, ariaLabel) {
+/** Interactive area chart for weekly totals. Hover or focus any week to inspect its exact value. */
+export function areaChart(values, labels, ariaLabel, formatted = null) {
   if (!values || !values.length) return "";
   const id = `chr${uid += 1}`;
   const width = 600, height = 190;
@@ -120,12 +120,92 @@ export function areaChart(values, labels, ariaLabel) {
   const ticks = labels.map((text, index) => (index === 0 || index === labels.length - 1 || index === Math.floor(labels.length / 2)) ? `<span>${text}</span>` : "").filter(Boolean).join("");
   const last = pts[pts.length - 1];
   const dot = `<span class="chart-dot" style="left:${(last[0] / width * 100).toFixed(2)}%;top:${(last[1] / height * 100).toFixed(2)}%"></span>`;
-  return `<div class="chart-wrap"><svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${ariaLabel}">
-    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--primary);stop-opacity:.45"/><stop offset=".6" style="stop-color:var(--accent);stop-opacity:.10"/><stop offset="1" style="stop-color:var(--accent);stop-opacity:0"/></linearGradient>
+  const points = pts.map(([x, y], index) => ({
+    x: Number((x / width * 100).toFixed(2)),
+    y: Number((y / height * 100).toFixed(2)),
+    label: String(labels[index] || ""),
+    value: formatted ? String(formatted[index] ?? "") : String(values[index] ?? ""),
+  }));
+  const payload = JSON.stringify(points).replace(/'/g, "&#39;");
+  return `<div class="chart-wrap" data-chart='${payload}'><svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${ariaLabel}">
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--primary);stop-opacity:.38"/><stop offset=".65" style="stop-color:var(--accent);stop-opacity:.09"/><stop offset="1" style="stop-color:var(--accent);stop-opacity:0"/></linearGradient>
     <linearGradient id="${id}l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" style="stop-color:var(--primary)"/><stop offset="1" style="stop-color:var(--accent)"/></linearGradient></defs>
-    ${grid}<path d="${area}" fill="url(#${id})"/>
-    <path d="${line}" fill="none" ${LINE}="url(#${id}l)" ${LINE}-width="2.5" ${LINE}-linecap="round" vector-effect="non-scaling-${LINE}"/>
-  </svg>${dot}</div><div class="chart-axis">${ticks}</div>`;
+    ${grid}<path class="chart-area" d="${area}" fill="url(#${id})"/>
+    <path class="chart-line" pathLength="1" d="${line}" fill="none" ${LINE}="url(#${id}l)" ${LINE}-width="2.75" ${LINE}-linecap="round" vector-effect="non-scaling-${LINE}"/>
+  </svg>${dot}<span class="chart-guide" aria-hidden="true" hidden></span><span class="chart-hover-dot" aria-hidden="true" hidden></span><div class="chart-tip" role="tooltip" hidden></div></div><div class="chart-axis">${ticks}</div>`;
+}
+
+/** Attach hover crosshair + floating value tooltip to every interactive chart in root. */
+export function bindCharts(root) {
+  if (!root) return;
+  root.querySelectorAll(".chart-wrap[data-chart]").forEach((wrap) => {
+    if (wrap.dataset.chartBound) return;
+    wrap.dataset.chartBound = "1";
+    let points = [];
+    try { points = JSON.parse(wrap.dataset.chart || "[]"); } catch (_) { return; }
+    if (!points.length) return;
+    const guide = wrap.querySelector(".chart-guide");
+    const hdot = wrap.querySelector(".chart-hover-dot");
+    const tip = wrap.querySelector(".chart-tip");
+    const show = (index) => {
+      const pt = points[Math.max(0, Math.min(points.length - 1, index))];
+      if (!pt) return;
+      guide.hidden = false;
+      hdot.hidden = false;
+      tip.hidden = false;
+      guide.style.left = `${pt.x}%`;
+      hdot.style.left = `${pt.x}%`;
+      hdot.style.top = `${pt.y}%`;
+      tip.style.left = `${Math.max(12, Math.min(88, pt.x))}%`;
+      tip.innerHTML = `<span>${pt.label}</span><b>${pt.value}</b>`;
+    };
+    const hide = () => { guide.hidden = true; hdot.hidden = true; tip.hidden = true; };
+    wrap.addEventListener("pointermove", (event) => {
+      const box = wrap.getBoundingClientRect();
+      if (!box.width) return;
+      const pct = Math.max(0, Math.min(1, (event.clientX - box.left) / box.width));
+      const idx = Math.round(pct * (points.length - 1));
+      show(idx);
+    });
+    wrap.addEventListener("pointerleave", hide);
+  });
+}
+
+/** Smoothly animate KPI and revenue numbers on mount (skipped for reduced motion). */
+export function animateNumbers(root, formatters) {
+  if (!root || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  root.querySelectorAll("[data-count-to]").forEach((el) => {
+    if (el.dataset.counted) return;
+    el.dataset.counted = "1";
+    const target = Number(el.dataset.countTo);
+    const kind = el.dataset.countKind || "number";
+    if (!Number.isFinite(target) || target === 0) return;
+    const fmt = kind === "money" ? formatters.money : formatters.number;
+    const start = performance.now();
+    const duration = 420;
+    const step = (now) => {
+      const p = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      el.textContent = fmt(Math.round(target * eased));
+      if (p < 1) requestAnimationFrame(step);
+      else el.textContent = fmt(target);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+/** Subtle cursor-following sheen on interactive bento cards and shortcuts. */
+export function bindSpotlights(root) {
+  if (!root || !window.matchMedia("(prefers-reduced-motion: no-preference) and (pointer: fine)").matches) return;
+  root.querySelectorAll(".bento .card, .bento .metric, .shortcut, .role-card").forEach((el) => {
+    if (el.dataset.spotBound) return;
+    el.dataset.spotBound = "1";
+    el.addEventListener("pointermove", (event) => {
+      const r = el.getBoundingClientRect();
+      el.style.setProperty("--px", `${(event.clientX - r.left).toFixed(0)}px`);
+      el.style.setProperty("--py", `${(event.clientY - r.top).toFixed(0)}px`);
+    });
+  });
 }
 
 /** Initials for an avatar, from a name. */
