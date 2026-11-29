@@ -9,7 +9,7 @@ from html import escape
 from .i18n import get_locale, t
 
 PAGE = """<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex"><title>{title}</title><link rel="stylesheet" href="/static/theme.css"><script src="/static/boot.js"></script>
+<meta name="robots" content="noindex"><link rel="icon" href="/static/logo.svg" type="image/svg+xml"><title>{title}</title><link rel="stylesheet" href="/static/theme.css"><script src="/static/boot.js"></script>
 <style>
 .err-wrap {{ min-height: 100vh; display: grid; place-items: center; padding: 24px; position: relative; z-index: 1; }}
 .err-card {{ max-width: 480px; text-align: center; padding: 40px 32px; }}

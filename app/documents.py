@@ -48,7 +48,7 @@ body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-i
   background: radial-gradient(60% 50% at 15% 0%, color-mix(in srgb, var(--accent) 34%, transparent), transparent 70%),
               radial-gradient(50% 40% at 90% 10%, rgba(34,211,238,.18), transparent 70%),
               radial-gradient(40% 40% at 50% 100%, rgba(236,72,153,.10), transparent 70%); }
-.bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px max(16px, calc(50vw - 430px));
+.bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px max(16px, calc(50vw - 600px));
   background: rgba(10,12,22,.72); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%);
   border-bottom: 1px solid rgba(255,255,255,.08); color: #eef0ff; }
 .bar .crumb { display: flex; align-items: center; gap: 10px; min-width: 0; margin-right: auto; font-weight: 600; }
@@ -87,7 +87,7 @@ body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-i
 .title { text-align: right; }
 .title h1 { font: 650 30px/1.05 "Space Grotesk Kit", "Inter Kit", system-ui, "PingFang SC", sans-serif; letter-spacing: -.03em; margin: 0; }
 .title .no { margin-top: 6px; color: var(--muted); font: 600 13px/1.3 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .02em; }
-.stamp { position: absolute; top: 118px; right: 54px; transform: rotate(-9deg); padding: 6px 16px; border: 3px solid currentColor; border-radius: 10px;
+.stamp { display: inline-block; margin-top: 14px; transform: rotate(-7deg); transform-origin: right center; padding: 6px 16px; border: 3px solid currentColor; border-radius: 10px;
   font: 800 20px/1 "Space Grotesk Kit", "Inter Kit", system-ui, sans-serif; letter-spacing: .14em; text-transform: uppercase; opacity: .82;
   mix-blend-mode: multiply; pointer-events: none; }
 .stamp small { display: block; font: 700 9.5px/1.2 "Inter Kit", system-ui, sans-serif; letter-spacing: .1em; text-align: center; margin-top: 3px; }
@@ -165,13 +165,16 @@ table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nu
   .facts { grid-template-columns: 1fr 1fr; } .facts > div:nth-child(3) { border-left: 0; } .facts > div:nth-child(n+3) { border-top: 1px solid var(--line); }
   .items th.u, .items td.u, .items th.g, .items td.g { display: none; } .items td.desc { width: auto; }
   .sum, .pay, .notes { grid-template-columns: 1fr; } .qrcard { justify-items: start; text-align: left; }
-  .bar .crumb small { display: none; }
+  .bar { gap: 6px; padding: 8px 10px; } .bar .crumb small { display: none; } .bar .crumb { order: -1; width: 100%; }
+  .bar .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .bar a, .bar button, .bar select { padding: 0 11px; } .bar button.primary { margin-left: auto; }
+  .stamp { font-size: 14px; padding: 5px 10px; transform-origin: left center; }
 }
 @page { size: __PAPER__; margin: 14mm 14mm 16mm; }
 @media print { body { background: #fff; }
   body::before, .bar, .toast, .dialog { display: none !important; }
   .wrap { padding: 0; } .sheet { box-shadow: none; margin: 0; max-width: none; padding: 0; border-radius: 0; overflow: visible; }
-  .sheet::before { display: none; } .stamp { top: 70px; right: 0; }
+  .sheet::before { display: none; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   a { color: inherit; } .pay, .notes, .sum, .history, .thanks { break-inside: avoid; page-break-inside: avoid; }
   .items tbody tr:nth-child(even) td { background: transparent; }
@@ -251,14 +254,14 @@ def _page(title: str, accent: str, body: str, *, bar: str = "", csrf: str = "", 
     style = STYLE.replace("__ACCENT__", escape(accent)).replace("__PAPER__", paper)
     options = "".join(f'<option value="{size}"{" selected" if size == paper else ""}>{size}</option>' for size in ("A4", "Letter"))
     actions = (
-        f'<nav class="bar" aria-label="{escape(t("invoice.actions"))}"><a href="/">{ICONS["back"]}{escape(t("invoice.back"))}</a>'
+        f'<nav class="bar" aria-label="{escape(t("invoice.actions"))}"><a href="/">{ICONS["back"]}<span class="lbl">{escape(t("invoice.back"))}</span></a>'
         f'<div class="crumb">{bar}</div>'
         f'<select data-paper aria-label="{escape(t("invoice.paper"))}">{options}</select>'
-        f'<button type="button" data-copy>{ICONS["link"]}{escape(t("invoice.copyLink"))}</button>{buttons}'
+        f'<button type="button" data-copy>{ICONS["link"]}<span class="lbl">{escape(t("invoice.copyLink"))}</span></button>{buttons}'
         f'<button type="button" class="primary" data-print>{ICONS["print"]}{escape(t("invoice.print"))}</button></nav>'
     )
     return (f"<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-            f"<meta name=\"robots\" content=\"noindex\"><title>{escape(title)}</title><style>{style}</style><style id=\"paper-size\"></style></head>"
+            f"<meta name=\"robots\" content=\"noindex\"><link rel=\"icon\" href=\"/static/logo.svg\" type=\"image/svg+xml\"><title>{escape(title)}</title><style>{style}</style><style id=\"paper-size\"></style></head>"
             f"<body data-csrf=\"{escape(csrf)}\" data-copied=\"{escape(t('invoice.copied'))}\" data-done=\"{escape(t('invoice.done'))}\">"
             f"{actions}{body}<div class=\"toast\" role=\"status\" aria-live=\"polite\"></div><script>{SCRIPT}</script></body></html>")
 
@@ -418,9 +421,8 @@ def invoice_html(invoice: dict, *, currency: str, brand: dict, cfg: dict, manage
     owing = invoice.get("credit_balance_cents") and t("invoice.inCredit") or t("invoice.amountDue")
     owing_value = invoice.get("credit_balance_cents") or invoice.get("balance_cents", invoice["amount_cents"])
     body = f"""<div class="wrap"><main class="sheet">
-{stamp}
 <header class="head">{_seller_block(seller, brand, cfg)}
-<div class="title"><h1>{escape(heading)}</h1><div class="no">{escape(number)}</div></div></header>
+<div class="title"><h1>{escape(heading)}</h1><div class="no">{escape(number)}</div>{stamp}</div></header>
 <section class="facts">
 <div><span class="label">{escape(t('invoice.billTo'))}</span><strong>{escape(buyer_name or '—')}</strong><span class="sub">{escape(buyer.get('email', ''))}</span></div>
 <div><span class="label">{escape(t('invoice.dateIssued'))}</span><strong>{_date(invoice.get('issue_date'))}</strong></div>
@@ -440,9 +442,9 @@ def invoice_html(invoice: dict, *, currency: str, brand: dict, cfg: dict, manage
     extra, dialog = "", ""
     if manage and invoice.get("id"):
         if invoice["status"] == "approved" and not invoice.get("voided_at"):
-            extra += f'<button type="button" data-send="/api/invoices/{int(invoice["id"])}/send">{ICONS["send"]}{escape(t("invoice.sendNow"))}</button>'
+            extra += f'<button type="button" data-send="/api/invoices/{int(invoice["id"])}/send">{ICONS["send"]}<span class="lbl">{escape(t("invoice.sendNow"))}</span></button>'
         if balance > 0 and status not in {"draft", "void"}:
-            extra += f'<button type="button" data-pay="/api/invoices/{int(invoice["id"])}/payments">{ICONS["cash"]}{escape(t("invoice.recordPayment"))}</button>'
+            extra += f'<button type="button" data-pay="/api/invoices/{int(invoice["id"])}/payments">{ICONS["cash"]}<span class="lbl">{escape(t("invoice.recordPayment"))}</span></button>'
             methods = "".join(f'<option value="{m}">{escape(t("status." + m))}</option>' for m in ("bank", "cash", "card", "link", "other"))
             dialog = (f'<dialog class="dialog"><form method="dialog" data-bad="{escape(t("error.lineAmount"))}"><h2>{escape(t("invoice.recordPayment"))}</h2>'
                       f'<label>{escape(t("finance.amount"))}<input name="amount" inputmode="decimal" value="{Decimal(balance) / 100:.2f}" required></label>'
@@ -481,9 +483,8 @@ def receipt_html(payment: dict, invoice: dict | None, *, currency: str, brand: d
         totals.append(f'<tr class="owing"><td>{escape(t("invoice.balance"))}</td><td class="n">{escape(money(invoice["balance_cents"], currency))}</td></tr>')
     number = payment["receipt_number"]
     body = f"""<div class="wrap"><main class="sheet">
-{stamp}
 <header class="head">{_seller_block(seller, brand, cfg)}
-<div class="title"><h1>{escape(t('invoice.receipt'))}</h1><div class="no">{escape(number)}</div></div></header>
+<div class="title"><h1>{escape(t('invoice.receipt'))}</h1><div class="no">{escape(number)}</div>{stamp}</div></header>
 <section class="facts">
 <div><span class="label">{escape(t('invoice.receivedFrom'))}</span><strong>{escape(buyer_name or '—')}</strong><span class="sub">{escape(buyer.get('email', ''))}</span></div>
 <div><span class="label">{escape(t('invoice.received'))}</span><strong>{_date(payment.get('received_on'))}</strong></div>
@@ -539,9 +540,9 @@ def credit_note_html(refund: dict, invoice: dict, *, currency: str, brand: dict,
         totals.append(f'<tr><td>{escape(t("credit.gstAdjust", tax=tax_label))}</td><td class="n">{escape(money(-gst, currency))}</td></tr>')
     totals.append(f'<tr class="grand"><td>{escape(t("credit.total"))}</td><td class="n">{escape(money(-amount, currency))}</td></tr>')
     if taxed:
-        explain = t("credit.explain", number=inv_number, date=invoice.get("issue_date") or "", tax=tax_label, amount=money(gst, currency))
+        explain = t("credit.explain", number=inv_number, date="\x00", tax=tax_label, amount=money(gst, currency))
     else:
-        explain = t("credit.explainNoTax", number=inv_number, date=invoice.get("issue_date") or "")
+        explain = t("credit.explainNoTax", number=inv_number, date="\x00")
     facts_extra = ""
     if refund.get("kind") == "return" or refund.get("items_returned"):
         cond = refund.get("item_condition") or ""
@@ -550,16 +551,15 @@ def credit_note_html(refund: dict, invoice: dict, *, currency: str, brand: dict,
                        f'{escape(t("credit.restocked"))}: {escape(t("credit.yes") if refund.get("restock") else t("credit.no"))}</p></div></section>')
     number = refund.get("number") or ""
     body = f"""<div class="wrap"><main class="sheet">
-<div class="stamp refunded" aria-hidden="true">{escape(t('credit.title'))}<small>{_date(refund.get('issue_date'))}</small></div>
 <header class="head">{_seller_block(seller, brand, cfg)}
-<div class="title"><h1>{escape(heading)}</h1><div class="no">{escape(number)}</div></div></header>
+<div class="title"><h1>{escape(heading)}</h1><div class="no">{escape(number)}</div><div class="stamp refunded" aria-hidden="true">{escape(t('credit.title'))}<small>{_date(refund.get('issue_date'))}</small></div></div></header>
 <section class="facts">
 <div><span class="label">{escape(t('invoice.billTo'))}</span><strong>{escape(buyer_name or '—')}</strong><span class="sub">{escape(buyer.get('email', ''))}</span></div>
 <div><span class="label">{escape(t('invoice.dateIssued'))}</span><strong>{_date(refund.get('issue_date'))}</strong></div>
 <div><span class="label">{escape(t('credit.original'))}</span><strong>{escape(inv_number)}</strong><span class="sub">{_date(invoice.get('issue_date'))}</span></div>
 <div class="due"><span class="label">{escape(t('credit.total'))}</span><strong>{escape(money(amount, currency))}</strong></div>
 </section>
-<p class="explain">{escape(explain)}</p>
+<p class="explain">{escape(explain).replace(chr(0), _date(invoice.get("issue_date")))}</p>
 <table class="items"><thead><tr><th>{escape(t('finance.description'))}</th><th class="n">{escape(t('invoice.qty'))}</th><th class="n u">{escape(t('invoice.unit'))}</th><th class="n">{escape(t('finance.amount'))}</th></tr></thead>
 <tbody>{rows}</tbody></table>
 <section class="sum block"><div class="taxnotes"><p>{escape(t('credit.reason'))}: <strong>{escape(t(REASON_KEYS.get(refund.get('reason') or 'other', 'status.other')))}</strong></p>
