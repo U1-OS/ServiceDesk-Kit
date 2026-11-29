@@ -234,3 +234,49 @@ class XeroIntegration:
             raise XeroError("Xero did not return an invoice id.")
         return {"provider": "xero", "provider_id": invoices[0]["InvoiceID"], "provider_status": self.settings.xero_invoice_status.lower(),
                 "contact_id": contact_id}
+
+    def credit_note_payload(self, refund: dict, invoice: dict, contact_id: str) -> dict:
+        """An ACCRECCREDIT draft that mirrors the portal's adjustment note."""
+        seller = invoice.get("seller") or {}
+        registered = bool(seller.get("tax_registered")) and bool(invoice.get("tax_rate_bp")) and bool(refund.get("tax_cents"))
+        lines = []
+        for line in refund.get("lines") or []:
+            item = {"Description": line["description"], "Quantity": line["quantity_x100"] / 100,
+                    "UnitAmount": line["unit_cents"] / 100, "AccountCode": self.settings.xero_account_code}
+            tax_type = self.settings.xero_tax_type_taxable if line.get("taxable") else self.settings.xero_tax_type_free
+            if registered and tax_type:
+                item["TaxType"] = tax_type
+            lines.append(item)
+        if not lines:
+            item = {"Description": f"Adjustment to {invoice.get('number') or ''}".strip(), "Quantity": 1,
+                    "UnitAmount": int(refund["amount_cents"]) / 100, "AccountCode": self.settings.xero_account_code}
+            if registered and self.settings.xero_tax_type_taxable:
+                item["TaxType"] = self.settings.xero_tax_type_taxable
+            lines.append(item)
+        if not registered:
+            amount_types = "NoTax"
+        elif refund.get("lines"):
+            amount_types = "Inclusive" if invoice.get("prices_include_tax") else "Exclusive"
+        else:
+            amount_types = "Inclusive"
+        return {"Type": "ACCRECCREDIT", "Contact": {"ContactID": contact_id}, "CreditNoteNumber": refund.get("number") or "",
+                "Reference": (invoice.get("number") or "")[:255], "Date": refund.get("issue_date") or None,
+                "LineAmountTypes": amount_types, "Status": "DRAFT", "LineItems": lines}
+
+    def push_credit_note(self, refund: dict, invoice: dict, contact: dict) -> dict:
+        """Credit notes always go to Xero as drafts, so the owner allocates them there."""
+        if not self.enabled:
+            return {"provider": None, "provider_id": None, "provider_status": "not_configured"}
+        if self._transport is not None:
+            result = self._transport({**refund, "type": "credit_note"}, contact)
+            if not isinstance(result, dict) or not result.get("provider_id"):
+                raise XeroNotConfigured("Xero transport did not return a provider id")
+            return {"provider": "xero", "provider_id": str(result["provider_id"]), "provider_status": "drafted"}
+        if not self.credentials_ready():
+            raise XeroNotConfigured("Xero is enabled but client credentials are empty")
+        contact_id = self.ensure_contact(contact)
+        saved = self._api("POST", "CreditNotes", {"CreditNotes": [self.credit_note_payload(refund, invoice, contact_id)]})
+        notes = saved.get("CreditNotes", [])
+        if not notes or not notes[0].get("CreditNoteID"):
+            raise XeroError("Xero did not return a credit note id.")
+        return {"provider": "xero", "provider_id": notes[0]["CreditNoteID"], "provider_status": "draft"}

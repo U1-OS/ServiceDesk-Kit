@@ -181,7 +181,8 @@ def summarise(conn, invoice: dict, today: date) -> dict:
     row["paid_cents"] = paid
     row["balance_cents"] = max(0, int(invoice["amount_cents"]) - paid)
     row["payment_status"] = payment_status(invoice, paid, today)
-    return row
+    from .refunds import apply_to_summary  # local import: refunds builds on this module
+    return apply_to_summary(conn, row, today)
 
 
 def detail(conn, invoice_id: int, today: date) -> dict:

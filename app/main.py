@@ -22,9 +22,11 @@ from . import intake as intake_service
 from . import mailer as mailer_service
 from . import calendar_feed
 from . import documents
+from . import pages
 from . import exporter
 from . import invoicing
 from . import messaging
+from . import refunds as refund_service
 from . import tax as tax_service
 from .i18n import LOCALES, LOCALE_NAMES, canonical, get_locale, resolve_locale, reset_locale, set_locale, t
 from .config import load_settings
@@ -183,6 +185,51 @@ class InvoiceIn(BaseModel):
     booking_id: int | None = None
 
 
+class RefundLineIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    line_id: int
+    quantity: float = Field(gt=0, le=100_000)
+
+
+class RefundIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    invoice_id: int
+    kind: str = Field(default="refund", pattern=r"^(refund|return)$")
+    reason: str = Field(pattern=r"^(cancellation|no_show_waiver|service_issue|goodwill|product_return|other)$")
+    method: str = Field(pattern=r"^(cash|bank|card|link|store_credit|pack_credit)$")
+    amount_cents: int | None = Field(default=None, ge=1, le=10_000_000)
+    lines: list[RefundLineIn] = Field(default_factory=list, max_length=100)
+    notes: str = Field(default="", max_length=1000)
+    items_returned: str = Field(default="", max_length=500)
+    item_condition: str = Field(default="", pattern=r"^(|unopened|as_new|used|damaged)$")
+    restock: bool = False
+    pack_id: int | None = None
+    pack_sessions: int = Field(default=0, ge=0, le=500)
+    issue: bool = True
+
+
+class RefundRequestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    invoice_id: int
+    kind: str = Field(default="refund", pattern=r"^(refund|return)$")
+    reason: str = Field(pattern=r"^(cancellation|no_show_waiver|service_issue|goodwill|product_return|other)$")
+    amount_cents: int | None = Field(default=None, ge=1, le=10_000_000)
+    note: str = Field(default="", max_length=1000)
+    items_returned: str = Field(default="", max_length=500)
+
+
+class RefundDecisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    method: str = Field(default="bank", pattern=r"^(cash|bank|card|link|store_credit|pack_credit)$")
+    amount_cents: int | None = Field(default=None, ge=1, le=10_000_000)
+    notes: str = Field(default="", max_length=1000)
+    item_condition: str = Field(default="", pattern=r"^(|unopened|as_new|used|damaged)$")
+    restock: bool = False
+    pack_id: int | None = None
+    pack_sessions: int = Field(default=0, ge=0, le=500)
+    issue: bool = True
+
+
 class PaymentIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     amount_cents: int = Field(ge=1, le=10_000_000)
@@ -241,6 +288,15 @@ class TaxSettingsIn(BaseModel):
     overdue_reminders: bool = False
     review_link: str = Field(default="", max_length=500)
     review_delay_hours: int = Field(default=2, ge=0, le=24 * 14)
+    invoice_accent: str = Field(default="", pattern=r"^(|#[0-9a-fA-F]{6})$")
+    invoice_logo: str = Field(default="", max_length=500)
+
+    @field_validator("invoice_logo")
+    @classmethod
+    def logo_is_https(cls, value: str) -> str:
+        if value and not (value.startswith("https://") or value.startswith("/static/")):
+            raise ValueError("logo must be an https:// address")
+        return value
 
 
 class TestMessageIn(BaseModel):
@@ -1127,6 +1183,25 @@ def create_app():
         )
         return buyer["email"]
 
+    def receipt_email(conn, invoice_id: int, result: dict) -> str:
+        row = conn.execute(
+            "SELECT i.number, u.email FROM invoices i JOIN users u ON u.id=i.family_id WHERE i.id=?", (invoice_id,)
+        ).fetchone()
+        if not row or not row.get("email"):
+            return ""
+        payment = conn.execute("SELECT amount_cents FROM payments WHERE id=?", (result["id"],)).fetchone()
+        business = brand(conn)["business_name"]
+        lines = [t("mail.body.receipt", business=business, amount=documents.money(payment["amount_cents"], currency_for(conn)),
+                   number=row["number"] or "", receipt=result["receipt_number"])]
+        if result.get("balance_cents"):
+            lines.append(t("mail.body.balance", amount=documents.money(result["balance_cents"], currency_for(conn))))
+        if settings.public_url:
+            lines.append(t("mail.body.receiptLink", url=f"{settings.public_url}/receipts/{result['id']}/print"))
+        mailer_service.enqueue(conn, channel="email", kind="receipt", to_address=row["email"],
+                               subject=t("mail.subject.receipt", number=result["receipt_number"], business=business),
+                               body="\n".join(lines), booking_id=None, scheduled_for=now_iso())
+        return row["email"]
+
     def own_invoice(conn, user: dict, invoice_id: int) -> dict:
         today = business_today(conn)
         item = invoicing.detail(conn, invoice_id, today)
@@ -1236,6 +1311,8 @@ def create_app():
                     cfg=tax_cfg(conn), today=business_today(conn),
                 )
                 audit(conn, user["id"], "record_payment", "invoice", invoice_id, f"{payload.kind} {payload.method} {payload.amount_cents}")
+                if payload.kind == "payment":
+                    receipt_email(conn, invoice_id, result)
                 return result
         return http_call(run)
 
@@ -1263,7 +1340,9 @@ def create_app():
         def run():
             with database.session() as conn:
                 item = own_invoice(conn, user, invoice_id)
-                return documents.invoice_html(item, currency=currency_for(conn), brand=brand(conn), cfg=tax_cfg(conn))
+                manage = user["role"] in MANAGEMENT
+                return documents.invoice_html(item, currency=currency_for(conn), brand=brand(conn), cfg=tax_cfg(conn),
+                                              manage=manage, csrf=user["csrf_token"] if manage else "")
         return HTMLResponse(http_call(run), headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
     @app.get("/receipts/{payment_id}/print", response_class=HTMLResponse)
@@ -1276,6 +1355,136 @@ def create_app():
                 invoice = own_invoice(conn, user, payment["invoice_id"]) if payment["invoice_id"] else None
                 buyer = conn.execute("SELECT first_name, last_name, email FROM users WHERE id=?", (payment["family_id"],)).fetchone() if payment["family_id"] else None
                 return documents.receipt_html(payment, invoice, currency=currency_for(conn), brand=brand(conn), cfg=tax_cfg(conn), buyer=buyer or {})
+        return HTMLResponse(http_call(run), headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
+
+    def refund_followups(conn, user: dict, refund_id: int) -> dict:
+        """After a credit note is issued: email the client and draft it in Xero when connected."""
+        item = refund_service.get(conn, refund_id)
+        extra = {"emailed_to": "", "xero": "not_configured"}
+        if item.get("email"):
+            currency = currency_for(conn)
+            business = brand(conn)["business_name"]
+            method = t("status." + item["method"])
+            lines = [t("mail.body.refund", business=business, number=item["number"], invoice=item["invoice_number"],
+                       amount=documents.money(item["amount_cents"], currency), method=method)]
+            if settings.public_url:
+                lines.append(t("mail.body.creditLink", url=f"{settings.public_url}/credit-notes/{refund_id}/print"))
+            mailer_service.enqueue(conn, channel="email", kind="refund", to_address=item["email"],
+                                   subject=t("mail.subject.refund", number=item["number"], business=business),
+                                   body="\n".join(lines), booking_id=None, scheduled_for=now_iso())
+            extra["emailed_to"] = item["email"]
+            deliver_due(conn)
+        if app.state.xero.enabled:
+            try:
+                invoice = own_invoice(conn, user, item["invoice_id"])
+                pushed = app.state.xero.push_credit_note(item, invoice, invoice["buyer"])
+                conn.execute("UPDATE refunds SET provider_id=? WHERE id=?", (pushed.get("provider_id"), refund_id))
+                extra["xero"] = pushed.get("provider_status", "drafted")
+            except (XeroNotConfigured, XeroError) as exc:
+                extra["xero"] = str(exc)[:200]
+        return extra
+
+    @app.get("/api/refunds")
+    def list_refunds(status: str = "", user: dict = Depends(session_user)):
+        if user["role"] == "staff":
+            raise HTTPException(403, t("error.invoicesLimited"))
+        with database.session() as conn:
+            family = user["id"] if user["role"] == "family" else None
+            rows = refund_service.list_refunds(conn, family_id=family, status=status)
+            out = {"refunds": rows, "currency": currency_for(conn)}
+            if family is None:
+                out["summary"] = refund_service.summary(conn, business_today(conn))
+            else:
+                for row in rows:
+                    for key in ("notes", "requested_by", "decided_by", "provider_id", "pack_id"):
+                        row.pop(key, None)
+        return out
+
+    @app.get("/api/refunds/{refund_id}")
+    def get_refund(refund_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return refund_service.get(conn, refund_id)
+        return http_call(run)
+
+    @app.post("/api/refunds")
+    def create_refund(payload: RefundIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                result = refund_service.create(
+                    conn, actor_id=user["id"], invoice_id=payload.invoice_id, kind=payload.kind, reason=payload.reason,
+                    method=payload.method, amount_cents=payload.amount_cents,
+                    lines=[line.model_dump() for line in payload.lines] or None, notes=payload.notes,
+                    items_returned=payload.items_returned, item_condition=payload.item_condition, restock=payload.restock,
+                    pack_id=payload.pack_id, pack_sessions=payload.pack_sessions, issue=payload.issue,
+                    cfg=tax_cfg(conn), today=business_today(conn),
+                )
+                audit(conn, user["id"], "create_refund", "refund", result["id"],
+                      f"{payload.kind} {payload.method} {result.get('amount_cents', '')} {result.get('number', '')}".strip())
+                if result["status"] == "refunded":
+                    result.update(refund_followups(conn, user, result["id"]))
+                return result
+        return http_call(run)
+
+    @app.post("/api/refunds/request")
+    def request_refund(payload: RefundRequestIn, user: dict = Depends(session_user)):
+        if user["role"] != "family":
+            raise HTTPException(403, t("error.refundClientsOnly"))
+
+        def run():
+            with database.session() as conn:
+                result = refund_service.request_refund(
+                    conn, user=user, invoice_id=payload.invoice_id, kind=payload.kind, reason=payload.reason,
+                    amount_cents=payload.amount_cents, note=payload.note, items_returned=payload.items_returned,
+                )
+                audit(conn, user["id"], "request_refund", "refund", result["id"], payload.reason)
+                return result
+        return http_call(run)
+
+    @app.post("/api/refunds/{refund_id}/approve")
+    def approve_refund(refund_id: int, payload: RefundDecisionIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                result = refund_service.approve(
+                    conn, refund_id, actor_id=user["id"], method=payload.method, amount_cents=payload.amount_cents,
+                    notes=payload.notes, issue=payload.issue, cfg=tax_cfg(conn), today=business_today(conn),
+                    item_condition=payload.item_condition, restock=payload.restock, pack_id=payload.pack_id,
+                    pack_sessions=payload.pack_sessions,
+                )
+                audit(conn, user["id"], "approve_refund", "refund", refund_id, result.get("number", ""))
+                if result["status"] == "refunded":
+                    result.update(refund_followups(conn, user, refund_id))
+                return result
+        return http_call(run)
+
+    @app.post("/api/refunds/{refund_id}/issue")
+    def issue_refund(refund_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                result = refund_service.issue_credit(conn, refund_id, actor_id=user["id"], cfg=tax_cfg(conn), today=business_today(conn))
+                audit(conn, user["id"], "issue_credit_note", "refund", refund_id, result["number"])
+                result.update(refund_followups(conn, user, refund_id))
+                return result
+        return http_call(run)
+
+    @app.post("/api/refunds/{refund_id}/decline")
+    def decline_refund(refund_id: int, payload: RefundDecisionIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                result = refund_service.decline(conn, refund_id, actor_id=user["id"], notes=payload.notes)
+                audit(conn, user["id"], "decline_refund", "refund", refund_id)
+                return result
+        return http_call(run)
+
+    @app.get("/credit-notes/{refund_id}/print", response_class=HTMLResponse)
+    def print_credit_note(refund_id: int, user: dict = Depends(session_user)):
+        def run():
+            with database.session() as conn:
+                item = refund_service.get(conn, refund_id)
+                if user["role"] == "staff" or (user["role"] == "family" and item["family_id"] != user["id"]) or item["status"] != "refunded":
+                    raise PortalError(404, t("error.refundMissing"))
+                invoice = own_invoice(conn, {**user, "role": "owner"} if user["role"] != "family" else user, item["invoice_id"])
+                return documents.credit_note_html(item, invoice, currency=currency_for(conn), brand=brand(conn), cfg=tax_cfg(conn))
         return HTMLResponse(http_call(run), headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
     @app.get("/api/clients")
@@ -1421,6 +1630,22 @@ def create_app():
                 conn.execute("UPDATE invoices SET provider=?, provider_id=?, provider_contact_id=? WHERE id=?",
                              (result["provider"], result["provider_id"], result.get("contact_id"), row["id"]))
                 pushed += 1
+            notes = conn.execute(
+                "SELECT id FROM refunds WHERE status='refunded' AND (provider_id IS NULL OR provider_id='') ORDER BY id"
+            ).fetchall()
+            for row in notes[:50]:
+                item = refund_service.get(conn, row["id"])
+                invoice = own_invoice(conn, user, item["invoice_id"])
+                try:
+                    result = app.state.xero.push_credit_note(item, invoice, invoice["buyer"])
+                except (XeroNotConfigured, XeroError) as exc:
+                    failed += 1
+                    errors.append(f"{item.get('number')}: {exc}")
+                    if isinstance(exc, XeroNotConfigured):
+                        break
+                    continue
+                conn.execute("UPDATE refunds SET provider_id=? WHERE id=?", (result["provider_id"], row["id"]))
+                pushed += 1
             audit(conn, user["id"], "xero_sync", "portal", None, f"pushed {pushed} failed {failed}")
         return {"pushed": pushed, "failed": failed, "errors": errors[:5]}
 
@@ -1489,6 +1714,11 @@ def create_app():
                     {**metric(t("home.overdue"), money["overdue_cents"]), "kind": "money", "alert": money["overdue_cents"] > 0},
                     {**metric(t("home.receivedMonth"), money["received_month_cents"]), "kind": "money"},
                 ] + metrics
+                refunds_now = refund_service.summary(conn, business_today(conn))
+                metrics += [
+                    metric(t("home.refundsPending"), refunds_now["pending"]),
+                    {**metric(t("home.refundedMonth"), refunds_now["refunded_month_cents"]), "kind": "money"},
+                ]
                 weeks = invoicing.weekly_received(conn, business_today(conn), weeks=12)
                 metrics[2]["trend"] = [week["cents"] for week in weeks[-8:]]
                 return {"metrics": metrics, "revenue_weeks": weeks}
@@ -2114,6 +2344,17 @@ def create_app():
                 audit(conn, user["id"], "attach_payment_link", "invoice", invoice_id, settings.payment_mode)
             return {"id": invoice_id, "payment_url": url, "payment_note": note}
         return http_call(run)
+
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+    from fastapi.exception_handlers import http_exception_handler
+
+    @app.exception_handler(StarletteHTTPException)
+    async def friendly_pages(request: Request, exc: StarletteHTTPException):
+        wants_page = (request.method == "GET" and not request.url.path.startswith(("/api/", "/static/"))
+                      and "text/html" in request.headers.get("accept", ""))
+        if wants_page and exc.status_code in (401, 403, 404):
+            return HTMLResponse(pages.error_page(exc.status_code), status_code=exc.status_code, headers={"Cache-Control": "no-store"})
+        return await http_exception_handler(request, exc)
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import smtplib
 from email.message import EmailMessage
 
+from . import email_templates
 from .i18n import t
 from .security import now_iso
 
@@ -27,11 +28,21 @@ class Mailer:
             "to": message["to_address"],
             "subject": message["subject"],
             "body": message["body"],
+            "html": self.html_for(message),
         }
         if self.transport is not None:
             self.transport(payload)
             return
         _smtp_send(self.settings, payload)
+
+
+    def html_for(self, message: dict) -> str:
+        colours = getattr(self.settings, "colours", None) or {}
+        return email_templates.render(
+            message.get("kind") or "", message["subject"], message["body"],
+            business=getattr(self.settings, "business_name", "") or "", accent=colours.get("blue", "#6d4aff"),
+            logo=getattr(self.settings, "logo", "") or "",
+        )
 
 
 def enqueue(conn, *, channel: str, kind: str, to_address: str, subject: str, body: str, booking_id: int | None, scheduled_for: str) -> int:
@@ -119,6 +130,8 @@ def _smtp_send(settings, message: dict) -> None:
     email["To"] = message["to"]
     email["Subject"] = message["subject"]
     email.set_content(message["body"])
+    if message.get("html"):
+        email.add_alternative(message["html"], subtype="html")
     if getattr(settings, "smtp_ssl", False):
         with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=20) as client:
             if settings.smtp_username:
