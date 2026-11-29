@@ -126,7 +126,7 @@ python scripts/seed_demo.py
 - Public self-booking into open times. Standing weekly bookings. Session packs and memberships.
 - **💳 Australian tax invoices:** "Tax invoice" heading, an ABN checked against the ATO check digit, GST per line, "Total price includes GST", numbers with no gaps. GST/VAT presets for 13 countries. Pay-link button and a scan-to-pay QR code. Print or save any invoice, receipt or credit note as an A4 or Letter PDF.
 - Payments: cash, bank, card or link, part payments, refunds and voids, with numbered receipts. Clients can request a refund. Returned items can be tracked.
-- **💳 Card payments through your own Stripe account**, with no platform cut. The portal never stores card numbers.
+- **💳 Card payments through your own Stripe account**, with no platform cut: invoices, booking deposits (with signed email links and automatic webhook receipts) and online gift vouchers. The portal never stores card numbers.
 - Reminders really send: SMTP email plus Twilio SMS/WhatsApp or any webhook. A delivery status panel and a test send. Nothing goes out until you configure it.
 - Quotes with optional extras, accepted by e-signature. Signed waivers. Gift vouchers and promo codes.
 - **📊 Reports:** revenue, no-shows, retention and who owes. Close a day (rain or illness) and email every client.

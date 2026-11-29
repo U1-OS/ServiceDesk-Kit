@@ -124,7 +124,7 @@ def register(app, *, settings, database, session_user, management, staff_or_mana
                 created = waitlist.claim(conn, settings, payload.token)
                 delivery = deliver_due(conn)
                 audit(conn, created.get("family_id"), "claim_waitlist_seat", "booking", created["id"])
-                return {key: created.get(key) for key in ("id", "status", "occurrence_date", "title", "start_time", "cancel_token", "manage_url")} | {"delivery": delivery["delivery"]}
+                return {key: created.get(key) for key in ("id", "status", "occurrence_date", "title", "start_time", "cancel_token", "manage_url", "deposit_cents", "deposit_paid_cents", "deposit_due_cents", "payment_url")} | {"delivery": delivery["delivery"]}
         return http_call(run)
 
     @app.post("/api/waitlist/visits")

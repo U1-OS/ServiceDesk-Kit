@@ -46,12 +46,15 @@ def resolve_link(settings) -> tuple[str, str]:
 
 
 def deposit_attachment(settings, deposit_cents: int) -> tuple[int, str, str]:
-    """Apply a deposit only when payments are on. Booking still succeeds without a link."""
+    """Apply a deposit when payments or Stripe Checkout are on. Booking still succeeds without a link."""
     cents = int(deposit_cents or 0)
-    if cents <= 0 or not settings.payments_enabled or settings.payment_mode == "off":
+    stripe_on = bool(getattr(settings, "stripe_checkout_enabled", False))
+    if cents <= 0 or (not stripe_on and (not settings.payments_enabled or settings.payment_mode == "off")):
         return 0, "", ""
-    try:
-        url, note = resolve_link(settings)
-    except PortalError:
-        return cents, "", ""
-    return cents, url, note
+    if settings.payments_enabled and settings.payment_mode != "off":
+        try:
+            url, note = resolve_link(settings)
+            return cents, url, note
+        except PortalError:
+            return cents, "", ""
+    return cents, "", ""

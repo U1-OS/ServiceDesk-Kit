@@ -375,12 +375,186 @@ def test_stripe_checkout_records_payment_once_and_sells_gift_vouchers(make_clien
     assert {row["to_address"] for row in mails} == {"rae@example.test", "gina@example.test"}
 
 
+def test_stripe_deposit_checkout_for_signed_in_and_guest_bookings_marks_paid_and_counts_on_invoice(make_client):
+    client = make_client(KIT_STRIPE_SECRET_KEY="sk_test_deposit", KIT_STRIPE_WEBHOOK_SECRET=WEBHOOK_SECRET,
+                         KIT_PUBLIC_URL="https://portal.example.test")
+    world = build_world(client)
+    calls = []
+
+    def fake_post(config, path, data):
+        calls.append((path, data))
+        return {"id": f"cs_dep_{len(calls)}", "url": f"https://checkout.stripe.test/dep/{len(calls)}"}
+
+    client.app.state.stripe_post = fake_post
+    as_owner(client, world)
+    pol = client.put("/api/booking-policy", json={"public_enabled": True, "cancel_window_hours": 24, "reminder_hours": 24,
+                                                  "cancellation_policy": "24h notice.", "noshow_policy": "Fee applies.",
+                                                  "deposit_cents": 1500})
+    assert pol.status_code == 200, pol.text
+    public_open = client.get("/api/public/open-times").json()
+    assert public_open["policy"]["stripe_enabled"] is True and public_open["policy"]["deposit_cents"] == 1500
+
+    # 1. Signed-in family booking with Stripe deposit
+    as_family(client)
+    dates = upcoming_dates(client, world, 3)
+    booked = client.post("/api/bookings", json={"participant_id": world["participant"], "class_id": world["class_id"],
+                                                "occurrence_date": dates[0]})
+    assert booked.status_code == 200, booked.text
+    b = booked.json()
+    assert b["deposit_cents"] == 1500 and b["deposit_paid_cents"] == 0 and b["deposit_due_cents"] == 1500
+    assert f"/pay/deposit/{b['id']}?k=" in b["payment_url"]
+    with client.app.state.db.session() as conn:
+        conf_mail = conn.execute(
+            "SELECT body FROM outbound_messages WHERE booking_id=? AND kind='booking_confirmation' AND channel='email'",
+            (b["id"],),
+        ).fetchone()
+    assert conf_mail and f"/pay/deposit/{b['id']}?k=" in conf_mail["body"]
+
+    # Another family cannot start checkout for someone else's booking
+    as_family(client, OTHER)
+    assert client.post(f"/api/bookings/{b['id']}/deposit/checkout", json={}).status_code == 404
+
+    # Signed email redirect works with valid token and rejects bad token
+    token = stripe_checkout.deposit_token(client.app.state.settings.session_secret, b["id"])
+    assert client.get(f"/pay/deposit/{b['id']}", params={"k": "bad"}, follow_redirects=False).status_code == 404
+    redir = client.get(f"/pay/deposit/{b['id']}", params={"k": token}, follow_redirects=False)
+    assert redir.status_code == 303 and redir.headers["location"].startswith("https://checkout.stripe.test/dep/")
+
+    # Family starts checkout, webhook records deposit once and credits visit invoice
+    as_family(client)
+    session = client.post(f"/api/bookings/{b['id']}/deposit/checkout", json={})
+    assert session.status_code == 200, session.text
+    assert calls[-1][1]["line_items"][0]["price_data"]["unit_amount"] == 1500
+    assert calls[-1][1]["metadata"]["purpose"] == "deposit"
+    assert calls[-1][1]["metadata"]["booking_id"] == str(b["id"])
+    event = {"type": "checkout.session.completed", "data": {"object": {
+        "id": session.json()["id"], "payment_status": "paid", "amount_total": 1500, "payment_intent": "pi_dep_1",
+    }}}
+    body, header = signed(event)
+    assert client.post("/api/stripe/webhook", content=body, headers={"stripe-signature": header}).status_code == 200
+    dup = client.post("/api/stripe/webhook", content=body, headers={"stripe-signature": header})
+    assert dup.status_code == 200 and dup.json().get("duplicate") is True
+
+    listing = client.get("/api/bookings").json()
+    assert listing["stripe_enabled"] is True
+    row = next(item for item in listing["bookings"] if item["id"] == b["id"])
+    assert row["deposit_paid_cents"] == 1500 and row["deposit_due_cents"] == 0 and row["payment_url"] == ""
+    assert client.post(f"/api/bookings/{b['id']}/deposit/checkout", json={}).status_code == 409  # already paid
+    with client.app.state.db.session() as conn:
+        receipt_mail = conn.execute(
+            "SELECT to_address, body FROM outbound_messages WHERE booking_id=? AND kind='receipt'", (b["id"],)
+        ).fetchone()
+    assert receipt_mail and receipt_mail["to_address"] == "family@example.test" and "/receipts/" in receipt_mail["body"]
+
+    # Billing the visit applies the Stripe deposit automatically
+    as_owner(client, world)
+    visit_inv = client.post(f"/api/bookings/{b['id']}/invoice", json={})
+    assert visit_inv.status_code == 200, visit_inv.text
+    client.post(f"/api/invoices/{visit_inv.json()['id']}/approve", json={})
+    inv_detail = client.get(f"/api/invoices/{visit_inv.json()['id']}").json()
+    assert inv_detail["amount_cents"] == 2500 and inv_detail["paid_cents"] == 1500 and inv_detail["balance_cents"] == 1000
+
+    # 2. Guest booking (no login) + manage view + reschedule before webhook arrives
+    client.cookies.clear()
+    guest_booked = client.post("/api/public/bookings", json={
+        "class_id": world["class_id"], "occurrence_date": dates[1],
+        "name": "Sam Guest", "email": "sam.guest@example.test", "phone": "",
+    })
+    assert guest_booked.status_code == 200, guest_booked.text
+    gb = guest_booked.json()
+    cancel_token = gb["cancel_token"]
+    assert gb["deposit_due_cents"] == 1500 and f"/pay/deposit/{gb['id']}?k=" in gb["payment_url"]
+    managed = client.post("/api/public/manage", json={"token": cancel_token})
+    assert managed.status_code == 200 and managed.json()["booking"]["deposit_due_cents"] == 1500
+    assert managed.json()["booking"]["stripe_enabled"] is True
+    assert client.post("/api/public/bookings/deposit-checkout", json={"token": "invalid-token-12345"}).status_code == 404
+    guest_session = client.post("/api/public/bookings/deposit-checkout", json={"token": cancel_token})
+    assert guest_session.status_code == 200, guest_session.text
+    assert cancel_token not in calls[-1][1]["success_url"]
+    assert cancel_token not in calls[-1][1]["cancel_url"]
+
+    # Guest moves the booking before the Stripe webhook arrives: deposit follows to the new booking
+    moved = client.post("/api/public/bookings/reschedule", json={
+        "class_id": world["class_id"], "occurrence_date": dates[2], "cancel_token": cancel_token,
+    })
+    assert moved.status_code == 200, moved.text
+    new_id = moved.json()["id"]
+    new_token = moved.json()["cancel_token"]
+    body, header = signed({"type": "checkout.session.completed", "data": {"object": {
+        "id": guest_session.json()["id"], "payment_status": "paid", "amount_total": 1500, "payment_intent": "pi_dep_2",
+    }}})
+    assert client.post("/api/stripe/webhook", content=body, headers={"stripe-signature": header}).status_code == 200
+    managed_after = client.post("/api/public/manage", json={"token": new_token}).json()["booking"]
+    assert managed_after["id"] == new_id and managed_after["deposit_paid_cents"] == 1500 and managed_after["deposit_due_cents"] == 0
+    assert managed_after["payment_url"] == ""
+    with client.app.state.db.session() as conn:
+        guest_mail = conn.execute(
+            "SELECT to_address, body FROM outbound_messages WHERE booking_id=? AND kind='receipt'", (new_id,)
+        ).fetchone()
+    assert guest_mail and guest_mail["to_address"] == "sam.guest@example.test" and "/receipts/" not in guest_mail["body"]
+
+    # 3. Cancelled booking refuses deposit checkout
+    guest_cancel = client.post("/api/public/bookings", json={
+        "class_id": world["class_id"], "occurrence_date": dates[1],
+        "name": "Pat Cancel", "email": "pat.cancel@example.test", "phone": "",
+    }).json()
+    assert client.post("/api/public/bookings/cancel", json={"cancel_token": guest_cancel["cancel_token"]}).status_code == 200
+    assert client.post("/api/public/bookings/deposit-checkout", json={"token": guest_cancel["cancel_token"]}).status_code == 409
+
+    # Owner online-payments status shows deposit sessions with booking_id
+    as_owner(client, world)
+    recent = client.get("/api/online-payments").json()["recent"]
+    assert any(row["purpose"] == "deposit" and row["booking_id"] == b["id"] and row["status"] == "paid" for row in recent)
+
+
+def test_stripe_checkouts_schema_upgrades_existing_table_for_deposits(make_client):
+    from app.demand import schema as demand_schema
+    client = make_client()
+    db = client.app.state.db
+    if db.backend != "sqlite":
+        return
+    with db.session() as conn:
+        conn.execute("DROP TABLE stripe_checkouts")
+        conn.execute(
+            """CREATE TABLE stripe_checkouts (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session_id TEXT NOT NULL UNIQUE,
+                 purpose TEXT NOT NULL CHECK (purpose IN ('invoice','voucher')),
+                 invoice_id INTEGER REFERENCES invoices(id),
+                 amount_cents INTEGER NOT NULL,
+                 currency TEXT NOT NULL,
+                 status TEXT NOT NULL CHECK (status IN ('open','paid','expired')),
+                 details TEXT NOT NULL DEFAULT '',
+                 result_id INTEGER,
+                 created_at TEXT NOT NULL,
+                 completed_at TEXT
+               )"""
+        )
+        conn.execute(
+            """INSERT INTO stripe_checkouts(session_id,purpose,invoice_id,amount_cents,currency,status,details,created_at)
+               VALUES('cs_legacy','voucher',NULL,5000,'AUD','paid','{}','2026-11-01T00:00:00Z')"""
+        )
+    demand_schema.ensure(db)
+    with db.session() as conn:
+        assert "booking_id" in conn.columns("stripe_checkouts")
+        legacy = conn.execute("SELECT session_id, status FROM stripe_checkouts WHERE session_id='cs_legacy'").fetchone()
+        assert legacy and legacy["status"] == "paid"
+        conn.execute(
+            """INSERT INTO stripe_checkouts(session_id,purpose,invoice_id,booking_id,amount_cents,currency,status,details,created_at)
+               VALUES('cs_new_dep','deposit',NULL,NULL,1500,'AUD','open','{}','2026-11-29T00:00:00Z')"""
+        )
+
+
 def test_stripe_is_off_without_keys(make_client):
     client = make_client()
     world = build_world(client)
     assert client.post("/api/public/vouchers/checkout", json={"amount_cents": 5000, "buyer_name": "Gina", "buyer_email": "g@example.test"}).status_code == 409
     as_owner(client, world)
     assert client.get("/api/online-payments").json()["enabled"] is False
+    as_family(client)
+    day = upcoming_dates(client, world, 1)[0]
+    booking_id = book(client, world, day)
+    assert client.post(f"/api/bookings/{booking_id}/deposit/checkout", json={}).status_code == 409
 
 
 # ---------- reports ----------

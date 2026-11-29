@@ -99,6 +99,7 @@ class Settings:
     apple_private_key: str = ""
     client_signup: bool = True
     webauthn_rp_id: str = ""
+    stripe_checkout_enabled: bool = False
 
     @property
     def google_enabled(self) -> bool:
