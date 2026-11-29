@@ -49,12 +49,14 @@ Open http://127.0.0.1:8000 . With demo mode on, the sign-in page has one-click b
 
 | Role | Email | Authenticator |
 | --- | --- | --- |
-| Owner | rowan.blake@example.test | Required for password sign-in. One-click demo skips that prompt. |
-| Manager | quinn.adeyemi@example.test | Required for password sign-in. Same demo authenticator secret as the owner. |
-| Staff | jordan.hale@example.test | Not required |
-| Client | priya.shah@example.test | Not required |
+| Owner | rowan.blake@example.test | Required |
+| Manager | quinn.adeyemi@example.test | Required |
+| Staff | jordan.hale@example.test | Required |
+| Client | priya.shah@example.test | Required |
 
-The shared demo password is `DemoPortal!26`. It is also returned by `GET /api/demo`, which exists only while demo mode is on. These accounts are fiction.
+Two-factor is mandatory for every account. The shared demo password is `DemoPortal!26`, and every demo account uses the same demo authenticator key. Both are returned by `GET /api/demo`, which exists only while demo mode is on. The one-click demo buttons skip sign-in and two-factor (demo mode only). These accounts are fiction.
+
+Clients can also sign up and sign in with Google, Apple, or email and password. See [docs/SETUP.md](docs/SETUP.md#8-sign-in-with-google-apple-or-email-and-two-factor-for-everyone).
 
 To seed without starting the server:
 

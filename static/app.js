@@ -1,6 +1,7 @@
 import { createI18n } from "./i18n.js";
 import { icon, emptyArt, sparkline, areaChart, skeleton, createPalette, initials, avatarStack, confetti } from "./ui.js";
 import { createDemand } from "./demand.js";
+import { createAuth } from "./auth.js";
 
 const state = {config: null, session: null, view: "home"};
 const i18n = createI18n();
@@ -240,6 +241,8 @@ function demoDialog() {
     <p class="demo-pass">${icon("key")}<span>${esc(t("auth.sharedPassword"))}</span> <code>${esc(demo.password)}</code></p></div></dialog>`;
 }
 
+const auth = createAuth({t, esc, icon, api, state, app, floatField, render: () => render(), signOut: () => signOut(), locale: () => i18n.locale()});
+
 function loginView(error = "") {
   const demo = state.demo;
   const audience = `${esc(label("family"))} · ${esc(label("staff"))} · ${esc(label("owner"))}`;
@@ -255,15 +258,18 @@ function loginView(error = "") {
       </div>
       <form id="login-form" class="signin-card">
         <div class="signin-head"><span class="signin-mark"><img src="${esc(state.config.logo || "/static/logo.svg")}" alt="" width="40" height="40"></span><div><h2>${esc(t("auth.welcomeBack"))}</h2><p class="micro">${esc(state.config.business_name)}</p></div></div>
+        ${auth.signInOptions()}
         ${floatField({name: "email", text: t("auth.email"), type: "email", art: "mail", auto: "username", required: true})}
         ${floatField({name: "password", text: t("auth.password"), type: "password", art: "lock", auto: "current-password", required: true, trail: eye})}
         <div class="code-row" id="code-row" ${error ? "" : "hidden"}>${floatField({name: "code", text: t("auth.code"), art: "key", auto: "one-time-code", extra: 'inputmode="numeric" maxlength="6" aria-describedby="code-hint"'})}<p id="code-hint" class="micro">${esc(t("auth.codeHint"))}</p></div>
         <button class="link-button" type="button" id="show-code" aria-controls="code-row" aria-expanded="${error ? "true" : "false"}" ${error ? "hidden" : ""}>${icon("key")}${esc(t("auth.useCode"))}</button>
         <p class="error" id="login-error" role="alert">${esc(error)}</p>
         <button class="button magic lg block" type="submit">${esc(t("auth.signIn"))}${icon("arrow")}</button>
+        ${auth.signupLink()}
         ${state.config.needs_setup ? `<button class="button rim block" type="button" id="show-setup">${esc(t("auth.firstRun"))}</button>` : ""}
         ${demo ? `<button class="card-foot" type="button" data-open-demo><span class="live-dot"></span>${esc(t("auth.tryDemo"))}${icon("chevron")}</button>` : ""}
       </form>
+      ${auth.signupCard()}
     </div>
     ${productPreview()}
   </section>
@@ -324,7 +330,7 @@ function loginView(error = "") {
     try {
       state.session = await api("/api/login", {method:"POST", body: JSON.stringify(data)});
       if (state.session.user?.locale) await i18n.load(state.session.user.locale);
-      state.view = state.session.mfa_setup_required ? "mfa" : "home";
+      state.view = "home";
       await render();
       window.scrollTo({top: 0});
     } catch (err) {
@@ -362,6 +368,8 @@ function loginView(error = "") {
       document.querySelector("#enquiry-error").textContent = err.message;
     }
   });
+  auth.bindSignIn(state.authNotice || "");
+  state.authNotice = "";
   loadPublicBooking();
 }
 
@@ -698,7 +706,8 @@ async function render() {
     if (state.config.needs_setup && state.view === "setup") return setupView();
     return loginView();
   }
-  if (state.session.mfa_setup_required || state.view === "mfa") return mfaView();
+  if (state.session.next && state.session.next !== "ready") return auth.flowView();
+  if (state.recoveryCodes) return auth.flowView();
   const section = app.querySelector('section[aria-labelledby="view-title"] .view-body');
   const changed = state.lastView !== state.view;
   let wait = null;
@@ -801,22 +810,6 @@ async function homeView() {
     bento = `<div class="bento family">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button magic" type="button" data-view="enrolments">${esc(t("booking.title"))}${icon("arrow")}</button>`, "b-feature")}${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`)).join("")}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button rim" type="button" data-view="finance">${esc(t("nav.invoices"))}${icon("arrow")}</button>`, "b-pay")}${upNextPanel(open.times, enrolled.enrolments, "wide")}</div>`;
   }
   app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}${bento}`);
-}
-
-function mfaView() {
-  app.innerHTML = shell(t("mfa.title"), `<form id="mfa-form" class="panel"><p>${esc(t("mfa.body"))}</p><p id="mfa-secret"></p><label class="field">${esc(t("mfa.code"))}<input class="input" name="code" inputmode="numeric" required></label><p class="error" id="mfa-error"></p><button class="button" type="submit">${esc(t("mfa.confirm"))}</button></form>`);
-  api("/api/mfa/setup", {method:"POST", body:"{}"}).then((data) => { document.querySelector("#mfa-secret").textContent = t("mfa.secret", {secret: data.secret}); }).catch((err) => { document.querySelector("#mfa-error").textContent = err.message; });
-  document.querySelector("#mfa-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    try {
-      await api("/api/mfa/confirm", {method:"POST", body: JSON.stringify({code: new FormData(event.target).get("code")})});
-      state.session.mfa_setup_required = false;
-      state.session.user.mfa_enabled = true;
-      state.view = "home";
-      await render();
-      window.scrollTo({top: 0});
-    } catch (err) { document.querySelector("#mfa-error").textContent = err.message; }
-  });
 }
 
 async function peopleView() {
@@ -1255,6 +1248,7 @@ async function settingsView() {
     const zones = (state.config.time_zones || []).map((zone) => `<option value="${esc(zone)}" ${zone===state.session.user.time_zone ? "selected" : ""}>${esc(zone)}</option>`).join("");
     app.innerHTML = shell(t("nav.settings"), `<form id="locale-form" class="panel"><h2>${esc(t("settings.myLanguage"))}</h2><label class="field">${esc(t("settings.myLanguage"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.myZone"))}<select class="input" name="time_zone"><option value="">${esc(t("settings.zoneHint"))}</option>${zones}</select></label><button class="button" type="submit">${esc(t("settings.save"))}</button><p id="locale-result" role="status"></p></form>${calendarPanel()}`);
     bindCalendarPanel();
+    await auth.securityPanels(app.querySelector(".view-body"));
     app.querySelector("#locale-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       const data = new FormData(event.target);
@@ -1311,6 +1305,7 @@ async function settingsView() {
     } catch (err) { document.querySelector("#region-error").textContent = err.message; }
   });
   await businessPanels();
+  await auth.securityPanels(app.querySelector(".view-body"));
 }
 
 async function auditView() {
@@ -1375,7 +1370,6 @@ applyBrand();
 fillLocales();
 if (config.demo) state.demo = await api("/api/demo");
 if (config.needs_setup) state.view = "setup";
-render();
 
 /* ---------- Refunds & returns ---------- */
 const REFUND_REASONS = () => [["cancellation", t("status.cancellation")], ["no_show_waiver", t("status.no_show_waiver")], ["service_issue", t("status.service_issue")], ["goodwill", t("status.goodwill")], ["product_return", t("status.product_return")], ["other", t("status.other")]];
@@ -1543,4 +1537,20 @@ async function clientInvoicesView() {
     ${asks ? `<section class="card"><div class="card-head"><h2><span class="card-icon">${icon("refunds")}</span>${esc(t("refunds.yours"))}</h2></div><ol class="timeline">${asks}</ol></section>` : ""}`);
   const byId = Object.fromEntries(data.invoices.map((row) => [String(row.id), row]));
   app.querySelectorAll("[data-ask-refund]").forEach((button) => button.addEventListener("click", () => requestRefundDialog(byId[button.dataset.askRefund])));
+}
+
+/* ---------- Boot ---------- */
+const back = auth.takeParams();
+state.authNotice = back.message;
+if (back.verify) {
+  auth.verifyView(back.verify);
+} else {
+  // Pick up a session that a Google/Apple redirect, an email link or a reload left behind.
+  try {
+    const me = await api("/api/me");
+    state.session = me;
+    if (me.user?.locale && me.user.locale !== i18n.locale()) await i18n.load(me.user.locale);
+    if (location.hash === "#security") state.view = "settings";
+  } catch (_) { state.session = null; }
+  render();
 }

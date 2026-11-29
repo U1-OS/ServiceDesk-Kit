@@ -91,6 +91,27 @@ class Settings:
     xero_invoice_status: str = "DRAFT"
     password_iterations: int = 600_000
     config_path: Path = field(default=ROOT / "config.example.json")
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    apple_client_id: str = ""
+    apple_team_id: str = ""
+    apple_key_id: str = ""
+    apple_private_key: str = ""
+    client_signup: bool = True
+    webauthn_rp_id: str = ""
+
+    @property
+    def google_enabled(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret)
+
+    @property
+    def apple_enabled(self) -> bool:
+        return bool(self.apple_client_id and self.apple_team_id and self.apple_key_id and self.apple_private_key)
+
+    @property
+    def email_signup_enabled(self) -> bool:
+        """Clients can create a password account only when verification email can actually be delivered."""
+        return self.client_signup and (bool(self.smtp_host and self.smtp_from) or self.demo)
 
     def public_config(self) -> dict:
         return {
@@ -106,6 +127,12 @@ class Settings:
             "demo": self.demo,
             "payments_enabled": self.payments_enabled,
             "mailer_configured": bool(self.smtp_host and self.smtp_from),
+            "sign_in": {
+                "google": self.google_enabled,
+                "apple": self.apple_enabled,
+                "email_signup": self.email_signup_enabled,
+                "client_signup": self.client_signup,
+            },
         }
 
 
@@ -136,6 +163,17 @@ def _data_key(environment: str, secret: str, generated_session_secret: bool, sql
     except OSError:
         pass
     return generated
+
+
+def _apple_key() -> str:
+    """The .p8 key, either pasted into the environment (newlines as \\n are fine) or read from a file path."""
+    inline = os.environ.get("KIT_APPLE_PRIVATE_KEY", "").strip()
+    if inline:
+        return inline.replace("\\n", "\n")
+    path = os.environ.get("KIT_APPLE_PRIVATE_KEY_PATH", "").strip()
+    if path and Path(path).is_file():
+        return Path(path).read_text().strip()
+    return ""
 
 
 def load_settings() -> Settings:
@@ -230,4 +268,12 @@ def load_settings() -> Settings:
         xero_invoice_status=xero_status,
         password_iterations=iterations,
         config_path=config_path,
+        google_client_id=os.environ.get("KIT_GOOGLE_CLIENT_ID", "").strip(),
+        google_client_secret=os.environ.get("KIT_GOOGLE_CLIENT_SECRET", "").strip(),
+        apple_client_id=os.environ.get("KIT_APPLE_CLIENT_ID", "").strip(),
+        apple_team_id=os.environ.get("KIT_APPLE_TEAM_ID", "").strip(),
+        apple_key_id=os.environ.get("KIT_APPLE_KEY_ID", "").strip(),
+        apple_private_key=_apple_key(),
+        client_signup=_flag("KIT_CLIENT_SIGNUP", "true"),
+        webauthn_rp_id=os.environ.get("KIT_WEBAUTHN_RP_ID", "").strip(),
     )
