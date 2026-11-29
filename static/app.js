@@ -706,7 +706,7 @@ function setNavCollapsed(value) {
 }
 try { if (localStorage.getItem("kit-nav") === "collapsed") document.body.classList.add("nav-collapsed"); } catch (_) { /* private mode */ }
 
-function shell(title, inner) {
+function shell(title, inner, actions = "") {
   const role = state.session.user.role;
   document.body.dataset.role = role;
   const items = navItems();
@@ -721,7 +721,9 @@ function shell(title, inner) {
   }).join("");
   const more = items.length > 1 ? `<button type="button" data-more aria-haspopup="dialog">${icon("more")}<span class="menu-label">${esc(t("nav.more"))}</span></button>` : "";
   const collapseText = navCollapsed() ? t("nav.expand") : t("nav.collapse");
-  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}"><div class="menu-scroll">${groups}</div>${more}<button type="button" class="menu-collapse" data-collapse data-tip="${esc(collapseText)}" aria-label="${esc(collapseText)}" aria-expanded="${!navCollapsed()}">${icon("panel")}<span class="menu-label">${esc(collapseText)}</span></button></nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1></div><p class="today">${icon("schedule")}<span>${esc(today)}</span></p></div><div class="view-body">${inner}</div></section></div>`;
+  const rightHead = actions ? `<div class="head-actions">${actions}</div>` : `<p class="today">${icon("schedule")}<span>${esc(today)}</span></p>`;
+  const dateSub = actions ? `<p class="portal-date">${icon("schedule")}<span>${esc(today)}</span></p>` : "";
+  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}"><div class="menu-scroll">${groups}</div>${more}<button type="button" class="menu-collapse" data-collapse data-tip="${esc(collapseText)}" aria-label="${esc(collapseText)}" aria-expanded="${!navCollapsed()}">${icon("panel")}<span class="menu-label">${esc(collapseText)}</span></button></nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1>${dateSub}</div>${rightHead}</div><div class="view-body">${inner}</div></section></div>`;
 }
 
 
@@ -884,14 +886,15 @@ async function render() {
 }
 
 const METRIC_ICONS = ["wallet", "alert", "trend", "people", "schedule", "finance", "notices", "enquiries"];
-function metricCard(item, index, extra = "", targetView = "") {
+function metricCard(item, index, extra = "", targetView = "", sub = "") {
   if (!item) return "";
   const isMoney = item.kind === "money";
   const value = isMoney ? money(item.value) : numberFormat(item.value);
   const art = item.alert ? "alert" : (item.icon || METRIC_ICONS[index] || "sparkle");
   const attrs = targetView ? ` data-view="${esc(targetView)}" tabindex="0" role="button"` : "";
   const linkArrow = targetView ? `<span class="metric-arrow" aria-hidden="true">${icon("arrow")}</span>` : "";
-  return `<article class="metric ${isMoney ? "money" : ""} ${item.alert ? "alert" : ""} ${targetView ? "is-link" : ""} ${extra}"${attrs}><div class="metric-top"><i class="metric-icon">${icon(art)}</i><span>${esc(item.label)}</span>${linkArrow}</div><strong data-count-to="${Number(item.value) || 0}" data-count-kind="${isMoney ? "money" : "number"}">${esc(value)}</strong>${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : ""}</article>`;
+  const subHtml = sub ? `<p class="metric-sub ${item.alert ? "is-alert" : ""}">${esc(sub)}</p>` : "";
+  return `<article class="metric ${isMoney ? "money" : ""} ${item.alert ? "alert" : ""} ${targetView ? "is-link" : ""} ${extra}"${attrs}><div class="metric-top"><i class="metric-icon">${icon(art)}</i><span>${esc(item.label)}</span>${linkArrow}</div><strong data-count-to="${Number(item.value) || 0}" data-count-kind="${isMoney ? "money" : "number"}">${esc(value)}</strong>${subHtml}${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : ""}</article>`;
 }
 
 function greetingFor(name) {
@@ -902,19 +905,27 @@ function greetingFor(name) {
   return t("home.hello", {name});
 }
 
-function revenuePanel(weeks, month) {
+function revenuePanel(weeks, month, range = 12) {
   if (!weeks?.length) return "";
-  const values = weeks.map((week) => week.cents);
+  const shown = range === 4 && weeks.length > 4 ? weeks.slice(-4) : weeks;
+  const values = shown.map((week) => week.cents);
   const total = values.reduce((sum, value) => sum + value, 0);
-  const half = Math.floor(values.length / 3);
-  const recent = values.slice(-half).reduce((sum, value) => sum + value, 0);
-  const before = values.slice(-half * 2, -half).reduce((sum, value) => sum + value, 0);
+  const allValues = weeks.map((week) => week.cents);
+  const half = Math.max(1, Math.floor(allValues.length / 3));
+  const recent = allValues.slice(-half).reduce((sum, value) => sum + value, 0);
+  const before = allValues.slice(-half * 2, -half).reduce((sum, value) => sum + value, 0);
   const change = before ? Math.round(((recent - before) / before) * 100) : null;
   const short = new Intl.DateTimeFormat(i18n.locale(), {day: "numeric", month: "short", timeZone: "UTC"});
-  const labels = weeks.map((week) => { const [y, m, d] = week.start.split("-").map(Number); return esc(short.format(new Date(Date.UTC(y, m - 1, d)))); });
+  const labels = shown.map((week) => { const [y, m, d] = week.start.split("-").map(Number); return esc(short.format(new Date(Date.UTC(y, m - 1, d)))); });
   const delta = change === null ? "" : `<span class="delta ${change < 0 ? "down" : ""}">${icon("trend", 2)}${change < 0 ? "−" : "+"}${esc(new Intl.NumberFormat(i18n.locale(), {maximumFractionDigits: 0}).format(Math.abs(change)))}%</span><span class="micro">${esc(t("home.trendVs", {weeks: half}))}</span>`;
   const side = month ? `<div class="hero-side"><span>${esc(month.label)}</span><b data-count-to="${Number(month.value) || 0}" data-count-kind="money">${esc(money(month.value))}</b></div>` : "";
-  return `<section class="card b-hero trend-card" aria-labelledby="trend-title"><div class="trend-head"><div><p class="eyebrow">${esc(t("home.revenueTrend"))}</p><h2 id="trend-title" class="visually-hidden">${esc(t("home.revenueTrend"))}</h2><p class="trend-total" data-count-to="${total}" data-count-kind="money">${esc(money(total))}</p><p class="trend-delta">${delta}</p></div>${side}</div>${areaChart(values, labels, esc(t("home.revenueTrend")), values.map((v) => money(v)))}</section>`;
+  const maxVal = Math.max(...values, 0);
+  const compactMoney = (cents) => new Intl.NumberFormat(i18n.locale(), {style: "currency", currency: state.config?.currency || "AUD", maximumFractionDigits: 0}).format(cents / 100);
+  const yTicks = [compactMoney(maxVal), compactMoney(Math.round(maxVal / 2)), compactMoney(0)];
+  const switcher = weeks.length > 4
+    ? `<div class="range-toggle" role="group" aria-label="${esc(t("home.revenueTrend"))}"><button type="button" data-chart-range="4" aria-pressed="${range === 4}">${esc(t("home.range4w"))}</button><button type="button" data-chart-range="12" aria-pressed="${range !== 4}">${esc(t("home.range12w"))}</button></div>`
+    : "";
+  return `<section class="card b-hero trend-card" id="revenue-card" aria-labelledby="trend-title"><div class="trend-head"><div><p class="eyebrow">${esc(t("home.revenueTrend"))}</p><h2 id="trend-title" class="visually-hidden">${esc(t("home.revenueTrend"))}</h2><p class="trend-total" data-count-to="${total}" data-count-kind="money">${esc(money(total))}</p><p class="trend-delta">${delta}</p></div><div class="trend-controls">${switcher}${side}</div></div>${areaChart(values, labels, esc(t("home.revenueTrend")), values.map((v) => money(v)), yTicks)}</section>`;
 }
 
 /** Up next: the coming open times with who is enrolled, as a timeline. */
@@ -958,9 +969,15 @@ async function homeView() {
   const m = data.metrics;
   const card = (art, title, body, action = "", cls = "") => `<article class="card ${cls}"><h3><span class="card-icon">${icon(art)}</span>${esc(title)}</h3><p>${esc(body)}</p>${action}</article>`;
   let bento;
+  let headActions = "";
   if (me.role === "owner" || me.role === "manager") {
+    const range = state.chartRange || 12;
     const stats = [[m[4], "schedule"], [m[5], "finance"], [m[6], "notices"], [m[8], "refunds"]].map(([item, art]) => item ? `<div class="mini-stat"><i>${icon(art)}</i><span>${esc(item.label)}</span><b>${esc(numberFormat(item.value))}</b></div>` : "").join("");
-    bento = `<div class="bento owner">${revenuePanel(data.revenue_weeks, m[2])}${metricCard(m[0], 0, "b-k1", "finance")}${metricCard(m[1], 1, "b-k2", "finance")}${metricCard(m[7], 7, "b-k3", "enquiries")}${metricCard(m[3], 3, "b-k4", "people")}${upNextPanel(open.times, enrolled.enrolments)}<section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}">${stats}</section>${shortcutsPanel([["finance", t("nav.invoices")], ["enrolments", t("nav.bookings")], ["people", label("participant_plural")], ["refunds", t("nav.refunds")], ["enquiries", t("nav.enquiries")], ["settings", t("nav.settings")]])}</div>`;
+    const kpiStrip = `<div class="kpi-strip">${metricCard(m[0], 0, "", "finance", m[0]?.value ? t("home.kpiOpenInvoices") : t("home.kpiAllClear"))}${metricCard(m[1], 1, "", "finance", m[1]?.value ? t("home.kpiNeedsAction") : t("home.kpiAllClear"))}${metricCard(m[7], 7, "", "enquiries", m[7]?.value ? t("home.kpiNeedsReply") : t("home.kpiAllClear"))}${metricCard(m[3], 3, "", "people", t("home.kpiActiveRoster"))}</div>`;
+    const mainStage = `<div class="dash-main">${revenuePanel(data.revenue_weeks, m[2], range)}${upNextPanel(open.times, enrolled.enrolments)}</div>`;
+    const bottomStage = `<div class="dash-bottom"><section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}"><div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("home.bookingsTitle"))}</h2></div><div class="stats-grid">${stats}</div></section>${shortcutsPanel([["finance", t("nav.invoices")], ["enrolments", t("nav.bookings")], ["people", label("participant_plural")], ["refunds", t("nav.refunds")], ["enquiries", t("nav.enquiries")], ["settings", t("nav.settings")]])}</div>`;
+    bento = `<div class="dash-exec bento">${kpiStrip}${mainStage}${bottomStage}</div>`;
+    headActions = `<button class="button secondary" type="button" data-view="enrolments">${icon("schedule")}<span>${esc(t("nav.bookings"))}</span></button><button class="button magic" type="button" data-view="finance">${icon("plus")}<span>${esc(t("finance.new"))}</span></button>`;
   } else if (me.role === "staff") {
     const icons = ["schedule", "roster", "clock"];
     const targets = ["schedule", "roster", "attendance"];
@@ -969,9 +986,21 @@ async function homeView() {
     const icons = ["people", "enrolments", "clock", "wallet"];
     const targets = ["people", "enrolments", "enrolments", "finance"];
     bento = `<div class="bento family">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button magic" type="button" data-view="enrolments">${esc(t("booking.title"))}${icon("arrow")}</button>`, "b-feature")}${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`, targets[index] || "")).join("")}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button rim" type="button" data-view="finance">${esc(t("nav.invoices"))}${icon("arrow")}</button>`, "b-pay")}${upNextPanel(open.times, enrolled.enrolments, "wide")}</div>`;
+    headActions = `<button class="button magic" type="button" data-view="enrolments">${icon("schedule")}<span>${esc(t("booking.title"))}</span></button>`;
   }
   const guide = me.role === "owner" || me.role === "manager" ? onboard.homeCard() : "";
-  app.innerHTML = shell(greetingFor(me.first_name), `${guide}${alerts}${bento}`);
+  app.innerHTML = shell(greetingFor(me.first_name), `${guide}${alerts}${bento}`, headActions);
+  const bindRange = () => {
+    app.querySelectorAll("[data-chart-range]").forEach((btn) => btn.addEventListener("click", () => {
+      state.chartRange = Number(btn.dataset.chartRange) || 12;
+      const cardEl = app.querySelector("#revenue-card");
+      if (!cardEl) return;
+      cardEl.outerHTML = revenuePanel(data.revenue_weeks, m[2], state.chartRange);
+      bindCharts(app);
+      bindRange();
+    }));
+  };
+  bindRange();
 }
 
 async function peopleView() {

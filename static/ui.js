@@ -109,7 +109,7 @@ export function sparkline(values, label = "") {
 }
 
 /** Interactive area chart for weekly totals. Hover or focus any week to inspect its exact value. */
-export function areaChart(values, labels, ariaLabel, formatted = null) {
+export function areaChart(values, labels, ariaLabel, formatted = null, yTicks = null) {
   if (!values || !values.length) return "";
   const id = `chr${uid += 1}`;
   const width = 600, height = 190;
@@ -127,12 +127,13 @@ export function areaChart(values, labels, ariaLabel, formatted = null) {
     value: formatted ? String(formatted[index] ?? "") : String(values[index] ?? ""),
   }));
   const payload = JSON.stringify(points).replace(/'/g, "&#39;");
-  return `<div class="chart-wrap" data-chart='${payload}'><svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${ariaLabel}">
-    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--primary);stop-opacity:.38"/><stop offset=".65" style="stop-color:var(--accent);stop-opacity:.09"/><stop offset="1" style="stop-color:var(--accent);stop-opacity:0"/></linearGradient>
-    <linearGradient id="${id}l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" style="stop-color:var(--primary)"/><stop offset="1" style="stop-color:var(--accent)"/></linearGradient></defs>
+  const yAxis = yTicks && yTicks.length ? `<div class="chart-yaxis" aria-hidden="true">${yTicks.map((t) => `<span>${t}</span>`).join("")}</div>` : "";
+  return `<div class="chart-frame">${yAxis}<div class="chart-col"><div class="chart-wrap" data-chart='${payload}'><svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${ariaLabel}">
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--primary);stop-opacity:.26"/><stop offset=".7" style="stop-color:var(--primary);stop-opacity:.04"/><stop offset="1" style="stop-color:var(--primary);stop-opacity:0"/></linearGradient>
+    <linearGradient id="${id}l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" style="stop-color:var(--primary)"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--primary) 60%, var(--accent))"/></linearGradient></defs>
     ${grid}<path class="chart-area" d="${area}" fill="url(#${id})"/>
-    <path class="chart-line" pathLength="1" d="${line}" fill="none" ${LINE}="url(#${id}l)" ${LINE}-width="2.75" ${LINE}-linecap="round" vector-effect="non-scaling-${LINE}"/>
-  </svg>${dot}<span class="chart-guide" aria-hidden="true" hidden></span><span class="chart-hover-dot" aria-hidden="true" hidden></span><div class="chart-tip" role="tooltip" hidden></div></div><div class="chart-axis">${ticks}</div>`;
+    <path class="chart-line" pathLength="1" d="${line}" fill="none" ${LINE}="url(#${id}l)" ${LINE}-width="2.5" ${LINE}-linecap="round" vector-effect="non-scaling-${LINE}"/>
+  </svg>${dot}<span class="chart-guide" aria-hidden="true" hidden></span><span class="chart-hover-dot" aria-hidden="true" hidden></span><div class="chart-tip" role="tooltip" hidden></div></div><div class="chart-axis">${ticks}</div></div></div>`;
 }
 
 /** Attach hover crosshair + floating value tooltip to every interactive chart in root. */
