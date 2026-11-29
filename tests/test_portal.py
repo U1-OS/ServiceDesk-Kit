@@ -50,14 +50,31 @@ def make_client(tmp_path_factory, monkeypatch):
         stack.close()
 
 
+# Two-factor is mandatory for every role. Accounts these tests create without an authenticator
+# enrol one on their first sign-in, exactly as a real person would, and reuse it afterwards.
+ENROLLED: dict[tuple[int, str], str] = {}
+
+
 def login(client, email, password, secret=None):
     body = {"email": email, "password": password}
+    key = (id(client.app), email)
+    secret = secret or ENROLLED.get(key)
     if secret:
         body["code"] = totp(secret)
     response = client.post("/api/login", json=body)
     assert response.status_code == 200, response.text
     client.headers["X-CSRF-Token"] = response.json()["csrf_token"]
-    return response.json()
+    state = response.json()
+    if state["next"] == "mfa_setup":
+        setup = client.post("/api/mfa/setup", json={})
+        assert setup.status_code == 200, setup.text
+        confirmed = client.post("/api/mfa/confirm", json={"code": totp(setup.json()["secret"])})
+        assert confirmed.status_code == 200, confirmed.text
+        ENROLLED[key] = setup.json()["secret"]
+        state = confirmed.json()
+        client.headers["X-CSRF-Token"] = state["csrf_token"]
+    assert state["next"] == "ready", state
+    return state
 
 
 def build_world(client):
@@ -139,12 +156,16 @@ def test_owner_mfa_is_mandatory_and_cannot_be_disabled(make_client):
     db = client.app.state.db
     iterations = client.app.state.settings.password_iterations
     add_user(db, email="new-owner@example.test", password="OwnerPortal!26", role="owner", first_name="Nia", iterations=iterations)
-    login(client, "new-owner@example.test", "OwnerPortal!26")
+    signed = client.post("/api/login", json={"email": "new-owner@example.test", "password": "OwnerPortal!26"})
+    assert signed.status_code == 200 and signed.json()["next"] == "mfa_setup"
+    client.headers["X-CSRF-Token"] = signed.json()["csrf_token"]
     assert client.get("/api/participants").status_code == 403
     setup = client.post("/api/mfa/setup", json={})
     assert setup.status_code == 200, setup.text
     assert client.post("/api/mfa/confirm", json={"code": "000000"}).status_code == 400
-    assert client.post("/api/mfa/confirm", json={"code": totp(setup.json()["secret"])}).status_code == 200
+    confirmed = client.post("/api/mfa/confirm", json={"code": totp(setup.json()["secret"])})
+    assert confirmed.status_code == 200
+    client.headers["X-CSRF-Token"] = confirmed.json()["csrf_token"]
     assert client.get("/api/participants").status_code == 200
     assert client.post("/api/mfa/disable", json={}).status_code == 409
 

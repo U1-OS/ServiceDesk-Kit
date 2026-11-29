@@ -16,9 +16,11 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-SKIP_TABLES = {"sessions", "login_attempts", "calendar_feeds", "schema_migrations"}
+SKIP_TABLES = {"sessions", "login_attempts", "calendar_feeds", "schema_migrations",
+               "oauth_states", "email_tokens", "mfa_recovery_codes", "trusted_devices"}
 SKIP_COLUMNS = {
-    "users": {"password_hash", "mfa_secret"},
+    "users": {"password_hash", "mfa_secret", "mfa_pending_secret"},
+    "webauthn_credentials": {"public_key"},
     "bookings": {"cancel_token_hash"},
 }
 SECRET_SETTINGS = {"xero_tokens", "xero_oauth_state"}

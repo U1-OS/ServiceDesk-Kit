@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -16,6 +17,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from . import auth_routes
 from . import booking as booking_service
 from . import credits as credit_service
 from . import intake as intake_service
@@ -26,13 +28,14 @@ from . import exporter
 from . import invoicing
 from . import messaging
 from . import tax as tax_service
+from . import twofactor
 from .i18n import LOCALES, LOCALE_NAMES, canonical, get_locale, resolve_locale, reset_locale, set_locale, t
 from .config import load_settings
 from .crypto import decrypt_text, encrypt_text, fernet_for
 from .db import Conflict, Database, audit
 from .errors import PortalError
 from .payments import reject_card_material, resolve_link
-from .security import expires_iso, new_mfa_secret, new_token, now_iso, password_verify, session_digest, tokens_match, totp_ok
+from .security import new_token, now_iso, password_verify, session_digest, tokens_match, totp_ok
 from .presets import PRESETS
 
 COMMON_ZONES = (
@@ -47,7 +50,7 @@ from .xero import XeroError, XeroIntegration, XeroNotConfigured
 
 ROOT = Path(__file__).resolve().parent.parent
 MANAGEMENT = {"owner", "manager"}
-MFA_OPEN = {"/api/me", "/api/logout", "/api/mfa/setup", "/api/mfa/confirm"}
+MFA_OPEN = auth_routes.MFA_OPEN
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
@@ -551,7 +554,8 @@ def create_app():
             raise HTTPException(401, t("error.signInRequired"))
         with database.session() as conn:
             row = conn.execute(
-                """SELECT s.id AS session_id, s.csrf_token, s.expires_at, u.id, u.email, u.role, u.first_name, u.last_name,
+                """SELECT s.id AS session_id, s.csrf_token, s.expires_at, s.mfa_verified, s.auth_method,
+                          u.id, u.email, u.role, u.first_name, u.last_name,
                           u.mfa_enabled, u.active, COALESCE(p.locale, '') AS locale, COALESCE(p.time_zone, '') AS time_zone
                    FROM sessions s JOIN users u ON u.id=s.user_id
                    LEFT JOIN user_preferences p ON p.user_id=u.id WHERE s.id=?""",
@@ -559,7 +563,8 @@ def create_app():
             ).fetchone()
         if not row or not row["active"] or row["expires_at"] < now_iso():
             raise HTTPException(401, t("error.signInRequired"))
-        if row["role"] in MANAGEMENT and not row["mfa_enabled"] and request.url.path not in MFA_OPEN:
+        # Everyone (owner, manager, staff and clients) passes two-factor before the portal opens.
+        if not row["mfa_verified"] and request.url.path not in MFA_OPEN:
             raise HTTPException(403, t("error.mfaRequired"))
         if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path != "/api/login":
             if not tokens_match(request.headers.get("x-csrf-token"), row["csrf_token"]):
@@ -596,6 +601,11 @@ def create_app():
         return {"id": user["id"], "email": user["email"], "role": user["role"], "first_name": user["first_name"],
                 "last_name": user["last_name"], "mfa_enabled": bool(user["mfa_enabled"]),
                 "locale": user.get("locale") or "", "time_zone": user.get("time_zone") or ""}
+
+    auth = SimpleNamespace(**auth_routes.install(
+        app, settings=settings, database=database, seal=seal, unseal=unseal,
+        session_user=session_user, management=management, public_user=public_user,
+    ))
 
     @app.get("/api/health")
     def health():
@@ -658,7 +668,7 @@ def create_app():
             conn.execute("INSERT INTO login_attempts(email,success,created_at) VALUES(?,?,?)", (email, success, now_iso()))
 
     @app.post("/api/login")
-    def login(payload: LoginIn):
+    def login(payload: LoginIn, request: Request):
         email = payload.email.lower()
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
         with database.session() as conn:
@@ -675,23 +685,23 @@ def create_app():
         if not user or not password_verify(payload.password, user["password_hash"]):
             note_attempt(email, 0)
             raise HTTPException(401, t("error.authFailed"))
-        if user["mfa_enabled"]:
-            if not payload.code:
-                raise HTTPException(401, t("error.codeRequired"))
-            if not user["mfa_secret"] or not totp_ok(user["mfa_secret"], payload.code):
+        verified = False
+        if payload.code:
+            # One-step sign-in with the authenticator code typed on the same form.
+            with database.session() as conn:
+                if twofactor.too_many_failures(conn, user["id"]):
+                    raise HTTPException(429, t("error.tooManySignIns"))
+                verified = bool(user["mfa_enabled"] and user["mfa_secret"] and totp_ok(user["mfa_secret"], payload.code))
+                twofactor.note_code(conn, user["id"], verified)
+            if not verified:
                 note_attempt(email, 0)
                 raise HTTPException(401, t("error.authFailed"))
-        session_id, csrf = new_token(32), new_token(24)
         with database.session() as conn:
-            conn.execute(
-                "INSERT INTO sessions(id,user_id,csrf_token,created_at,expires_at) VALUES(?,?,?,?,?)",
-                (session_digest(session_id), user["id"], csrf, now_iso(), expires_iso()),
-            )
+            session_id, session = auth.begin_session(conn, request, user, "password", verified=verified)
             conn.execute("INSERT INTO login_attempts(email,success,created_at) VALUES(?,1,?)", (email, now_iso()))
-            audit(conn, user["id"], "login", "user", user["id"])
-        response_user = public_user(user)
-        response = JSONResponse({"user": response_user, "csrf_token": csrf, "mfa_setup_required": user["role"] in MANAGEMENT and not user["mfa_enabled"]})
-        response.set_cookie("portal_session", session_id, httponly=True, samesite="lax", secure=settings.cookie_secure, path="/", max_age=14 * 24 * 3600)
+            body = auth.state_payload(conn, user, session)
+        response = JSONResponse(body)
+        auth.set_session_cookie(response, session_id)
         return response
 
     @app.post("/api/logout")
@@ -705,38 +715,11 @@ def create_app():
 
     @app.get("/api/me")
     def me(user: dict = Depends(session_user)):
-        return {"user": public_user(user), "labels": settings.labels.as_dict(),
-                "mfa_setup_required": user["role"] in MANAGEMENT and not user["mfa_enabled"]}
-
-    @app.post("/api/mfa/setup")
-    def mfa_setup(user: dict = Depends(session_user)):
-        if user["role"] not in MANAGEMENT and user["role"] != "staff":
-            raise HTTPException(403, t("error.mfaStaff"))
-        secret = new_mfa_secret()
         with database.session() as conn:
-            conn.execute("UPDATE users SET mfa_secret=?, mfa_enabled=0 WHERE id=?", (seal(secret), user["id"]))
-            audit(conn, user["id"], "mfa_setup", "user", user["id"])
-        return {"secret": secret, "issuer": settings.business_name}
-
-    @app.post("/api/mfa/confirm")
-    def mfa_confirm(payload: CodeIn, user: dict = Depends(session_user)):
-        with database.session() as conn:
-            row = conn.execute("SELECT mfa_secret FROM users WHERE id=?", (user["id"],)).fetchone()
-            secret = unseal(row["mfa_secret"]) if row and row["mfa_secret"] else ""
-            if not secret or not totp_ok(secret, payload.code):
-                raise HTTPException(400, t("error.codeRejected"))
-            conn.execute("UPDATE users SET mfa_enabled=1 WHERE id=?", (user["id"],))
-            audit(conn, user["id"], "mfa_confirm", "user", user["id"])
-        return {"mfa_enabled": True}
-
-    @app.post("/api/mfa/disable")
-    def mfa_disable(user: dict = Depends(session_user)):
-        if user["role"] in MANAGEMENT:
-            raise HTTPException(409, t("error.mfaLocked"))
-        with database.session() as conn:
-            conn.execute("UPDATE users SET mfa_enabled=0, mfa_secret=NULL WHERE id=?", (user["id"],))
-            audit(conn, user["id"], "mfa_disable", "user", user["id"])
-        return {"mfa_enabled": False}
+            full = auth.load_user(conn, user["id"])
+            full["locale"], full["time_zone"] = user.get("locale") or "", user.get("time_zone") or ""
+            body = auth.state_payload(conn, full, user)
+        return {**body, "labels": settings.labels.as_dict()}
 
     @app.get("/api/participants")
     def list_participants(user: dict = Depends(session_user)):
@@ -1638,7 +1621,7 @@ def create_app():
         return {"ok": True, "labels": labels}
 
     @app.post("/api/demo/enter")
-    def demo_enter(payload: DemoEnterIn):
+    def demo_enter(payload: DemoEnterIn, request: Request):
         if not settings.demo:
             raise HTTPException(404, t("error.notFound"))
         emails = {
@@ -1651,15 +1634,15 @@ def create_app():
             user = conn.execute("SELECT * FROM users WHERE email=? AND active=1", (emails[payload.role],)).fetchone()
         if not user:
             raise HTTPException(404, t("error.demoMissing"))
-        session_id, csrf = new_token(32), new_token(24)
+        # DEMO-ONLY BYPASS. KIT_DEMO cannot be switched on when KIT_ENV=production (see config.py), so this
+        # one-click door, which skips the password and the second factor, never exists on a real install.
+        # The fictional demo accounts are still enrolled in TOTP, so the full sign-in flow can be shown too.
         with database.session() as conn:
-            conn.execute(
-                "INSERT INTO sessions(id,user_id,csrf_token,created_at,expires_at) VALUES(?,?,?,?,?)",
-                (session_digest(session_id), user["id"], csrf, now_iso(), expires_iso()),
-            )
+            session_id, session = auth.begin_session(conn, request, dict(user), "demo-bypass", verified=True)
             audit(conn, user["id"], "demo_enter", "user", user["id"], payload.role)
-        response = JSONResponse({"user": public_user(user), "csrf_token": csrf, "mfa_setup_required": False})
-        response.set_cookie("portal_session", session_id, httponly=True, samesite="lax", secure=settings.cookie_secure, path="/", max_age=14 * 24 * 3600)
+            body = auth.state_payload(conn, dict(user), session)
+        response = JSONResponse(body)
+        auth.set_session_cookie(response, session_id)
         return response
 
     def save_setting(conn, key: str, value: str) -> None:

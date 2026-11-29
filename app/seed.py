@@ -36,10 +36,13 @@ def seed_if_empty(db, settings) -> bool:
     add_user(db, email="quinn.adeyemi@example.test", password=DEMO_PASSWORD, role="manager",
              first_name="Quinn", last_name="Adeyemi", mfa_secret=DEMO_MFA_SECRET, mfa_enabled=1,
              iterations=iterations, cipher=cipher)
+    # Two-factor is mandatory for every role, so every fictional account shares the published demo TOTP secret.
     staff = add_user(db, email="jordan.hale@example.test", password=DEMO_PASSWORD, role="staff",
-                     first_name="Jordan", last_name="Hale", iterations=iterations, cipher=cipher)
+                     first_name="Jordan", last_name="Hale", mfa_secret=DEMO_MFA_SECRET, mfa_enabled=1,
+                     iterations=iterations, cipher=cipher)
     family = add_user(db, email="priya.shah@example.test", password=DEMO_PASSWORD, role="family",
-                      first_name="Priya", last_name="Shah", phone="+61 400 000 001", iterations=iterations, cipher=cipher)
+                      first_name="Priya", last_name="Shah", phone="+61 400 000 001", mfa_secret=DEMO_MFA_SECRET, mfa_enabled=1,
+                      iterations=iterations, cipher=cipher)
     with db.session() as conn:
         created = now_iso()
         leo = conn.execute(
@@ -138,7 +141,7 @@ def demo_directory() -> dict:
         "accounts": [
             {"role": "owner", "email": "rowan.blake@example.test", "name": "Rowan Blake", "mfa": True},
             {"role": "manager", "email": "quinn.adeyemi@example.test", "name": "Quinn Adeyemi", "mfa": True},
-            {"role": "staff", "email": "jordan.hale@example.test", "name": "Jordan Hale", "mfa": False},
-            {"role": "family", "email": "priya.shah@example.test", "name": "Priya Shah", "mfa": False},
+            {"role": "staff", "email": "jordan.hale@example.test", "name": "Jordan Hale", "mfa": True},
+            {"role": "family", "email": "priya.shah@example.test", "name": "Priya Shah", "mfa": True},
         ],
     }

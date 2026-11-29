@@ -318,6 +318,70 @@ CREATE TABLE IF NOT EXISTS calendar_feeds (
   token_hash TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS auth_identities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  provider TEXT NOT NULL CHECK (provider IN ('google','apple')),
+  subject TEXT NOT NULL,
+  email TEXT NOT NULL DEFAULT '',
+  email_verified INTEGER NOT NULL DEFAULT 0,
+  private_relay INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  UNIQUE (provider, subject)
+);
+CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state_hash TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  nonce TEXT NOT NULL,
+  code_verifier TEXT NOT NULL DEFAULT '',
+  intent TEXT NOT NULL CHECK (intent IN ('signin','link')),
+  user_id INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS email_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  purpose TEXT NOT NULL CHECK (purpose IN ('signup','link','claim','mfa_email')),
+  token_hash TEXT NOT NULL UNIQUE,
+  user_id INTEGER REFERENCES users(id),
+  email TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_email_tokens_email ON email_tokens(email, purpose, created_at);
+CREATE TABLE IF NOT EXISTS mfa_recovery_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  code_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mfa_recovery_user ON mfa_recovery_codes(user_id, used_at);
+CREATE TABLE IF NOT EXISTS webauthn_credentials (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  credential_id TEXT NOT NULL UNIQUE,
+  public_key TEXT NOT NULL,
+  sign_count INTEGER NOT NULL DEFAULT 0,
+  transports TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials(user_id);
+CREATE TABLE IF NOT EXISTS trusted_devices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  token_hash TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trusted_devices_user ON trusted_devices(user_id);
 """
 
 # Columns added after the first release. New installs get them from ALTER too,
@@ -339,6 +403,15 @@ ADDED_COLUMNS = (
     ("invoices", "provider_contact_id", "TEXT"),
     ("bookings", "review_requested_at", "TEXT"),
     ("bookings", "rescheduled_from", "INTEGER"),
+    # Sign-in methods and mandatory two-factor.
+    ("users", "email_verified", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "avatar_url", "TEXT NOT NULL DEFAULT ''"),
+    ("users", "profile_claims", "TEXT NOT NULL DEFAULT ''"),
+    ("users", "details_confirmed", "INTEGER NOT NULL DEFAULT 1"),
+    ("users", "mfa_pending_secret", "TEXT"),
+    ("sessions", "mfa_verified", "INTEGER NOT NULL DEFAULT 0"),
+    ("sessions", "auth_method", "TEXT NOT NULL DEFAULT ''"),
+    ("sessions", "mfa_challenge", "TEXT NOT NULL DEFAULT ''"),
 )
 
 
@@ -473,7 +546,7 @@ class Database:
                 if column not in conn.columns(table):
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_invoice_number ON invoices(number) WHERE number<>''")
-            for version in (1, 2, 3):
+            for version in (1, 2, 3, 4):
                 if not conn.execute("SELECT version FROM schema_migrations WHERE version=?", (version,)).fetchone():
                     conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)", (version, now_iso()))
 
