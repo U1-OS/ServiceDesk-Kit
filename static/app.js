@@ -202,9 +202,10 @@ function navItems() {
   if (role !== "staff") items.push(["credits", t("nav.credits")]);
   items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
   if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
-  if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")]);
+  if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["security", t("nav.security")]);
+  if (role === "staff") items.push(["security", t("nav.security")]);
   if ((role === "owner" || role === "manager") && state.onboarding && !state.onboarding.finished) items.unshift(["guide", t("nav.guide")]);
-  if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["refunds", t("nav.refunds")], ["settings", t("nav.settings")], ["audit", t("nav.audit")]);
+  if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["refunds", t("nav.refunds")], ["treasury", t("nav.treasury")], ["settings", t("nav.settings")], ["security", t("nav.security")], ["audit", t("nav.audit")]);
   items.push(...demand().nav(role), ...brandKit().nav(role));
   if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", t("nav.mfa")]);
   return items;
@@ -699,8 +700,8 @@ function setupView() {
 const NAV_SECTIONS = () => [
   [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
   [t("nav.sectionTeam"), ["roster", "attendance", "notes", "log", "enquiries"]],
-  [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "statement", "settings", "brand", "audit"]],
-  [t("nav.sectionBooks"), ["chasing", "expenses", "bank", "tax"]],
+  [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "statement", "settings", "security", "brand", "audit"]],
+  [t("nav.sectionBooks"), ["treasury", "chasing", "expenses", "bank", "tax"]],
 ];
 const navCollapsed = () => document.body.classList.contains("nav-collapsed");
 function setNavCollapsed(value) {
@@ -863,7 +864,7 @@ async function render() {
     app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
     wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
   }
-  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
+  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
   try {
     await (views[state.view] || homeView)();
   } catch (err) {
@@ -1536,6 +1537,187 @@ async function financeView() {
     const note = window.prompt(t("finance.prompt"));
     if (note === null) return;
     await api(`/api/invoices/${b.dataset.payLink}/payment-link`, {method: "POST", body: JSON.stringify({note})}); render();
+  });
+}
+
+async function treasuryView() {
+  const data = await api("/api/treasury");
+  const s = data.summary || {};
+  const txs = data.transactions || [];
+  const kindLabels = {
+    deposit: t("treasury.kindDeposit"),
+    withdrawal: t("treasury.kindWithdrawal"),
+    tax_reserve: t("treasury.kindTaxReserve"),
+    transfer: t("treasury.kindTransfer"),
+  };
+  const countBy = (k) => txs.filter((r) => r.kind === k).length;
+  const openTxModal = (presetKind = "deposit") => {
+    playSound("tap");
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const kindOpts = [
+      ["deposit", t("treasury.kindDeposit")],
+      ...(data.can_withdraw ? [["withdrawal", t("treasury.kindWithdrawal")]] : []),
+      ["tax_reserve", t("treasury.kindTaxReserve")],
+      ["transfer", t("treasury.kindTransfer")],
+    ].map(([k, lbl]) => `<option value="${k}" ${k === presetKind ? "selected" : ""}>${esc(lbl)}</option>`).join("");
+    const methods = ["bank", "cash", "card", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+    openDialog(`<h2>${esc(t("treasury.recordTitle"))}</h2>
+      <p class="micro">${esc(t("treasury.recordHint"))}</p>
+      <label class="field">${esc(t("treasury.type"))}<select class="input" name="kind" required>${kindOpts}</select></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" placeholder="0.00" required></label>
+        <label class="field">${esc(t("roster.date"))}<input class="input" name="occurred_on" type="date" value="${todayIso}" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("treasury.account"))}<input class="input" name="account_name" value="Business Operating" maxlength="80" required></label>
+        <label class="field">${esc(t("invoice.method"))}<select class="input" name="method">${methods}</select></label>
+      </div>
+      <label class="field">${esc(t("invoice.referenceLabel"))}<input class="input" name="reference" maxlength="120" placeholder="e.g. Owner draw, BAS reserve"></label>
+      <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="note" maxlength="400"></textarea></label>`,
+    async (f) => {
+      await api("/api/treasury", {method: "POST", body: JSON.stringify({
+        kind: f.get("kind"),
+        amount_cents: toCents(f.get("amount")),
+        occurred_on: f.get("occurred_on"),
+        account_name: f.get("account_name") || "Business Operating",
+        method: f.get("method") || "bank",
+        reference: f.get("reference") || "",
+        note: f.get("note") || "",
+      })});
+      playSound("success");
+      toast(t("treasury.saved"), "good");
+    });
+  };
+
+  const headActions = `<a class="button secondary" href="/reports/accountant-pack/print" target="_blank" rel="noopener">${icon("finance")}<span>${esc(t("treasury.accountantPack"))}</span></a>
+    <a class="button secondary" href="/api/treasury/csv" download>${esc(t("export.csv"))}</a>
+    <button class="button magic" type="button" id="treasury-new">${icon("plus")}<span>${esc(t("treasury.recordBtn"))}</span></button>`;
+
+  const kpis = `<div class="kpi-strip">
+    ${metricCard({label: t("treasury.safeHome"), value: s.safe_to_withdraw_cents || 0, kind: "money", icon: "shield"}, 0, "is-safe", "", t("treasury.safeSub"))}
+    ${metricCard({label: t("treasury.netCash"), value: s.net_business_cash_cents || 0, kind: "money", icon: "wallet"}, 1, "", "", t("treasury.netCashSub"))}
+    ${metricCard({label: t("treasury.drawings"), value: s.withdrawals_cents || 0, kind: "money", icon: "treasury"}, 2, "", "", `${t("treasury.depositsIn")}: ${money(s.deposits_cents || 0)}`)}
+    ${metricCard({label: t("treasury.taxReserve"), value: s.tax_reserved_cents || 0, kind: "money", icon: "trend"}, 3, "", "", `${t("treasury.estTax")}: ${money(s.estimated_tax_owed_cents || 0)}`)}
+  </div>`;
+
+  const quickBar = `<section class="treasury-actions">
+    <button type="button" class="treasury-act" data-tx-preset="deposit"><span class="ta-icon good">${icon("plus")}</span><span><b>${esc(t("treasury.actDeposit"))}</b><small>${esc(t("treasury.actDepositSub"))}</small></span></button>
+    ${data.can_withdraw ? `<button type="button" class="treasury-act" data-tx-preset="withdrawal"><span class="ta-icon warn">${icon("wallet")}</span><span><b>${esc(t("treasury.actWithdraw"))}</b><small>${esc(t("treasury.actWithdrawSub"))}</small></span></button>` : ""}
+    <button type="button" class="treasury-act" data-tx-preset="tax_reserve"><span class="ta-icon info">${icon("shield")}</span><span><b>${esc(t("treasury.actTax"))}</b><small>${esc(t("treasury.actTaxSub"))}</small></span></button>
+    <button type="button" class="treasury-act" data-tx-preset="transfer"><span class="ta-icon">${icon("arrow")}</span><span><b>${esc(t("treasury.actTransfer"))}</b><small>${esc(t("treasury.actTransferSub"))}</small></span></button>
+  </section>`;
+
+  const rows = txs.map((tx) => {
+    const sign = tx.kind === "withdrawal" ? "−" : (tx.kind === "deposit" ? "+" : "");
+    const amtClass = tx.kind === "withdrawal" ? "tx-out" : (tx.kind === "deposit" ? "tx-in" : "");
+    return `<tr data-tx-kind="${esc(tx.kind)}" data-row-text="${esc(`${kindLabels[tx.kind] || tx.kind} ${tx.account_name} ${tx.reference} ${tx.note}`.toLowerCase())}">
+      <td data-sort="${esc(tx.occurred_on)}">${esc(formatDay(tx.occurred_on))}</td>
+      <td><span class="pill" data-status="${tx.kind === "deposit" ? "paid" : (tx.kind === "withdrawal" ? "overdue" : "confirmed")}">${esc(kindLabels[tx.kind] || tx.kind)}</span></td>
+      <td><strong>${esc(tx.account_name)}</strong>${tx.reference || tx.note ? `<span class="micro">${esc([tx.reference, tx.note].filter(Boolean).join(" · "))}</span>` : ""}</td>
+      <td>${esc(t(`status.${tx.method}`))}</td>
+      <td class="num ${amtClass}" data-sort="${tx.amount_cents}">${sign}${cash(tx.amount_cents)}</td>
+      <td class="row-actions"><a class="button sm ghost" href="/api/treasury/${tx.id}/receipt" target="_blank" rel="noopener">${icon("eye")}${esc(t("invoice.receipt"))}</a>${data.can_withdraw ? `<button class="button sm ghost danger" type="button" data-void-tx="${tx.id}">${esc(t("invoice.void"))}</button>` : ""}</td>
+    </tr>`;
+  }).join("");
+
+  const filterBar = `<div class="finance-bar">
+    <div class="chip-row" role="group" aria-label="${esc(t("treasury.type"))}">
+      <button type="button" class="chip" data-tx-filter="all" aria-pressed="true">${esc(t("common.all"))} <b>${txs.length}</b></button>
+      <button type="button" class="chip" data-tx-filter="deposit" aria-pressed="false">${esc(t("treasury.kindDeposit"))} <b>${countBy("deposit")}</b></button>
+      <button type="button" class="chip" data-tx-filter="withdrawal" aria-pressed="false">${esc(t("treasury.kindWithdrawal"))} <b>${countBy("withdrawal")}</b></button>
+      <button type="button" class="chip" data-tx-filter="tax_reserve" aria-pressed="false">${esc(t("treasury.kindTaxReserve"))} <b>${countBy("tax_reserve")}</b></button>
+      <button type="button" class="chip" data-tx-filter="transfer" aria-pressed="false">${esc(t("treasury.kindTransfer"))} <b>${countBy("transfer")}</b></button>
+    </div>
+    <label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("treasury.search"))}" aria-label="${esc(t("treasury.search"))}"></label>
+  </div>`;
+
+  app.innerHTML = shell(t("nav.treasury"), `${kpis}${quickBar}
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("treasury")}</span>${esc(t("treasury.ledgerTitle"))} <span class="count">${esc(numberFormat(txs.length))}</span></h2></div>${filterBar}
+    <div class="table-wrap"><table class="table sortable" id="treasury-table"><thead><tr><th>${esc(t("roster.date"))}</th><th>${esc(t("treasury.type"))}</th><th>${esc(t("treasury.account"))}</th><th>${esc(t("invoice.method"))}</th><th class="num">${esc(t("finance.amount"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="6">${empty("treasury.none")}</td></tr>`}</tbody></table></div></section>`, headActions);
+
+  app.querySelector("#treasury-new")?.addEventListener("click", () => openTxModal("deposit"));
+  app.querySelectorAll("[data-tx-preset]").forEach((btn) => btn.addEventListener("click", () => openTxModal(btn.dataset.txPreset)));
+  app.querySelectorAll("[data-tx-filter]").forEach((chip) => chip.addEventListener("click", () => {
+    playSound("tap");
+    const want = chip.dataset.txFilter;
+    app.querySelectorAll("[data-tx-filter]").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+    app.querySelectorAll("#treasury-table tbody tr[data-tx-kind]").forEach((row) => {
+      row.hidden = want !== "all" && row.dataset.txKind !== want;
+    });
+  }));
+  app.querySelectorAll("[data-void-tx]").forEach((btn) => btn.addEventListener("click", async () => {
+    if (!window.confirm(t("treasury.voidConfirm"))) return;
+    await api(`/api/treasury/${btn.dataset.voidTx}`, {method: "DELETE"});
+    playSound("tap");
+    toast(t("treasury.voided"), "good");
+    render();
+  }));
+  bindRowFilter();
+}
+
+async function securityView() {
+  const data = await api("/api/security/overview");
+  const score = Number(data.score) || 0;
+  const gradeLabel = data.grade === "strong" ? t("security.gradeStrong") : (data.grade === "good" ? t("security.gradeGood") : t("security.gradeAttention"));
+  const checkMeta = {
+    mfa: [t("security.checkMfa"), t("security.checkMfaSub"), t("security.fixMfa")],
+    sessions: [t("security.checkSessions"), t("security.checkSessionsSub", {count: (data.sessions || []).length}), ""],
+    encryption: [t("security.checkEnc"), t("security.checkEncSub"), ""],
+    audit: [t("security.checkAudit"), t("security.checkAuditSub"), ""],
+    backups: [t("security.checkBackups"), t("security.checkBackupsSub"), t("security.fixBackups")],
+  };
+  const checkRows = (data.checks || []).map((c) => {
+    const [title, sub, fix] = checkMeta[c.id] || [c.id, "", ""];
+    return `<li class="sec-check ${c.ok ? "is-ok" : "is-warn"}">
+      <span class="sec-mark" aria-hidden="true">${icon(c.ok ? "check" : "alert")}</span>
+      <div class="sec-text"><b>${esc(title)}</b><small>${esc(sub)}</small></div>
+      ${!c.ok && c.action && fix ? `<button class="button sm secondary" type="button" data-view="${esc(c.action)}">${esc(fix)}</button>` : `<span class="pill" data-status="${c.ok ? "confirmed" : "held"}">${esc(c.ok ? t("security.ok") : t("security.needsAction"))}</span>`}
+    </li>`;
+  }).join("");
+
+  const sessions = data.sessions || [];
+  const otherCount = sessions.filter((s) => !s.current).length;
+  const sessionRows = sessions.map((s) => `<div class="sec-device">
+    <div class="sec-dev-info"><b>${esc(s.device)} ${s.current ? `<span class="pill" data-status="confirmed">${esc(t("security.thisDevice"))}</span>` : ""}</b><small>${esc(s.ip_address)} · ${esc(s.auth_method)} · ${esc(formatDay(String(s.created_at).slice(0, 10)))}</small></div>
+    ${!s.current ? `<button class="button sm ghost danger" type="button" data-revoke-session="${esc(s.id)}">${esc(t("security.signOutDevice"))}</button>` : ""}
+  </div>`).join("");
+
+  const actRows = (data.activity || []).map((ev) => `<tr><td>${esc(formatDay(String(ev.created_at).slice(0, 10)))}</td><td><span class="mono">${esc(ev.action)}</span></td><td>${esc(ev.detail || ev.entity_type || "—")}</td></tr>`).join("");
+
+  const headActions = otherCount > 0 ? `<button class="button danger" type="button" id="revoke-other-sessions">${icon("logout")}<span>${esc(t("security.signOutOthers"))} (${otherCount})</span></button>` : "";
+
+  app.innerHTML = shell(t("nav.security"), `<div class="sec-grid">
+    <section class="card sec-score-card">
+      <div class="sec-score-head">
+        <div><p class="eyebrow">${esc(t("security.scoreTitle"))}</p><h2 class="sec-score-num">${score}<span>/100</span></h2><span class="pill" data-status="${data.grade === "strong" ? "confirmed" : (data.grade === "good" ? "held" : "overdue")}">${esc(gradeLabel)}</span></div>
+        <div class="sec-shield-art">${icon("security")}</div>
+      </div>
+      <div class="sec-bar" aria-hidden="true"><i style="width:${score}%"></i></div>
+      <p class="micro">${esc(t("security.scoreHint"))}</p>
+      <ul class="sec-checks">${checkRows}</ul>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2><span class="card-icon">${icon("lock")}</span>${esc(t("security.devicesTitle"))} <span class="count">${sessions.length}</span></h2></div>
+      <p class="micro">${esc(t("security.devicesHint"))}</p>
+      <div class="sec-devices">${sessionRows || empty("security.noDevices")}</div>
+    </section>
+  </div>
+  <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("audit")}</span>${esc(t("security.activityTitle"))}</h2></div>
+    <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("audit.when"))}</th><th>${esc(t("audit.action"))}</th><th>${esc(t("audit.record"))}</th></tr></thead><tbody>${actRows || `<tr><td colspan="3">${empty("security.noActivity")}</td></tr>`}</tbody></table></div>
+  </section>`, headActions);
+
+  app.querySelectorAll("[data-revoke-session]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/security/sessions/${encodeURIComponent(btn.dataset.revokeSession)}`, {method: "DELETE"});
+    playSound("success");
+    toast(t("security.deviceSignedOut"), "good");
+    render();
+  }));
+  app.querySelector("#revoke-other-sessions")?.addEventListener("click", async () => {
+    if (!window.confirm(t("security.signOutOthersConfirm"))) return;
+    await api("/api/security/sessions/revoke-others", {method: "POST", body: "{}"});
+    playSound("success");
+    toast(t("security.othersSignedOut"), "good");
+    render();
   });
 }
 

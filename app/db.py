@@ -465,6 +465,8 @@ ADDED_COLUMNS = (
     ("sessions", "mfa_verified", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "auth_method", "TEXT NOT NULL DEFAULT ''"),
     ("sessions", "mfa_challenge", "TEXT NOT NULL DEFAULT ''"),
+    ("sessions", "user_agent", "TEXT NOT NULL DEFAULT ''"),
+    ("sessions", "ip_address", "TEXT NOT NULL DEFAULT ''"),
 )
 
 

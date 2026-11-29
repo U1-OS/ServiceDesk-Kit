@@ -1711,6 +1711,139 @@ def create_app():
             rows = conn.execute("SELECT id,user_id,action,entity_type,entity_id,detail,created_at FROM audit_log ORDER BY id DESC LIMIT 100").fetchall()
         return {"events": rows}
 
+    def _device_label(ua: str) -> str:
+        low = (ua or "").lower()
+        browser = (
+            "Edge" if "edg/" in low else
+            "Chrome" if "chrome/" in low else
+            "Firefox" if "firefox/" in low else
+            "Safari" if "safari/" in low else
+            "Browser"
+        )
+        os_name = (
+            "iPhone" if "iphone" in low else
+            "iPad" if "ipad" in low else
+            "Android" if "android" in low else
+            "macOS" if "mac os" in low or "macintosh" in low else
+            "Windows" if "windows" in low else
+            "Linux" if "linux" in low else
+            "Unknown device"
+        )
+        return f"{browser} on {os_name}" if ua else "Web session"
+
+    @app.get("/api/security/overview")
+    def security_overview(user: dict = Depends(session_user)):
+        now = now_iso()
+        with database.session() as conn:
+            u = conn.execute("SELECT id, role, mfa_enabled, email_verified FROM users WHERE id=?", (user["id"],)).fetchone()
+            passkeys = conn.execute("SELECT COUNT(*) AS n FROM webauthn_credentials WHERE user_id=?", (user["id"],)).fetchone()["n"]
+            mfa_on = bool(u["mfa_enabled"]) or int(passkeys or 0) > 0
+            sess_rows = conn.execute(
+                "SELECT id, created_at, expires_at, mfa_verified, auth_method, user_agent, ip_address "
+                "FROM sessions WHERE user_id=? AND expires_at>? ORDER BY created_at DESC",
+                (user["id"], now),
+            ).fetchall()
+            sessions = [
+                {
+                    "id": r["id"],
+                    "current": r["id"] == user["session_id"],
+                    "device": _device_label(r["user_agent"]),
+                    "ip_address": r["ip_address"] or "—",
+                    "auth_method": r["auth_method"] or "password",
+                    "mfa_verified": bool(r["mfa_verified"]),
+                    "created_at": r["created_at"],
+                    "expires_at": r["expires_at"],
+                }
+                for r in sess_rows
+            ]
+            failed_recent = conn.execute(
+                "SELECT COUNT(*) AS n FROM login_attempts WHERE success=0"
+            ).fetchone()["n"]
+            is_mgr = user["role"] in {"owner", "manager"}
+            if is_mgr:
+                act_rows = conn.execute(
+                    "SELECT id, action, entity_type, detail, created_at FROM audit_log "
+                    "WHERE action IN ('login','logout','revoke_session','revoke_other_sessions','treasury_deposit','treasury_withdrawal','treasury_tax_reserve','treasury_transfer','treasury_void','mfa_enable','mfa_disable','password_change') "
+                    "ORDER BY id DESC LIMIT 25"
+                ).fetchall()
+            else:
+                act_rows = conn.execute(
+                    "SELECT id, action, entity_type, detail, created_at FROM audit_log "
+                    "WHERE user_id=? ORDER BY id DESC LIMIT 20",
+                    (user["id"],),
+                ).fetchall()
+            backups_ok = False
+            if user["role"] == "owner":
+                try:
+                    backups_ok = len(backup.list_backups(settings)) > 0
+                except Exception:
+                    backups_ok = False
+
+        checks = [
+            {
+                "id": "mfa",
+                "ok": mfa_on,
+                "points": 35,
+                "action": "mfa",
+            },
+            {
+                "id": "sessions",
+                "ok": len(sessions) <= 5,
+                "points": 20,
+                "count": len(sessions),
+            },
+            {
+                "id": "encryption",
+                "ok": True,
+                "points": 20,
+            },
+            {
+                "id": "audit",
+                "ok": True,
+                "points": 15,
+            },
+            {
+                "id": "backups",
+                "ok": backups_ok if user["role"] == "owner" else True,
+                "points": 10,
+                "action": "settings" if user["role"] == "owner" else "",
+            },
+        ]
+        score = sum(c["points"] for c in checks if c["ok"])
+        grade = "strong" if score >= 80 else ("good" if score >= 60 else "attention")
+        return {
+            "score": score,
+            "grade": grade,
+            "mfa_enabled": mfa_on,
+            "failed_logins": int(failed_recent or 0),
+            "checks": checks,
+            "sessions": sessions,
+            "activity": [dict(r) for r in act_rows],
+        }
+
+    @app.delete("/api/security/sessions/{session_id}")
+    def security_revoke_session(session_id: str, user: dict = Depends(session_user)):
+        if session_id == user["session_id"]:
+            raise HTTPException(400, "Use sign out to end your current session.")
+        with database.session() as conn:
+            row = conn.execute("SELECT id FROM sessions WHERE id=? AND user_id=?", (session_id, user["id"])).fetchone()
+            if not row:
+                raise HTTPException(404, "Session not found.")
+            conn.execute("DELETE FROM sessions WHERE id=? AND user_id=?", (session_id, user["id"]))
+            audit(conn, user["id"], "revoke_session", "session", None, session_id[:12])
+        return {"revoked": True}
+
+    @app.post("/api/security/sessions/revoke-others")
+    def security_revoke_others(user: dict = Depends(session_user)):
+        with database.session() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM sessions WHERE user_id=? AND id<>?",
+                (user["id"], user["session_id"]),
+            ).fetchone()["n"]
+            conn.execute("DELETE FROM sessions WHERE user_id=? AND id<>?", (user["id"], user["session_id"]))
+            audit(conn, user["id"], "revoke_other_sessions", "user", user["id"], f"revoked {count}")
+        return {"revoked": int(count or 0)}
+
     @app.get("/api/dashboard")
     def dashboard(user: dict = Depends(session_user)):
         def metric(label: str, value: int) -> dict:

@@ -171,9 +171,11 @@ def install(app, *, settings, database, seal, unseal, session_user, management, 
                 method += "+device"
         session_id, csrf = new_token(32), new_token(24)
         expires = expires_iso(FULL_DAYS) if verified else (datetime.now(timezone.utc) + timedelta(minutes=PENDING_MINUTES)).isoformat()
+        ua = (request.headers.get("user-agent") or "")[:200]
+        ip = (request.client.host if request.client else "")[:64]
         conn.execute(
-            "INSERT INTO sessions(id,user_id,csrf_token,created_at,expires_at,mfa_verified,auth_method) VALUES(?,?,?,?,?,?,?)",
-            (session_digest(session_id), user["id"], csrf, now_iso(), expires, 1 if verified else 0, method),
+            "INSERT INTO sessions(id,user_id,csrf_token,created_at,expires_at,mfa_verified,auth_method,user_agent,ip_address) VALUES(?,?,?,?,?,?,?,?,?)",
+            (session_digest(session_id), user["id"], csrf, now_iso(), expires, 1 if verified else 0, method, ua, ip),
         )
         audit(conn, user["id"], "login", "user", user["id"], method)
         session = {"csrf_token": csrf, "mfa_verified": 1 if verified else 0, "auth_method": method}

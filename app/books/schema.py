@@ -57,6 +57,21 @@ CREATE TABLE IF NOT EXISTS reminder_pauses (
   paused_by INTEGER REFERENCES users(id),
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS owner_transactions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  occurred_on TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('deposit','withdrawal','tax_reserve','transfer')),
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  account_name TEXT NOT NULL DEFAULT 'Business Operating',
+  method TEXT NOT NULL DEFAULT 'bank',
+  reference TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  voided_at TEXT,
+  voided_by INTEGER REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_owner_tx_date ON owner_transactions(occurred_on DESC, id DESC);
 """
 
 
