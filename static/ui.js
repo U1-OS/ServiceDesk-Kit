@@ -54,6 +54,8 @@ const PATHS = {
   bolt: '<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>',
   refunds: '<path d="M4.5 9.5A8 8 0 1 1 4 13"/><path d="M4 4.5v5h5"/><path d="M12 7.5v9M14.5 9.3c-.5-.8-1.4-1.3-2.5-1.3-1.5 0-2.5.8-2.5 1.9 0 2.7 5 1.4 5 4.1 0 1.1-1 1.9-2.5 1.9-1.1 0-2.1-.5-2.6-1.3"/>',
   sort: '<path d="M8 4v16M4.5 7.5 8 4l3.5 3.5M16 20V4M12.5 16.5 16 20l3.5-3.5"/>',
+  volume: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>',
+  volumeOff: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6M16 9l6 6"/>',
 };
 
 export function icon(name, width = 1.75) {
@@ -112,11 +114,16 @@ export function sparkline(values, label = "") {
 export function areaChart(values, labels, ariaLabel, formatted = null, yTicks = null) {
   if (!values || !values.length) return "";
   const id = `chr${uid += 1}`;
-  const width = 600, height = 190;
-  const pts = scale(values, width, height, 10);
+  const width = 600, height = 200;
+  const max = Math.max(...values, 1);
+  const min = Math.min(...values, 0);
+  const span = max - min || 1;
+  const step = values.length > 1 ? width / (values.length - 1) : width;
+  const padTop = 34, padBottom = 10;
+  const pts = values.map((value, index) => [index * step, height - padBottom - ((value - min) / span) * (height - padTop - padBottom)]);
   const line = smooth(pts);
   const area = `${line} L${width},${height} L0,${height} Z`;
-  const grid = [0.25, 0.5, 0.75].map((f) => `<path class="grid-line" d="M0,${(height * f).toFixed(0)} H${width}" ${LINE}="currentColor" ${LINE}-width="1" vector-effect="non-scaling-${LINE}"/>`).join("");
+  const grid = [0.22, 0.56, 0.9].map((f) => `<path class="grid-line" d="M0,${(height * f).toFixed(0)} H${width}" ${LINE}="currentColor" ${LINE}-width="1" vector-effect="non-scaling-${LINE}"/>`).join("");
   const ticks = labels.map((text, index) => (index === 0 || index === labels.length - 1 || index === Math.floor(labels.length / 2)) ? `<span>${text}</span>` : "").filter(Boolean).join("");
   const last = pts[pts.length - 1];
   const dot = `<span class="chart-dot" style="left:${(last[0] / width * 100).toFixed(2)}%;top:${(last[1] / height * 100).toFixed(2)}%"></span>`;
@@ -129,10 +136,9 @@ export function areaChart(values, labels, ariaLabel, formatted = null, yTicks = 
   const payload = JSON.stringify(points).replace(/'/g, "&#39;");
   const yAxis = yTicks && yTicks.length ? `<div class="chart-yaxis" aria-hidden="true">${yTicks.map((t) => `<span>${t}</span>`).join("")}</div>` : "";
   return `<div class="chart-frame">${yAxis}<div class="chart-col"><div class="chart-wrap" data-chart='${payload}'><svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${ariaLabel}">
-    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--primary);stop-opacity:.26"/><stop offset=".7" style="stop-color:var(--primary);stop-opacity:.04"/><stop offset="1" style="stop-color:var(--primary);stop-opacity:0"/></linearGradient>
-    <linearGradient id="${id}l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" style="stop-color:var(--primary)"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--primary) 60%, var(--accent))"/></linearGradient></defs>
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--primary);stop-opacity:.18"/><stop offset=".75" style="stop-color:var(--primary);stop-opacity:.03"/><stop offset="1" style="stop-color:var(--primary);stop-opacity:0"/></linearGradient></defs>
     ${grid}<path class="chart-area" d="${area}" fill="url(#${id})"/>
-    <path class="chart-line" pathLength="1" d="${line}" fill="none" ${LINE}="url(#${id}l)" ${LINE}-width="2.5" ${LINE}-linecap="round" vector-effect="non-scaling-${LINE}"/>
+    <path class="chart-line" pathLength="1" d="${line}" fill="none" ${LINE}="var(--primary)" ${LINE}-width="2.25" ${LINE}-linecap="round" vector-effect="non-scaling-${LINE}"/>
   </svg>${dot}<span class="chart-guide" aria-hidden="true" hidden></span><span class="chart-hover-dot" aria-hidden="true" hidden></span><div class="chart-tip" role="tooltip" hidden></div></div><div class="chart-axis">${ticks}</div></div></div>`;
 }
 

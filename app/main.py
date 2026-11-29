@@ -939,10 +939,28 @@ def create_app():
     def roster(user: dict = Depends(staff_or_management)):
         with database.session() as conn:
             if user["role"] == "staff":
-                rows = conn.execute("SELECT * FROM rosters WHERE staff_id=? AND status='published' ORDER BY shift_date", (user["id"],)).fetchall()
+                rows = conn.execute(
+                    "SELECT r.*, u.first_name AS staff_first_name, u.last_name AS staff_last_name, u.role AS staff_role "
+                    "FROM rosters r LEFT JOIN users u ON u.id=r.staff_id "
+                    "WHERE r.staff_id=? AND r.status='published' ORDER BY r.shift_date, r.start_time",
+                    (user["id"],),
+                ).fetchall()
+                staff = []
             else:
-                rows = conn.execute("SELECT * FROM rosters ORDER BY shift_date, id").fetchall()
-        return {"shifts": rows}
+                rows = conn.execute(
+                    "SELECT r.*, u.first_name AS staff_first_name, u.last_name AS staff_last_name, u.role AS staff_role "
+                    "FROM rosters r LEFT JOIN users u ON u.id=r.staff_id "
+                    "ORDER BY r.shift_date, r.start_time, r.id"
+                ).fetchall()
+                staff = conn.execute(
+                    "SELECT id, first_name, last_name, role FROM users "
+                    "WHERE active=1 AND role IN ('owner','manager','staff') ORDER BY first_name, last_name"
+                ).fetchall()
+            open_clock = conn.execute(
+                "SELECT id, clock_in FROM time_entries WHERE staff_id=? AND clock_out IS NULL ORDER BY id DESC LIMIT 1",
+                (user["id"],),
+            ).fetchone()
+        return {"shifts": rows, "staff": staff, "clocked_in": open_clock}
 
     @app.post("/api/roster")
     def create_shift(payload: RosterIn, user: dict = Depends(management)):
