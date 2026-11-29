@@ -64,6 +64,14 @@ python scripts/seed_demo.py
 
 The script does nothing if any account already exists, and it refuses `KIT_ENV=production`.
 
+## Look and feel
+
+The portal ships dark-first with a full light mode (the sun / moon button in the top bar, remembered per device). Glass cards, a soft aurora background, big KPI numbers with trend lines, a 12-week received chart on the owner home, and a Cmd/Ctrl+K menu to jump to any page, switch language or theme. On phones the main pages sit on a floating tab bar with safe-area insets; everything else is under More.
+
+- Everything is plain CSS and JavaScript: `static/theme.css` (tokens and components), `static/kit.css` (layout), `static/ui.js` (icons, charts, the quick-jump menu). No framework and no CDN.
+- Fonts are bundled in `static/fonts/` (Inter and Space Grotesk, SIL Open Font Licence, licence files alongside), subset to Latin and served with `font-display: swap`. Chinese text uses the system font.
+- Motion respects `prefers-reduced-motion`. Printed invoices and receipts stay white.
+
 ## Configuration
 
 Copy `config.example.json` to `config.json` and copy `.env.example` to `.env`. Point `KIT_CONFIG` at your JSON file.
@@ -71,7 +79,7 @@ Copy `config.example.json` to `config.json` and copy `.env.example` to `.env`. P
 The JSON file sets:
 
 - business name, tagline, and logo path
-- colours
+- colours: `blue` is the signature (buttons, active nav, charts) and `gold` is the glow accent; `navy`, `ink` and `paper` tune the header and light mode. The defaults are electric violet `#6d4aff` and cyan `#22d3ee`.
 - contact email, phone, and address
 - currency and timezone
 - labels: client, service, and appointment words (`Client` / `Service` / `Appointment` by default). The first-run wizard can switch these to a tutoring, music, fitness, clinic, or dance pack.

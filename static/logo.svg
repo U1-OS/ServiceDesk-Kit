@@ -1,5 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Studio mark">
-  <rect width="64" height="64" rx="16" fill="#1f6f8b"/>
-  <circle cx="32" cy="32" r="16" fill="#e0b15a"/>
-  <circle cx="32" cy="32" r="8" fill="#1f6f8b"/>
+  <defs>
+    <linearGradient id="g" x1="10" y1="8" x2="56" y2="58" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8b6dff"/><stop offset=".55" stop-color="#6d4aff"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
+    <radialGradient id="h" cx="20" cy="12" r="44" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2a2550"/><stop offset="1" stop-color="#0a0b16"/></radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#h)"/>
+  <path fill="url(#g)" fill-rule="evenodd" d="M32 13a19 19 0 1 1 0 38 19 19 0 0 1 0-38zm0 8a11 11 0 1 0 0 22 11 11 0 0 0 0-22z"/>
+  <circle cx="46.5" cy="17.5" r="4.5" fill="#22d3ee"/>
 </svg>

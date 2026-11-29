@@ -1489,6 +1489,9 @@ def create_app():
                     {**metric(t("home.overdue"), money["overdue_cents"]), "kind": "money", "alert": money["overdue_cents"] > 0},
                     {**metric(t("home.receivedMonth"), money["received_month_cents"]), "kind": "money"},
                 ] + metrics
+                weeks = invoicing.weekly_received(conn, business_today(conn), weeks=12)
+                metrics[2]["trend"] = [week["cents"] for week in weeks[-8:]]
+                return {"metrics": metrics, "revenue_weeks": weeks}
         return {"metrics": metrics}
 
     @app.get("/api/waitlist")

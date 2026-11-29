@@ -27,33 +27,37 @@ def quantity(value_x100: int) -> str:
 
 
 STYLE = """
-:root { --ink:#1c2b3a; --muted:#5b6b7b; --line:#d7dee6; --accent:%(accent)s; }
+@font-face { font-family: "Inter Kit"; src: url("/static/fonts/inter-var.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Space Grotesk Kit"; src: url("/static/fonts/space-grotesk-var.woff2") format("woff2"); font-weight: 300 700; font-display: swap; }
+:root { --ink:#0b0d17; --muted:#4a5068; --line:#e1e4ee; --accent:%(accent)s; }
 * { box-sizing: border-box; }
-body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", sans-serif; color: var(--ink); background: #eef2f6; }
-.sheet { max-width: 820px; margin: 24px auto; background: #fff; padding: 40px; border-radius: 14px; box-shadow: 0 6px 30px rgba(20,32,51,.08); }
-.top { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; border-bottom: 4px solid var(--accent); padding-bottom: 20px; }
+body { margin: 0; font: 15px/1.55 "Inter Kit", system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", sans-serif; color: var(--ink); background: #eef0f6; -webkit-font-smoothing: antialiased; }
+.sheet { position: relative; max-width: 820px; margin: 24px auto; background: #fff; padding: 44px; border-radius: 18px; box-shadow: 0 1px 2px rgba(15,18,40,.06), 0 24px 60px -28px rgba(30,24,90,.28); overflow: hidden; }
+.sheet::before { content: ""; position: absolute; inset: 0 0 auto; height: 6px; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 50%%, #22d3ee)); }
+.top { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 22px; }
 .top img { max-height: 56px; }
-h1 { margin: 0 0 4px; font-size: 28px; letter-spacing: .02em; }
+h1 { margin: 0 0 4px; font: 650 30px/1.1 "Space Grotesk Kit", "Inter Kit", system-ui, "PingFang SC", "Noto Sans SC", sans-serif; letter-spacing: -.03em; }
 .muted { color: var(--muted); }
 .meta { text-align: right; }
 .meta p, .party p { margin: 2px 0; }
 .parties { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin: 24px 0; }
-table { width: 100%%; border-collapse: collapse; }
-th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+table { width: 100%%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 11px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
 td.n, th.n { text-align: right; white-space: nowrap; }
 .totals { margin-left: auto; width: min(360px, 100%%); margin-top: 16px; }
 .totals td { border: 0; padding: 4px 8px; }
-.totals tr.grand td { font-size: 20px; font-weight: 700; border-top: 2px solid var(--ink); padding-top: 10px; }
-.stamp { display: inline-block; padding: 4px 12px; border-radius: 999px; font-weight: 700; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; }
+.totals tr.grand td { font: 650 22px/1.2 "Space Grotesk Kit", "Inter Kit", system-ui, sans-serif; letter-spacing: -.02em; border-top: 2px solid var(--ink); padding-top: 12px; }
+.stamp { display: inline-block; padding: 4px 12px; border-radius: 999px; font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
 .stamp.paid { background: #dff3e8; color: #17603d; } .stamp.overdue { background: #fde3e1; color: #9b1c12; }
 .stamp.partial, .stamp.unpaid { background: #fff1d6; color: #7a4d00; } .stamp.void { background: #e6e9ee; color: #4a5562; }
-.note { margin-top: 24px; padding: 14px 16px; background: #f6f8fb; border-radius: 10px; white-space: pre-line; }
+.note { margin-top: 24px; padding: 14px 16px; background: #f5f6fb; border: 1px solid var(--line); border-radius: 12px; white-space: pre-line; }
 .actions { max-width: 820px; margin: 16px auto 0; display: flex; gap: 8px; justify-content: flex-end; padding: 0 8px; }
-.actions button, .actions a { font: inherit; padding: 10px 18px; border-radius: 10px; border: 0; background: var(--accent); color: #fff; cursor: pointer; text-decoration: none; }
+.actions button, .actions a { font: 600 14px/1 "Inter Kit", system-ui, sans-serif; padding: 12px 18px; border-radius: 12px; border: 0; background: var(--accent); color: #fff; cursor: pointer; text-decoration: none; }
 .actions a { background: #fff; color: var(--ink); border: 1px solid var(--line); }
-@media (max-width: 600px) { .sheet { padding: 20px; margin: 0; border-radius: 0; } .parties { grid-template-columns: 1fr; } .meta { text-align: left; } }
-@media print { body { background: #fff; } .sheet { box-shadow: none; margin: 0; max-width: none; padding: 0; } .actions { display: none; } }
+.actions button:focus-visible, .actions a:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 60%%, #fff); outline-offset: 2px; }
+@media (max-width: 600px) { .sheet { padding: 22px; margin: 0; border-radius: 0; } .parties { grid-template-columns: 1fr; } .meta { text-align: left; } }
+@media print { body { background: #fff; } .sheet { box-shadow: none; margin: 0; max-width: none; padding: 0; border-radius: 0; } .sheet::before { display: none; } .actions { display: none; } }
 """
 
 
@@ -93,7 +97,7 @@ def invoice_html(invoice: dict, *, currency: str, brand: dict, cfg: dict) -> str
         heading = t(title_key)
     else:
         heading = t("doctitle.plain")
-    accent = (brand.get("colours") or {}).get("blue") or "#1f6f8b"
+    accent = (brand.get("colours") or {}).get("blue") or "#6d4aff"
     logo = brand.get("logo") or ""
     buyer = invoice.get("buyer") or {}
     buyer_name = f"{buyer.get('first_name', '')} {buyer.get('last_name', '')}".strip()
@@ -174,7 +178,7 @@ def receipt_html(payment: dict, invoice: dict | None, *, currency: str, brand: d
         "business_number": cfg["business_number"], "business_number_label": cfg["business_number_label"],
         "business_address": cfg["business_address"],
     }
-    accent = (brand.get("colours") or {}).get("blue") or "#1f6f8b"
+    accent = (brand.get("colours") or {}).get("blue") or "#6d4aff"
     buyer_name = f"{buyer.get('first_name', '')} {buyer.get('last_name', '')}".strip()
     kind = t("status." + payment["kind"])
     voided = f"<span class=\"stamp void\">{escape(t('status.void'))}</span>" if payment.get("voided_at") else ""

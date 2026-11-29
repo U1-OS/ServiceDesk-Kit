@@ -333,6 +333,25 @@ def client_balances(conn, today: date) -> list[dict]:
     return clients
 
 
+def weekly_received(conn, today: date, weeks: int = 12) -> list[dict]:
+    """Net money received (payments and deposits minus refunds) in rolling 7-day buckets ending today."""
+    first = today - timedelta(days=weeks * 7 - 1)
+    rows = conn.execute(
+        "SELECT kind, amount_cents, received_on FROM payments WHERE voided_at IS NULL AND received_on >= ? AND received_on <= ?",
+        (first.isoformat(), today.isoformat()),
+    ).fetchall()
+    buckets = [0] * weeks
+    for row in rows:
+        try:
+            day = date.fromisoformat(str(row["received_on"])[:10])
+        except ValueError:
+            continue
+        index = (day - first).days // 7
+        if 0 <= index < weeks:
+            buckets[index] += -row["amount_cents"] if row["kind"] == "refund" else row["amount_cents"]
+    return [{"start": (first + timedelta(days=7 * i)).isoformat(), "cents": cents} for i, cents in enumerate(buckets)]
+
+
 def money_summary(conn, today: date) -> dict:
     outstanding = overdue = 0
     for invoice in list_invoices(conn, family_id=None, today=today):
