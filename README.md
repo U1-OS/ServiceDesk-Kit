@@ -36,6 +36,9 @@ Fictional demo pictures are in [docs/screenshots/](docs/screenshots/README.md): 
 - Optional deposits and payment links. Off by default. Use a Stripe Payment Link or a plain pay-by-bank link. Card numbers are rejected and never stored.
 - Languages: English, Spanish, French, German, Brazilian Portuguese and simplified Chinese. A signed-in language choice wins over the browser, which wins over the business default. Wording packs follow the active language.
 - Health and audit for the owner and manager.
+- **Brand kit** (Business → Brand kit in the sidebar): light and dark logos (SVG cleaned for safety, or PNG), an optional app icon, brand colours with automatic readable contrast, legal name, ABN, address, contact, footer and email signature, three invoice layouts and a live preview. One source of truth (`app/brandkit/core.py`) puts it on invoices, receipts, credit notes, statements, quotes, waiver certificates, gift vouchers, every email, the portal header, the favicon, the install-as-app icon and the share card.
+- **Profile photos** for clients, staff and owners: crop and zoom in the browser, re-encoded on the server to a small WebP plus JPEG with location and camera details removed, initials when there is no photo, and the Google sign-in picture copied once. Clients never see other clients' photos.
+- **Books:** scheduled payment reminders (up to five steps before, on and after the due date), customer statements (outstanding and activity, one client or everyone), expenses with receipt photos and GST credits, a GST/BAS helper (G1, 1A, 1B) with profit and loss, and bank CSV import with suggested matches, auto-match and undo.
 - A first-run wizard when the database has no accounts, plus one-click demo sign-in while demo mode is on. Demo mode refuses to run in production.
 
 ## Quick start
@@ -177,8 +180,10 @@ python -m pytest tests -q
 PostgreSQL:
 
 ```sh
-KIT_TEST_POSTGRES_URL=postgresql://kit:password@127.0.0.1:5432/kit python -m pytest tests/test_postgres.py -q
+KIT_TEST_POSTGRES_URL=postgresql://kit:password@127.0.0.1:5432/kit python -m pytest tests/test_postgres.py tests/test_brand_kit.py -q
 ```
+
+With the URL set, `tests/test_brand_kit.py` runs every brand, photo and books test on both SQLite and PostgreSQL.
 
 ## Split this folder into its own repository
 

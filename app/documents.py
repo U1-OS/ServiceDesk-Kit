@@ -77,7 +77,7 @@ body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-i
 .sheet::before { content: ""; position: absolute; inset: 0 0 auto; height: 5px; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 40%, #22d3ee)); }
 .head { display: grid; grid-template-columns: 1fr auto; gap: 32px; align-items: start; }
 .brand { display: flex; gap: 16px; align-items: flex-start; min-width: 0; }
-.mark { width: 52px; height: 52px; flex: none; border-radius: 14px; display: grid; place-items: center; color: #fff;
+.mark { width: 52px; height: 52px; flex: none; border-radius: 14px; display: grid; place-items: center; color: var(--on-accent, #fff);
   font: 700 19px/1 "Space Grotesk Kit", "Inter Kit", system-ui, sans-serif; letter-spacing: -.02em;
   background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 45%, #22d3ee)); box-shadow: 0 10px 24px -12px var(--accent); }
 .logo { max-height: 56px; max-width: 180px; object-fit: contain; }
@@ -128,7 +128,7 @@ table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nu
 .card .ref { margin-top: 10px; font-size: 12px; color: var(--muted); }
 .card .ref code { font: 650 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--ink); background: #fff; border: 1px solid var(--line); padding: 2px 6px; border-radius: 6px; }
 .paybtn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; margin-top: 4px; padding: 11px 18px; border-radius: 11px;
-  background: var(--accent); color: #fff; font-weight: 650; text-decoration: none; box-shadow: 0 10px 22px -12px var(--accent); }
+  background: var(--accent); color: var(--on-accent, #fff); font-weight: 650; text-decoration: none; box-shadow: 0 10px 22px -12px var(--accent); }
 .paybtn small { display: block; }
 .link-text { display: block; margin-top: 8px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 .qrcard { display: grid; justify-items: center; align-content: start; gap: 6px; text-align: center; background: #fff; }
@@ -233,8 +233,43 @@ def _date(value: str | None) -> str:
     return f'<time datetime="{escape(value[:10])}">{escape(value[:10])}</time>'
 
 
+# Invoice layouts the owner picks in the brand kit (Square offers original / modern / classic; Xero has themes).
+LAYOUT_CSS = {
+    "modern": "",
+    "classic": """
+.sheet::before { display: none; }
+.title h1, .seller .name, .totals tr.grand td, .facts .due strong { font-family: Georgia, "Times New Roman", "Songti SC", serif; letter-spacing: 0; }
+.facts { border-radius: 0; border-left: 0; border-right: 0; border-color: var(--ink); } .facts .due { background: transparent; }
+.mark { border-radius: 50%; background: var(--accent); box-shadow: none; }
+.head { padding-bottom: 22px; border-bottom: 1px solid var(--ink); }
+""",
+    "bold": """
+.sheet::before { display: none; }
+.head { margin: -56px -60px 30px; padding: 40px 60px 34px; background: var(--accent); }
+.head, .head .seller p, .head .seller .name, .head .seller .abn, .head .title h1, .head .title .no { color: var(--on-accent, #fff); }
+.head .logo { background: #fff; padding: 8px 10px; border-radius: 12px; }
+.head .mark { background: rgba(255,255,255,.18); box-shadow: none; }
+.head .stamp { mix-blend-mode: normal; background: #fff; }
+.items th { background: var(--accent-soft); border-bottom-color: var(--accent); }
+@media (max-width: 720px) { .head { margin: -34px -20px 24px; padding: 28px 20px; } }
+@media print { .head { margin: 0 0 24px; padding: 26px 28px; border-radius: 12px; } }
+""",
+}
+
+
+def _brand_extras(brand: dict | None) -> tuple[str, str]:
+    """Extra CSS (text colour on the brand colour and the chosen layout) and the favicon tag for a document page."""
+    brand = brand or {}
+    on = (brand.get("palette") or {}).get("on_primary") or "#ffffff"
+    on = on if len(on) == 7 and on.startswith("#") else "#ffffff"
+    css = f":root {{ --on-accent: {on}; }}" + LAYOUT_CSS.get(brand.get("layout") or "modern", "")
+    icon = brand.get("favicon") or "/static/logo.svg"
+    kind = "image/png" if icon.startswith("/brand/") else "image/svg+xml"
+    return css, f'<link rel="icon" href="{escape(icon)}" type="{kind}">'
+
+
 def _accent(brand: dict, cfg: dict) -> str:
-    chosen = (cfg or {}).get("invoice_accent") or (brand.get("colours") or {}).get("blue") or "#6d4aff"
+    chosen = brand.get("accent") or (cfg or {}).get("invoice_accent") or (brand.get("colours") or {}).get("blue") or "#6d4aff"
     chosen = str(chosen)
     if not (chosen.startswith("#") and len(chosen) in (4, 7) and all(c in "0123456789abcdefABCDEF" for c in chosen[1:])):
         return "#6d4aff"
@@ -242,16 +277,18 @@ def _accent(brand: dict, cfg: dict) -> str:
 
 
 def _logo(brand: dict, cfg: dict) -> str:
-    logo = (cfg or {}).get("invoice_logo") or brand.get("logo") or ""
-    if logo and (logo.startswith("https://") or logo.startswith("/static/")):
+    logo = (brand.get("logo") if brand.get("has_logo") else "") or (cfg or {}).get("invoice_logo") or brand.get("logo") or ""
+    if logo and (logo.startswith("https://") or logo.startswith("/static/") or logo.startswith("/media/b/")):
         return logo
     return ""
 
 
-def _page(title: str, accent: str, body: str, *, bar: str = "", csrf: str = "", country: str = "", buttons: str = "") -> str:
+def _page(title: str, accent: str, body: str, *, bar: str = "", csrf: str = "", country: str = "", buttons: str = "",
+          brand: dict | None = None) -> str:
     lang = escape(get_locale())
     paper = "Letter" if (country or "").upper() in LETTER_COUNTRIES else "A4"
-    style = STYLE.replace("__ACCENT__", escape(accent)).replace("__PAPER__", paper)
+    extra_css, icon = _brand_extras(brand)
+    style = STYLE.replace("__ACCENT__", escape(accent)).replace("__PAPER__", paper) + extra_css
     options = "".join(f'<option value="{size}"{" selected" if size == paper else ""}>{size}</option>' for size in ("A4", "Letter"))
     actions = (
         f'<nav class="bar" aria-label="{escape(t("invoice.actions"))}"><a href="/">{ICONS["back"]}<span class="lbl">{escape(t("invoice.back"))}</span></a>'
@@ -261,7 +298,7 @@ def _page(title: str, accent: str, body: str, *, bar: str = "", csrf: str = "", 
         f'<button type="button" class="primary" data-print>{ICONS["print"]}{escape(t("invoice.print"))}</button></nav>'
     )
     return (f"<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-            f"<meta name=\"robots\" content=\"noindex\"><link rel=\"icon\" href=\"/static/logo.svg\" type=\"image/svg+xml\"><title>{escape(title)}</title><style>{style}</style><style id=\"paper-size\"></style></head>"
+            f"<meta name=\"robots\" content=\"noindex\">{icon}<title>{escape(title)}</title><style>{style}</style><style id=\"paper-size\"></style></head>"
             f"<body data-csrf=\"{escape(csrf)}\" data-copied=\"{escape(t('invoice.copied'))}\" data-done=\"{escape(t('invoice.done'))}\">"
             f"{actions}{body}<div class=\"toast\" role=\"status\" aria-live=\"polite\"></div><script>{SCRIPT}</script></body></html>")
 
@@ -282,7 +319,7 @@ def _seller_block(seller: dict, brand: dict, cfg: dict) -> str:
     if address:
         lines.append(f"<p>{escape(address)}</p>")
     contact = brand.get("contact") or {}
-    extra = " · ".join(bit for bit in (contact.get("email", ""), contact.get("phone", "")) if bit)
+    extra = " · ".join(bit for bit in (contact.get("email", ""), contact.get("phone", ""), contact.get("website", "")) if bit)
     if extra:
         lines.append(f"<p>{escape(extra)}</p>")
     return f'<div class="brand">{mark}<div class="seller">{"".join(lines)}</div></div>'
@@ -452,7 +489,7 @@ def invoice_html(invoice: dict, *, currency: str, brand: dict, cfg: dict, manage
                       f'<label>{escape(t("invoice.referenceLabel"))}<input name="reference" maxlength="120" autocomplete="off"></label>'
                       f'<p class="err" role="alert"></p><div class="row"><button type="button" data-close>{escape(t("invoice.cancel"))}</button>'
                       f'<button class="primary">{escape(t("invoice.save"))}</button></div></form></dialog>')
-    return _page(f"{heading} {invoice.get('number') or ''}".strip(), accent, body + dialog, bar=bar, csrf=csrf if manage else "",
+    return _page(f"{heading} {invoice.get('number') or ''}".strip(), accent, body + dialog, bar=bar, csrf=csrf if manage else "", brand=brand,
                  country=cfg.get("country", ""), buttons=extra)
 
 
@@ -497,7 +534,7 @@ def receipt_html(payment: dict, invoice: dict | None, *, currency: str, brand: d
 {_foot(seller, brand, cfg, currency, number)}
 </main></div>"""
     bar = f'<span>{escape(number)}</span><span class="pill {status}">{escape(t("status." + status))}</span><small>{escape(buyer_name)}</small>'
-    return _page(f"{t('invoice.receipt')} {number}", accent, body, bar=bar, country=cfg.get("country", ""))
+    return _page(f"{t('invoice.receipt')} {number}", accent, body, bar=bar, country=cfg.get("country", ""), brand=brand)
 
 
 REASON_KEYS = {
@@ -571,4 +608,4 @@ def credit_note_html(refund: dict, invoice: dict, *, currency: str, brand: dict,
 {_foot(seller, brand, cfg, currency, number)}
 </main></div>"""
     bar = f'<span>{escape(number)}</span><span class="pill refunded">{escape(t("status.refunded"))}</span><small>{escape(buyer_name)}</small>'
-    return _page(f"{heading} {number}", accent, body, bar=bar, country=cfg.get("country", ""))
+    return _page(f"{heading} {number}", accent, body, bar=bar, country=cfg.get("country", ""), brand=brand)

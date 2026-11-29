@@ -18,6 +18,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import auth_routes
+from . import books
+from . import brandkit
+from .brandkit import core as brand_core
 from . import booking as booking_service
 from . import credits as credit_service
 from . import intake as intake_service
@@ -687,6 +690,7 @@ def create_app():
                 import json
                 payload["labels"] = {**payload["labels"], **json.loads(stored["labels"])}
             payload["business_type"] = stored.get("business_type", "")
+            payload.update(brand_core.public(brand(conn)))
             payload["needs_setup"] = user_count == 0 and not settings.demo
             payload["presets"] = {key: value for key, value in PRESETS.items()}
             region = region_settings(conn)
@@ -1131,11 +1135,8 @@ def create_app():
         return datetime.now(zone).date()
 
     def brand(conn) -> dict:
-        stored = stored_settings(conn)
-        return {
-            "business_name": stored.get("business_name") or settings.business_name,
-            "logo": settings.logo, "colours": settings.colours, "contact": settings.contact,
-        }
+        # One source of truth for the business's look and legal details (see app/brandkit/core.py).
+        return brand_core.resolve(stored_settings(conn), settings)
 
     def currency_for(conn) -> str:
         return region_settings(conn)["currency"]
@@ -2352,6 +2353,15 @@ def create_app():
         staff_or_management=staff_or_management, http_call=http_call, tax_cfg=tax_cfg, business_today=business_today,
         brand=brand, currency_for=currency_for, own_invoice=own_invoice, invoice_email=invoice_email, deliver_due=deliver_due,
         visible_participant=visible_participant, region_settings=region_settings,
+    )
+    brandkit.register(
+        app, settings=settings, database=database, session_user=session_user, management=management, http_call=http_call,
+        stored_settings=stored_settings, save_setting=save_setting, brand=brand, tax_cfg=tax_cfg,
+    )
+    books.register(
+        app, settings=settings, database=database, session_user=session_user, management=management, http_call=http_call,
+        stored_settings=stored_settings, save_setting=save_setting, brand=brand, tax_cfg=tax_cfg, business_today=business_today,
+        currency_for=currency_for, region_settings=region_settings, deliver_due=deliver_due,
     )
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
