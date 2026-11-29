@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -211,8 +212,8 @@ def _queue_messages(conn, settings, policy: dict, booking: dict, lesson: dict, *
         policy_text,
         policy["noshow_policy"],
     ]
-    if booking.get("deposit_cents"):
-        amount = f"{booking['deposit_cents'] / 100:.2f}"
+    if booking.get("deposit_cents") and booking.get("deposit_due_cents", booking["deposit_cents"]) > 0:
+        amount = f"{booking['deposit_due_cents'] / 100:.2f}" if "deposit_due_cents" in booking else f"{booking['deposit_cents'] / 100:.2f}"
         lines.append(t("mail.body.deposit", amount=amount, currency=settings.currency))
         if booking.get("payment_url"):
             lines.append(t("mail.body.link", url=booking["payment_url"]))
@@ -267,6 +268,48 @@ def manage_link(settings, token: str) -> str:
     return f"{base}/manage#{token}" if base and token else ""
 
 
+def _deposit_pay_link(settings, booking_id: int) -> str:
+    if not getattr(settings, "stripe_checkout_enabled", False):
+        return ""
+    base = (getattr(settings, "public_url", "") or "").rstrip("/")
+    if not base:
+        return ""
+    token = hmac.new(settings.session_secret.encode(), f"pay-deposit:{booking_id}".encode(), hashlib.sha256).hexdigest()[:32]
+    return f"{base}/pay/deposit/{booking_id}?k={token}"
+
+
+def deposit_paid_cents(conn, booking_id: int) -> int:
+    row = conn.execute(
+        "SELECT COALESCE(SUM(amount_cents), 0) AS paid FROM payments WHERE booking_id=? AND kind='deposit' AND voided_at IS NULL",
+        (booking_id,),
+    ).fetchone()
+    return int((row or {}).get("paid") or 0)
+
+
+def _deposit_paid_map(conn, booking_ids: list[int]) -> dict[int, int]:
+    if not booking_ids:
+        return {}
+    marks = ",".join("?" for _ in booking_ids)
+    rows = conn.execute(
+        f"""SELECT booking_id, COALESCE(SUM(amount_cents), 0) AS paid
+            FROM payments
+            WHERE booking_id IN ({marks}) AND kind='deposit' AND voided_at IS NULL
+            GROUP BY booking_id""",
+        tuple(booking_ids),
+    ).fetchall()
+    return {int(row["booking_id"]): int(row["paid"] or 0) for row in rows}
+
+
+def _with_deposit_status(view: dict, paid: int) -> dict:
+    required = int(view.get("deposit_cents") or 0)
+    due = max(0, required - paid)
+    view["deposit_paid_cents"] = paid
+    view["deposit_due_cents"] = due
+    if required > 0 and due == 0:
+        view["payment_url"] = ""
+    return view
+
+
 def _public_view(row: dict, lesson: dict | None = None) -> dict:
     payload = {
         "id": row["id"],
@@ -303,6 +346,8 @@ def create_booking(
     family_id: int | None,
     enforce_public: bool,
     hold_id: int | None = None,
+    deposit_already_paid: int = 0,
+    override_deposit_cents: int | None = None,
 ) -> dict:
     policy = read_policy(conn)
     if enforce_public and not policy["public_enabled"]:
@@ -345,7 +390,10 @@ def create_booking(
         ).fetchone()
         if taken:
             raise PortalError(409, t("error.alreadyEmail"))
-    deposit_cents, payment_url, payment_note = deposit_attachment(settings, policy["deposit_cents"])
+    req_deposit = policy["deposit_cents"] if override_deposit_cents is None else override_deposit_cents
+    deposit_cents, payment_url, payment_note = deposit_attachment(settings, req_deposit)
+    if deposit_already_paid >= deposit_cents and deposit_cents > 0:
+        payment_url, payment_note = "", ""
     token = new_token(32)
     from .db import Conflict
     try:
@@ -360,8 +408,12 @@ def create_booking(
         raise PortalError(409, t("error.timeFull")) from exc
     if _remaining(conn, class_id, occurrence_date, lesson["capacity"], hold_id) < 0:
         raise PortalError(409, t("error.timeFull"))
+    if deposit_cents > deposit_already_paid and not payment_url:
+        auto_url = _deposit_pay_link(settings, booking_id)
+        if auto_url:
+            conn.execute("UPDATE bookings SET payment_url=? WHERE id=?", (auto_url, booking_id))
     row = conn.execute("SELECT * FROM bookings WHERE id=?", (booking_id,)).fetchone()
-    view = _public_view(row, lesson)
+    view = _with_deposit_status(_public_view(row, lesson), deposit_already_paid)
     _queue_messages(conn, settings, policy, view, lesson, kind="booking_confirmation", when=datetime.now(timezone.utc), token=token)
     view["cancel_token"] = token
     view["manage_url"] = manage_link(settings, token)
@@ -398,9 +450,10 @@ def list_bookings(conn, *, role: str, user_id: int, tz_name: str = "UTC") -> lis
                LEFT JOIN participants p ON p.id=b.participant_id
                ORDER BY b.occurrence_date DESC, b.id DESC"""
         ).fetchall()
+    paid_by_booking = _deposit_paid_map(conn, [int(row["id"]) for row in rows])
     items = []
     for row in rows:
-        item = _public_view(row)
+        item = _with_deposit_status(_public_view(row), paid_by_booking.get(int(row["id"]), 0))
         item["title"] = row["title"]
         item["start_time"] = row["start_time"]
         try:
@@ -504,17 +557,20 @@ def _move(conn, settings, row, *, class_id: int, occurrence_date: str) -> dict:
     if int(class_id) == int(row["class_id"]) and occurrence_date == row["occurrence_date"]:
         raise PortalError(409, t("error.sameTime"))
     # Free the old seat first so a move inside the same full time still works.
+    already_paid = deposit_paid_cents(conn, row["id"])
     mailer.skip_queued(conn, row["id"], "Booking was moved to another time.")
     conn.execute("UPDATE bookings SET status='cancelled', cancelled_at=? WHERE id=?", (now_iso(), row["id"]))
     created = create_booking(
         conn, settings, class_id=class_id, occurrence_date=occurrence_date, name=row["guest_name"],
         email=row["guest_email"], phone=row["guest_phone"], participant_id=row["participant_id"],
         family_id=row["family_id"], enforce_public=False,
+        deposit_already_paid=already_paid,
+        override_deposit_cents=int(row["deposit_cents"] or 0) if already_paid > 0 else None,
     )
     conn.execute("UPDATE bookings SET rescheduled_from=? WHERE id=?", (row["id"], created["id"]))
     conn.execute("UPDATE payments SET booking_id=? WHERE booking_id=? AND invoice_id IS NULL", (created["id"], row["id"]))
     created["rescheduled_from"] = row["id"]
-    return created
+    return _with_deposit_status(created, deposit_paid_cents(conn, created["id"]))
 
 
 def reschedule_booking(conn, settings, booking_id: int, user: dict, *, class_id: int, occurrence_date: str) -> dict:
@@ -581,7 +637,7 @@ def manage_view(conn, settings, token: str, tz_name: str) -> dict:
         newer = conn.execute("SELECT id, occurrence_date FROM bookings WHERE rescheduled_from=?", (row["id"],)).fetchone()
         if newer:
             moved_to = newer["occurrence_date"]
-    view = _public_view(row, lesson)
+    view = _with_deposit_status(_public_view(row, lesson), deposit_paid_cents(conn, row["id"]))
     for key in ("participant_id", "family_id", "guest_phone", "payment_note"):
         view.pop(key, None)
     view.update({
@@ -591,5 +647,6 @@ def manage_view(conn, settings, token: str, tz_name: str) -> dict:
         "can_change": can_change,
         "started": started,
         "moved_to": moved_to,
+        "stripe_enabled": bool(getattr(settings, "stripe_checkout_enabled", False)),
     })
     return {"booking": view, "policy": {key: policy[key] for key in ("cancel_window_hours", "cancellation_policy", "noshow_policy")}}

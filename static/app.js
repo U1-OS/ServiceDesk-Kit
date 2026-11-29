@@ -275,7 +275,7 @@ function demoDialog() {
 }
 
 const guest = createGuest({api, esc, t, icon, confetti, app, pill, empty, toast: (...args) => toast(...args), isManager: () => isManager(),
-  render: () => render(), locale: () => i18n.locale(), zone: () => activeZone()});
+  render: () => render(), locale: () => i18n.locale(), zone: () => activeZone(), money: (c) => money(c)});
 const onboard = createOnboarding({api, esc, t, icon, app, shell: (...args) => shell(...args), state, toast: (...args) => toast(...args), confetti, go: (view) => go(view),
   render: () => render(), weekdayName: (i) => weekdayName(i), weekOrder: () => weekOrder(), toCents: (v) => toCents(v), centsToInput: (v) => centsToInput(v),
   money: (c) => money(c), applyBrand: () => applyBrand()});
@@ -420,7 +420,7 @@ async function loadPublicBooking() {
   try {
     const data = await api("/api/public/open-times?include_full=true");
     const policy = data.policy || {};
-    const deposit = policy.payments_enabled && policy.deposit_cents ? t("booking.deposit", {amount: money(policy.deposit_cents)}) : "";
+    const deposit = (policy.payments_enabled || policy.stripe_enabled) && policy.deposit_cents ? t("booking.deposit", {amount: money(policy.deposit_cents)}) : "";
     if (!policy.public_enabled) {
       copy.textContent = t("booking.closed");
       body.innerHTML = "";
@@ -563,7 +563,22 @@ async function loadPublicBooking() {
         form.querySelectorAll(".step").forEach((panel) => { panel.hidden = true; });
         const success = form.querySelector("#booking-success");
         success.hidden = false;
-        success.innerHTML = `<div class="success-mark">${icon(joining ? "clock" : "check", 3)}${joining ? "" : confetti()}</div><h3>${esc(joining ? t("booking.waitTitle") : t("booking.successTitle"))}</h3><p>${esc(message)}</p><div class="row-actions">${manage ? `<a class="button magic" href="${esc(manage)}">${esc(t("guest.manageLink"))}</a>` : ""}<button class="button rim" type="button" id="book-another">${esc(t("booking.another"))}</button></div>`;
+        const payDue = !joining && Number(result.deposit_due_cents || 0) > 0;
+        const payAction = payDue && policy.stripe_enabled && result.cancel_token
+          ? `<button class="button magic" type="button" id="pay-deposit-now">${icon("card")}<span>${esc(t("booking.payDeposit", {amount: money(result.deposit_due_cents)}))}</span></button>`
+          : (payDue && result.payment_url ? `<a class="button magic" href="${esc(result.payment_url)}">${icon("card")}<span>${esc(t("booking.payDeposit", {amount: money(result.deposit_due_cents)}))}</span></a>` : "");
+        success.innerHTML = `<div class="success-mark">${icon(joining ? "clock" : "check", 3)}${joining ? "" : confetti()}</div><h3>${esc(joining ? t("booking.waitTitle") : t("booking.successTitle"))}</h3><p>${esc(message)}</p><div class="row-actions">${payAction}${manage ? `<a class="button ${payAction ? "rim" : "magic"}" href="${esc(manage)}">${esc(t("guest.manageLink"))}</a>` : ""}<button class="button rim" type="button" id="book-another">${esc(t("booking.another"))}</button></div>`;
+        success.querySelector("#pay-deposit-now")?.addEventListener("click", async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          try {
+            const session = await api("/api/public/bookings/deposit-checkout", {method: "POST", body: JSON.stringify({token: result.cancel_token})});
+            window.location.assign(session.url);
+          } catch (err) {
+            btn.disabled = false;
+            errorBox.textContent = err.message;
+          }
+        });
         success.querySelector("#book-another").addEventListener("click", () => loadPublicBooking());
         success.scrollIntoView({block: "center", behavior: "smooth"});
       } catch (err) {
@@ -930,7 +945,17 @@ async function scheduleView() {
 async function enrolmentView() {
   const family = state.session.user.role === "family";
   const [people, classes, enrolments, waiting, dated, openTimes] = await Promise.all([api("/api/participants"), api("/api/classes"), api("/api/enrolments"), api("/api/waitlist"), api("/api/bookings"), api(`/api/open-times${family ? "?include_full=true" : ""}`)]);
-  const visitRows = dated.bookings.map((row) => `<article class="slot"><div><strong class="who">${row.family_id ? brandKit().face(row.family_id) : ""}${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(formatWhen(row))}</p>${pill(row.status)}</div><div class="row-actions">${row.status==="booked" ? `<button class="button secondary" type="button" data-cancel-booking="${row.id}">${esc(t("booking.cancel"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button" type="button" data-attend="${row.id}">${esc(t("booking.attended"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button danger" type="button" data-noshow="${row.id}">${esc(t("booking.noShow"))}</button>` : ""}${row.payment_url ? `<a class="button ghost" href="${esc(row.payment_url)}">${esc(t("booking.pay"))}</a>` : ""}${row.status==="booked" && state.session.user.role !== "staff" ? `<button class="button ghost" type="button" data-reschedule="${row.id}">${esc(t("booking.reschedule"))}</button>` : ""}${row.status==="booked" ? `<a class="button ghost" href="/api/bookings/${row.id}/ics">${esc(t("calendar.add"))}</a>` : ""}${isManager() && row.status==="booked" ? `<button class="button ghost" type="button" data-deposit="${row.id}">${esc(t("payments.deposit"))}</button>` : ""}${isManager() && row.family_id && (row.status==="no_show" || row.status==="cancelled") ? `<button class="button ghost danger" type="button" data-fee="${row.status==="no_show" ? "no_show" : "late_cancel"}|${row.id}">${esc(row.status==="no_show" ? t("fees.noShow") : t("fees.lateCancel"))}</button>` : ""}</div></article>`).join("");
+  const visitRows = dated.bookings.map((row) => {
+    const depDue = Number(row.deposit_due_cents || 0);
+    const depPaid = Number(row.deposit_paid_cents || 0);
+    const depBadge = depDue > 0
+      ? ` <span class="pill" data-status="unpaid">${esc(t("booking.depositDue", {amount: money(depDue)}))}</span>`
+      : (depPaid > 0 ? ` <span class="pill" data-status="paid">${esc(t("booking.depositPaid", {amount: money(depPaid)}))}</span>` : "");
+    const payBtn = row.status === "booked" && depDue > 0 && dated.stripe_enabled && state.session.user.role !== "staff"
+      ? `<button class="button magic" type="button" data-pay-deposit="${row.id}">${icon("card")}${esc(t("booking.payDeposit", {amount: money(depDue)}))}</button>`
+      : (row.payment_url ? `<a class="button ghost" href="${esc(row.payment_url)}">${esc(t("booking.pay"))}</a>` : "");
+    return `<article class="slot"><div><strong class="who">${row.family_id ? brandKit().face(row.family_id) : ""}${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(formatWhen(row))}</p>${pill(row.status)}${depBadge}</div><div class="row-actions">${row.status==="booked" ? `<button class="button secondary" type="button" data-cancel-booking="${row.id}">${esc(t("booking.cancel"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button" type="button" data-attend="${row.id}">${esc(t("booking.attended"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button danger" type="button" data-noshow="${row.id}">${esc(t("booking.noShow"))}</button>` : ""}${payBtn}${row.status==="booked" && state.session.user.role !== "staff" ? `<button class="button ghost" type="button" data-reschedule="${row.id}">${esc(t("booking.reschedule"))}</button>` : ""}${row.status==="booked" ? `<a class="button ghost" href="/api/bookings/${row.id}/ics">${esc(t("calendar.add"))}</a>` : ""}${isManager() && row.status==="booked" ? `<button class="button ghost" type="button" data-deposit="${row.id}">${esc(t("payments.deposit"))}</button>` : ""}${isManager() && row.family_id && (row.status==="no_show" || row.status==="cancelled") ? `<button class="button ghost danger" type="button" data-fee="${row.status==="no_show" ? "no_show" : "late_cancel"}|${row.id}">${esc(row.status==="no_show" ? t("fees.noShow") : t("fees.lateCancel"))}</button>` : ""}</div></article>`;
+  }).join("");
   const slots = openTimes.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}${slot.full ? "|full" : ""}">${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(slot.full ? t("booking.fullJoin") : t("booking.openCount", {count: slot.remaining}))}</option>`).join("");
   app.innerHTML = shell(t("nav.bookings"), `<div class="panel"><h2>${esc(t("booking.openTimes"))}</h2><p>${esc(openTimes.policy.cancellation_policy || "")} ${esc(t("booking.cancelWindow", {hours: openTimes.policy.cancel_window_hours}))}</p>
     <h2>${esc(t("booking.dated"))}</h2><div class="slot-list">${visitRows || empty("booking.datedNone")}</div>
@@ -971,6 +996,16 @@ async function enrolmentView() {
       try { await api(`/api/bookings/${button.dataset.reschedule}/reschedule`, {method: "POST", body: JSON.stringify({class_id: Number(classId), occurrence_date: occurrence})}); render(); }
       catch (err) { box.querySelector(".error").textContent = err.message; }
     });
+  }));
+  app.querySelectorAll("[data-pay-deposit]").forEach((button) => button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const session = await api(`/api/bookings/${button.dataset.payDeposit}/deposit/checkout`, {method: "POST", body: "{}"});
+      window.location.assign(session.url);
+    } catch (err) {
+      button.disabled = false;
+      toast(err.message, "bad");
+    }
   }));
   app.querySelectorAll("[data-deposit]").forEach((button) => button.addEventListener("click", () => {
     const methods = ["bank", "cash", "card", "link", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
@@ -1669,6 +1704,19 @@ async function clientInvoicesView() {
 /* ---------- Boot ---------- */
 const back = auth.takeParams();
 state.authNotice = back.message;
+const bootParams = new URLSearchParams(location.search);
+let depositToast = null;
+if (bootParams.has("deposit_paid")) {
+  depositToast = [t("booking.depositThanks"), "good"];
+  bootParams.delete("deposit_paid");
+  const clean = bootParams.toString();
+  history.replaceState(null, "", location.pathname + (clean ? `?${clean}` : "") + location.hash);
+} else if (bootParams.has("deposit_cancelled")) {
+  depositToast = [t("booking.depositCancelled"), ""];
+  bootParams.delete("deposit_cancelled");
+  const clean = bootParams.toString();
+  history.replaceState(null, "", location.pathname + (clean ? `?${clean}` : "") + location.hash);
+}
 if (guest.route()) {
   // A guest link (manage a booking or claim a waitlist seat) needs no account.
 } else if (back.verify) {
@@ -1685,6 +1733,7 @@ if (guest.route()) {
   } catch (_) { state.session = null; }
   render();
 }
+if (depositToast) toast(depositToast[0], depositToast[1]);
 
 /* ---------- Installable app and offline shell ---------- */
 function paintConnection() {

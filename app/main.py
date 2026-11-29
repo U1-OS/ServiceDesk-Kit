@@ -1989,6 +1989,7 @@ def create_app():
     def policy_payload(conn) -> dict:
         policy = booking_service.read_policy(conn)
         policy["payments_enabled"] = settings.payments_enabled
+        policy["stripe_enabled"] = bool(getattr(getattr(app.state, "stripe", None), "enabled", False))
         policy["mailer_configured"] = bool(settings.smtp_host and settings.smtp_from)
         return policy
 
@@ -2065,7 +2066,7 @@ def create_app():
     def get_bookings(user: dict = Depends(session_user)):
         with database.session() as conn:
             rows = booking_service.list_bookings(conn, role=user["role"], user_id=user["id"], tz_name=region_settings(conn)["time_zone"])
-        return {"bookings": rows}
+        return {"bookings": rows, "stripe_enabled": bool(getattr(getattr(app.state, "stripe", None), "enabled", False))}
 
     @app.post("/api/bookings")
     def portal_book(payload: PortalBookingIn, user: dict = Depends(session_user)):

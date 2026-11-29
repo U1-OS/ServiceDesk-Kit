@@ -4,7 +4,7 @@ Living status for the next agent (Codex, Antigravity, or anyone else). Read [AGE
 
 As of **Sunday 29 November 2026, late evening, Australia/Melbourne (AEDT, UTC+11)**.
 
-`main` is at `af8e27a` (`Merge pull request #16 from U1-OS/agent-handoff`, with PR #17 `brand-kit-v2` also merged at `ecb49b7`). The repo is private: [U1-OS/ServiceDesk-Kit](https://github.com/U1-OS/ServiceDesk-Kit).
+`main` is at `3017df3` (`Merge pull request #19 from U1-OS/github-showcase`). The repo is private: [U1-OS/ServiceDesk-Kit](https://github.com/U1-OS/ServiceDesk-Kit).
 
 ## How to resume in 5 minutes
 
@@ -26,7 +26,7 @@ Starter prompts you can paste are in [docs/PROMPTS.md](docs/PROMPTS.md).
 
 ## Current state
 
-Pull requests **#11 through #17 are merged into `main`** (PR #18 was a duplicate of #17 and was closed). Andrew merges; do not merge anything yourself. No listing, public Pages site or paid deploy is live.
+Pull requests **#11 through #17 and #19 are merged into `main`** (PR #18 was a duplicate of #17 and was closed). Andrew merges; do not merge anything yourself. No listing, public Pages site or paid deploy is live.
 
 ### What is on `main`
 
@@ -37,6 +37,7 @@ Pull requests **#11 through #17 are merged into `main`** (PR #18 was a duplicate
 - **Hardening and go-live (PR #15):** First-run 7-step setup guide ending with the booking link and a QR code. Accessibility pass (axe issues on the audited screens brought to 0). Mobile performance improved. Strict security headers and CSP, rate limits, installable app with an offline shell, nightly backups and restore, `scripts/go-live.sh` for one-command HTTPS deploy. Full test suite on SQLite and PostgreSQL. Sample CI in `docs/ci/quality.yml`.
 - **Brand kit, profile photos and lightweight books (PR #17):** One brand kit (`app/brandkit/core.py`: light/dark SVG or PNG logos, optional app icon, brand colours with automatic readable contrast, legal footer, email signature, three invoice layouts, live preview) applied automatically across invoices, receipts, credit notes, statements, quotes, waivers, vouchers, emails, portal, favicon, PWA icon and share card. Profile photos for clients, staff and owners (in-browser crop/zoom, EXIF stripped, initials fallback, one-time Google photo copy). Lightweight books: scheduled payment reminders (up to five stages), customer statements, expenses with receipt photos and GST credits, GST/BAS helper (G1, 1A, 1B) with profit and loss, and bank CSV import with matching and undo.
 - **Agent handoff (PR #16):** `AGENTS.md`, `GEMINI.md`, `.agent/rules/project.md`, `HANDOFF.md` and `docs/PROMPTS.md`.
+- **GitHub showcase & launch pack (PR #19):** Rebuilt `README.md`, static product site in `site/`, manual Pages workflow template in `docs/ci/pages.yml`, `SECURITY.md`, `docs/README.md`, issue templates, `launch/` pack (no zip), and compressed WebP screenshots in `docs/assets/screenshots/`.
 - **Also already on `main`:** SMTP email and Twilio or webhook texts, optional Xero draft invoice sync, CSV/SQLite export, read-only ICS calendar feeds, review requests, six languages, encrypted private notes and intake answers, audit trail, rosters and clock-in.
 
 ### Tests on `main`
@@ -73,13 +74,13 @@ These were running when this handoff was written. Check GitHub first — a branc
 
 | Branch | What it does | GitHub status as of this handoff |
 | --- | --- | --- |
-| `github-showcase` | Launch pack, docs and compressed screenshots in the repo (not the zip). Rebuilt README with galleries and a fair comparison against Xero and Square. Dark static product site (`site/`) with pricing and placeholder Buy button, ready for GitHub Pages (`docs/ci/pages.yml`, manual `workflow_dispatch` once copied to `.github/workflows/`) or Vercel/Cloudflare Pages. | Rebased onto `main` (`af8e27a`), updated for merged PR #17, broken footer links in screenshot docs fixed, `pages.yml` staged in `docs/ci/pages.yml`, checks and 112 tests passing. Pushed to GitHub with an open PR into `main` (waiting on Andrew to merge; Pages stays off). |
+| `stripe-deposits` | Backlog #1: own-Stripe Checkout + webhook for booking deposits (`POST /api/bookings/{id}/deposit/checkout`, `POST /api/public/bookings/deposit-checkout`, signed email link `GET /pay/deposit/{id}?k=...`), `deposit_paid_cents`/`deposit_due_cents` status, reschedule-following webhook, auto-linking to visit invoices, deposit receipt emails, SQLite/Postgres schema upgrade for `stripe_checkouts`, UI buttons/badges, and all 6 i18n catalogs. | Branched from `main` (`3017df3`), pushed to GitHub with an open PR into `main` (114 passed, 1 skipped on SQLite; Postgres suite not run locally as Postgres is not installed on this machine — verify in CI). Waiting on Andrew to merge. |
 | `hosted-saas` | Hosted monthly subscription: marketing, pricing, security and legal pages with click-to-accept at sign-up; seller console; tenancy; Stripe billing (placeholder prices); platform database. Draft legal text includes terms, privacy, refunds, a data processing addendum, cookies, acceptable use and subprocessors. | Substantial local work under `app/saas/`, `static/saas/` and `tests/test_saas.py`. **Not on GitHub yet.** Also started from `20c9a12`; rebase onto `main`. A lawyer should review the drafts, and Andrew must OK them, before any go-live. |
 | `security-hardening` | Deeper security on top of PR #15: review pages and actions for break-ins and leaks; a list of signed-in devices with sign-out-everywhere; new-sign-in alerts; leaked-password checks; two-factor again before risky actions; tighter secret and backup handling; a stronger audit log; scans on every change. | Branched from `9f7fedd`. Early local work includes `app/sec/` (password hashing upgrade and a breached-password check using the Have I Been Pwned range API, with a local common-password fallback). **Not on GitHub yet.** Rebase onto latest `main`. |
 
 If you take one of these over, rebase onto `main`, push the branch (no force), open the PR, and update this section.
 
-Older branches such as `futuristic-ui`, `polish-pass`, `social-sign-in`, `customer-demand`, `perfection-pass`, `agent-handoff` (PR #16) and `brand-kit-v2` (PR #17; `brand-kit` PR #18 closed as duplicate) are already merged. Leave them alone unless you need to read history. Do not revive them for new work.
+Older branches such as `futuristic-ui`, `polish-pass`, `social-sign-in`, `customer-demand`, `perfection-pass`, `agent-handoff` (PR #16), `brand-kit-v2` (PR #17; `brand-kit` PR #18 closed as duplicate) and `github-showcase` (PR #19) are already merged. Leave them alone unless you need to read history. Do not revive them for new work.
 
 ## Waiting on Andrew
 
@@ -99,7 +100,7 @@ Skip anything already shipped on `main` or already being built on an in-flight b
 
 | # | Item | Why | Notes |
 | --- | --- | --- | --- |
-| 1 | **Stripe deposits** | Closes the loop on deposits the way invoice checkout already does. | Pay links and optional deposits exist. Add Checkout / webhook so a deposit marks itself paid without manual recording. |
+| 1 | **Stripe deposits** *(in PR on `stripe-deposits`)* | Closes the loop on deposits the way invoice checkout already does. | Implemented on `stripe-deposits` (Checkout + webhook + signed email link + UI + 6 i18n catalogs + tests). Waiting on Andrew to merge. |
 | 2 | **Embeddable booking widget** | Businesses want the booker on their own website. | CSP already has an embed opt-in. Keep it small, branded from the kit, and safe to host off-site. |
 | 3 | **Offsite backups to S3, B2 or R2** | Local nightly backups are not enough if the server is lost. | `python -m app.backup` already does local snapshots. Add an opt-in offsite push; keep secrets out of git. |
 | 4 | **Native-speaker translation review** | Non-English catalogs are machine translated. | Review `es`, `fr`, `de`, `pt` and `zh-Hans` before a sale. Flip `"review"` when a catalog has been checked. |
@@ -119,4 +120,5 @@ Append a row at the end of every session. Times are Australia/Melbourne (AEDT, U
 | When (AEDT) | Who | Branch / PR | What happened |
 | --- | --- | --- | --- |
 | 29 Nov 2026, evening | Handoff for Codex and Antigravity (requested in t64u) | `agent-handoff` / PR #16 | Added `AGENTS.md`, `GEMINI.md`, `.agent/rules/project.md`, `HANDOFF.md` and `docs/PROMPTS.md`. Merged into `main`. |
-| 29 Nov 2026, 23:23 | Antigravity (continuing Grok Bot's `github-showcase`, t63u/t66u) | `github-showcase` | Imported `github-showcase` from local transfer bundle, rebased onto latest `main` (`af8e27a`), updated README/site/launch/screenshot docs for merged PR #17 (`brand-kit-v2`), fixed 6 broken relative footer links in screenshot READMEs, moved `pages.yml` to `docs/ci/pages.yml` (matching `docs/ci/quality.yml` since the CLI token omits `workflow` scope), verified `check_unbranded`, `check_i18n` (1,608 keys) and `pytest` (112 passed, 1 skipped), pushed branch and opened PR into `main`. Did not merge or turn Pages on. |
+| 29 Nov 2026, 23:23 | Antigravity (continuing Grok Bot's `github-showcase`, t63u/t66u) | `github-showcase` / PR #19 | Imported `github-showcase` from local transfer bundle, rebased onto latest `main` (`af8e27a`), updated README/site/launch/screenshot docs for merged PR #17 (`brand-kit-v2`), fixed 6 broken relative footer links in screenshot READMEs, moved `pages.yml` to `docs/ci/pages.yml` (matching `docs/ci/quality.yml` since the CLI token omits `workflow` scope), verified `check_unbranded`, `check_i18n` (1,608 keys) and `pytest` (112 passed, 1 skipped), pushed branch and opened PR #19 into `main` (merged by Andrew). |
+| 29 Nov 2026, 23:39 | Antigravity | `stripe-deposits` | Built Backlog #1 (Stripe deposits): schema upgrade for `stripe_checkouts` (`purpose='deposit'`, `booking_id`), `deposit_paid_cents`/`deposit_due_cents` status on bookings, signed `/pay/deposit/{id}?k=...` links in confirmation emails, Checkout endpoints for signed-in users and guest manage tokens, idempotent webhook recording deposits (follows reschedules, credits visit invoices, sends receipts), UI buttons/badges/return toasts, 9 new keys across all 6 i18n catalogs, docs updates, and end-to-end + schema-upgrade tests (`check_unbranded` clean, `check_i18n` 1,617 keys, `pytest` 114 passed, 1 skipped). Pushed and opened PR into `main`; did not merge. |

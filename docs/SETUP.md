@@ -55,7 +55,7 @@ Tax rules change. Check your invoices with your accountant before you rely on th
 - **Record payment** on an invoice: cash, bank transfer, card (in person), payment link or other. Each payment gets a receipt number (`RCT-00001`…) and a printable receipt.
 - Part payments are allowed. A payment larger than the balance is refused. Refunds cannot be larger than what was paid. Voiding a payment puts the balance back.
 - The status pills read **Unpaid**, **Part paid**, **Paid** and **Overdue**. Overdue means past the due date with money still owing.
-- **Deposits** are recorded on a booking and count towards that booking's invoice, including a no-show or late-cancel fee.
+- **Deposits** are recorded on a booking and count towards that booking's invoice, including a no-show or late-cancel fee. When your own Stripe Checkout keys (`KIT_STRIPE_SECRET_KEY` and `KIT_STRIPE_WEBHOOK_SECRET`) are set and a deposit amount is configured in Booking rules, clients and guests get a **Pay deposit** button (and a signed `/pay/deposit/{id}` link in their confirmation email) that marks the deposit paid automatically via the Stripe webhook and emails a receipt.
 - **No-show and late-cancel fees.** Set default amounts in Settings. After a booking is marked as a no-show (or cancelled), use **Fee** to draft a fee invoice. Any deposit already paid is taken off it.
 - **Overdue reminders.** Optional and off by default. When on, a client with an overdue invoice gets at most one email reminder per week.
 - The owner home shows money owed to you, overdue amounts and money received this month. Clients see what they owe on their home page and under **Invoices**.

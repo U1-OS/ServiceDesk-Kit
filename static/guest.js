@@ -1,7 +1,7 @@
 /* No-login guest pages: manage a booking from the email link (move or cancel inside the owner's window) and claim a
    waitlist seat before its timer runs out. Also the owner's view of who is waiting for a dated visit. */
 export function createGuest(ctx) {
-  const {api, esc, t, icon, confetti, app, locale, zone, pill, empty, toast, isManager} = ctx;
+  const {api, esc, t, icon, confetti, app, locale, zone, pill, empty, toast, isManager, money} = ctx;
   const post = (path, body) => api(path, {method: "POST", body: JSON.stringify(body)});
   const fmt = (iso, opts) => {
     const when = iso ? new Date(iso) : null;
@@ -33,19 +33,40 @@ export function createGuest(ctx) {
     else if (b.status === "cancelled") status = t("guest.cancelledNote");
     else if (b.started) status = t("guest.past");
     else if (!b.can_change) status = t("guest.windowClosed", {hours: policy.cancel_window_hours});
+    const depDue = Number(b.deposit_due_cents || 0);
+    const depPaid = Number(b.deposit_paid_cents || 0);
+    const depBadge = depDue > 0
+      ? ` <span class="pill" data-status="unpaid">${esc(t("booking.depositDue", {amount: money(depDue)}))}</span>`
+      : (depPaid > 0 ? ` <span class="pill" data-status="paid">${esc(t("booking.depositPaid", {amount: money(depPaid)}))}</span>` : "");
+    const depPayAction = b.status === "booked" && depDue > 0
+      ? (b.stripe_enabled
+        ? `<button class="button magic" type="button" data-guest-deposit>${icon("card")}<span>${esc(t("booking.payDeposit", {amount: money(depDue)}))}</span></button>`
+        : (b.payment_url ? `<a class="button magic" href="${esc(b.payment_url)}">${icon("card")}<span>${esc(t("booking.payDeposit", {amount: money(depDue)}))}</span></a>` : ""))
+      : "";
     document.title = `${t("guest.manageTitle")} · ${b.title}`;
     app.innerHTML = frame(`
       <p class="eyebrow">${icon("schedule")}${esc(t("guest.manageEyebrow"))}</p>
       ${notice ? `<div class="guest-notice" role="status">${icon("check", 2.5)}<span>${esc(notice)}</span></div>` : ""}
-      <div class="guest-when">${tile(b.starts_at)}<div><h1 id="guest-title">${esc(b.title)}</h1><p class="guest-time">${esc(time)}</p><p>${pill(b.status)}</p></div></div>
+      <div class="guest-when">${tile(b.starts_at)}<div><h1 id="guest-title">${esc(b.title)}</h1><p class="guest-time">${esc(time)}</p><p>${pill(b.status)}${depBadge}</p></div></div>
       <dl class="review guest-facts"><div><dt>${esc(t("guest.who"))}</dt><dd>${esc(b.guest_name || "")}</dd></div><div><dt>${esc(t("guest.when"))}</dt><dd>${esc(longWhen(b.starts_at))}</dd></div>${b.can_change ? `<div><dt>${esc(t("guest.changeBy"))}</dt><dd>${esc(longWhen(b.deadline))}</dd></div>` : ""}</dl>
       ${status ? `<p class="guest-status">${icon("clock")}<span>${esc(status)}</span></p>` : ""}
-      ${b.can_change ? `<div class="guest-actions"><button class="button magic" type="button" data-guest-move aria-expanded="false" aria-controls="guest-move">${icon("schedule")}<span>${esc(t("guest.move"))}</span></button><button class="button rim" type="button" data-guest-cancel aria-expanded="false" aria-controls="guest-cancel">${icon("close")}<span>${esc(t("guest.cancel"))}</span></button></div>
-      <div class="guest-panel" id="guest-move" hidden><h2>${esc(t("guest.pickNew"))}</h2>${movePicker(data.times || [], b)}</div>
+      ${(depPayAction || b.can_change) ? `<div class="guest-actions">${depPayAction}${b.can_change ? `<button class="button ${depPayAction ? "rim" : "magic"}" type="button" data-guest-move aria-expanded="false" aria-controls="guest-move">${icon("schedule")}<span>${esc(t("guest.move"))}</span></button><button class="button rim" type="button" data-guest-cancel aria-expanded="false" aria-controls="guest-cancel">${icon("close")}<span>${esc(t("guest.cancel"))}</span></button>` : ""}</div>` : ""}
+      ${b.can_change ? `<div class="guest-panel" id="guest-move" hidden><h2>${esc(t("guest.pickNew"))}</h2>${movePicker(data.times || [], b)}</div>
       <div class="guest-panel guest-confirm" id="guest-cancel" hidden><h2>${esc(t("guest.cancelSure"))}</h2><p>${esc(t("guest.cancelBody"))}</p><div class="guest-actions"><button class="button danger" type="button" data-guest-cancel-yes>${esc(t("guest.cancelYes"))}</button><button class="button rim" type="button" data-guest-keep>${esc(t("guest.keep"))}</button></div></div>` : ""}
       <div class="policy guest-policy">${policy.cancellation_policy ? `<p>${icon("shield")}<span>${esc(policy.cancellation_policy)}</span></p>` : ""}${policy.noshow_policy ? `<p>${icon("alert")}<span>${esc(policy.noshow_policy)}</span></p>` : ""}</div>
       <p class="error" id="guest-error" role="alert"></p>`);
     const errorBox = app.querySelector("#guest-error");
+    app.querySelector("[data-guest-deposit]")?.addEventListener("click", async (event) => {
+      const btn = event.currentTarget;
+      btn.disabled = true;
+      try {
+        const session = await post("/api/public/bookings/deposit-checkout", {token: secret});
+        window.location.assign(session.url);
+      } catch (err) {
+        btn.disabled = false;
+        errorBox.textContent = err.message;
+      }
+    });
     const toggle = (button, panel, other) => {
       const open = panel.hidden;
       panel.hidden = !open;
@@ -152,7 +173,10 @@ export function createGuest(ctx) {
         const box = app.querySelector("#claim-success");
         box.hidden = false;
         const manage = made.manage_url || `/manage#${encodeURIComponent(made.cancel_token)}`;
-        box.innerHTML = `<div class="success-mark">${icon("check", 3)}${confetti()}</div><h2>${esc(t("booking.successTitle"))}</h2><p>${esc(t("guest.claimDone"))}</p><a class="button rim" href="${esc(manage)}">${esc(t("guest.manageLink"))}</a>`;
+        const payLink = Number(made.deposit_due_cents || 0) > 0 && made.payment_url
+          ? `<a class="button magic" href="${esc(made.payment_url)}">${icon("card")}<span>${esc(t("booking.payDeposit", {amount: money(made.deposit_due_cents)}))}</span></a>`
+          : "";
+        box.innerHTML = `<div class="success-mark">${icon("check", 3)}${confetti()}</div><h2>${esc(t("booking.successTitle"))}</h2><p>${esc(t("guest.claimDone"))}</p><div class="guest-actions">${payLink}<a class="button rim" href="${esc(manage)}">${esc(t("guest.manageLink"))}</a></div>`;
         box.querySelector("a").focus();
       } catch (err) {
         event.currentTarget.disabled = false;

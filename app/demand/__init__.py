@@ -14,10 +14,12 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from .. import booking as booking_service
 from .. import documents
 from ..brandkit import render as brand_render
 from .. import intake as intake_service
 from .. import invoicing
+from .. import mailer as mailer_service
 from ..db import audit
 from ..errors import PortalError
 from ..i18n import get_locale, t
@@ -134,6 +136,10 @@ class GiftCheckoutIn(Strict):
     message: str = Field(default="", max_length=500)
 
 
+class DepositTokenIn(Strict):
+    token: str = Field(min_length=10, max_length=200)
+
+
 def _email_ok(value: str) -> bool:
     value = (value or "").strip()
     return value.count("@") == 1 and not value.startswith("@") and not value.endswith("@") and " " not in value
@@ -142,6 +148,7 @@ def _email_ok(value: str) -> bool:
 def register(app, *, settings, database, session_user, management, staff_or_management, http_call, tax_cfg, business_today,
              brand, currency_for, own_invoice, invoice_email, deliver_due, visible_participant, region_settings) -> None:
     stripe = stripe_checkout.StripeConfig()
+    settings.stripe_checkout_enabled = stripe.enabled
     app.state.stripe = stripe
     app.state.stripe_post = stripe_checkout.default_post
     tick_hooks = getattr(app.state, "tick_hooks", [])
@@ -691,11 +698,81 @@ td small{{display:block;color:var(--brand-ink);font-size:11px;text-transform:upp
     def online_status(request: Request, user: dict = Depends(management)):
         with database.session() as conn:
             recent = conn.execute(
-                "SELECT session_id, purpose, invoice_id, amount_cents, currency, status, created_at, completed_at FROM stripe_checkouts ORDER BY id DESC LIMIT 20"
+                "SELECT session_id, purpose, invoice_id, booking_id, amount_cents, currency, status, created_at, completed_at FROM stripe_checkouts ORDER BY id DESC LIMIT 20"
             ).fetchall()
         return {"enabled": stripe.enabled, "test_mode": stripe.test_mode, "public_url": settings.public_url,
                 "payments_enabled": settings.payments_enabled, "webhook_url": f"{base_url(request)}/api/stripe/webhook",
                 "sell_vouchers": stripe.enabled and stripe.vouchers_online, "recent": recent}
+
+    def start_deposit_checkout(conn, booking_id: int, request: Request) -> dict:
+        row = conn.execute(
+            "SELECT b.*, c.title FROM bookings b JOIN classes c ON c.id=b.class_id WHERE b.id=?",
+            (booking_id,),
+        ).fetchone()
+        if not row:
+            raise PortalError(404, t("error.bookingMissing"))
+        if row["status"] != "booked":
+            raise PortalError(409, t("demand.pay.depositClosed"))
+        paid = booking_service.deposit_paid_cents(conn, booking_id)
+        due = max(0, int(row["deposit_cents"] or 0) - paid)
+        if due <= 0:
+            raise PortalError(409, t("demand.pay.depositPaid"))
+        email = (row.get("guest_email") or "").strip()
+        if not email and row.get("family_id"):
+            account = conn.execute("SELECT email FROM users WHERE id=?", (row["family_id"],)).fetchone()
+            email = (account.get("email") if account else "") or ""
+        root = base_url(request)
+        business = brand(conn)["business_name"]
+        return stripe_checkout.create_session(
+            conn, stripe, app.state.stripe_post, purpose="deposit", invoice_id=None, booking_id=booking_id,
+            amount_cents=due, currency=currency_for(conn),
+            name=t("demand.pay.depositItem", title=row["title"], date=row["occurrence_date"], business=business),
+            email=email.lower(),
+            success_url=f"{root}/?deposit_paid={booking_id}",
+            cancel_url=f"{root}/?deposit_cancelled={booking_id}",
+            details={"booking_id": booking_id},
+        )
+
+    @app.post("/api/bookings/{booking_id}/deposit/checkout")
+    def booking_deposit_checkout(booking_id: int, request: Request, user: dict = Depends(session_user)):
+        def run():
+            if user["role"] == "staff":
+                raise PortalError(403, t("error.invoicesLimited"))
+            with database.session() as conn:
+                row = booking_service._load(conn, booking_id)
+                if not booking_service._owns(conn, row, user):
+                    raise PortalError(404, t("error.bookingMissing"))
+                session = start_deposit_checkout(conn, booking_id, request)
+                audit(conn, user["id"], "start_deposit_checkout", "booking", booking_id)
+                return session
+        return http_call(run)
+
+    @app.post("/api/public/bookings/deposit-checkout")
+    def public_deposit_checkout(payload: DepositTokenIn, request: Request):
+        def run():
+            with database.session() as conn:
+                row = conn.execute(
+                    "SELECT id FROM bookings WHERE cancel_token_hash=?",
+                    (booking_service._token_hash(payload.token),),
+                ).fetchone()
+                if not row:
+                    raise PortalError(404, t("error.bookingMissing"))
+                session = start_deposit_checkout(conn, int(row["id"]), request)
+                audit(conn, None, "start_deposit_checkout", "booking", int(row["id"]), "token")
+                return session
+        return http_call(run)
+
+    @app.get("/pay/deposit/{booking_id}")
+    def pay_deposit_redirect(booking_id: int, k: str, request: Request):
+        """The deposit link in booking confirmation emails. Signed per booking so it works without signing in."""
+        import hmac as _hmac
+        if not _hmac.compare_digest(k or "", stripe_checkout.deposit_token(settings.session_secret, booking_id)):
+            raise HTTPException(404, t("error.notFound"))
+        def run():
+            with database.session() as conn:
+                return start_deposit_checkout(conn, booking_id, request)
+        session = http_call(run)
+        return RedirectResponse(session["url"], status_code=303)
 
     def start_invoice_checkout(conn, invoice_id: int, request: Request) -> dict:
         today = business_today(conn)
@@ -791,6 +868,67 @@ td small{{display:block;color:var(--brand-ink);font-size:11px;text-transform:upp
                                                          reference=reference, received_on=today.isoformat(), actor_id=None,
                                                          cfg=tax_cfg(conn), today=today)["id"]
                 audit(conn, None, "stripe_paid", "invoice", pending["invoice_id"], str(amount))
+            elif pending["purpose"] == "deposit":
+                details = json.loads(pending["details"] or "{}")
+                target_id = pending.get("booking_id") or details.get("booking_id")
+                booking = conn.execute(
+                    "SELECT b.*, c.title FROM bookings b JOIN classes c ON c.id=b.class_id WHERE b.id=?",
+                    (target_id,),
+                ).fetchone() if target_id else None
+                seen_ids: set[int] = set()
+                while booking and booking["status"] == "cancelled" and int(booking["id"]) not in seen_ids:
+                    seen_ids.add(int(booking["id"]))
+                    moved = conn.execute(
+                        "SELECT b.*, c.title FROM bookings b JOIN classes c ON c.id=b.class_id WHERE b.rescheduled_from=?",
+                        (booking["id"],),
+                    ).fetchone()
+                    if not moved:
+                        break
+                    booking = moved
+                result_id = None
+                if booking:
+                    target_id = int(booking["id"])
+                    due = max(0, int(booking["deposit_cents"] or 0) - booking_service.deposit_paid_cents(conn, target_id))
+                    applied = min(amount, due) if due > 0 else 0
+                    if applied > 0:
+                        recorded = invoicing.record_deposit(
+                            conn, target_id, amount_cents=applied, method="card", reference=reference,
+                            received_on=today.isoformat(), actor_id=None, cfg=tax_cfg(conn), today=today,
+                        )
+                        result_id = recorded["id"]
+                        linked_inv = conn.execute(
+                            """SELECT i.id FROM invoices i
+                               LEFT JOIN invoice_bookings ib ON ib.invoice_id=i.id
+                               WHERE i.voided_at IS NULL AND (i.booking_id=? OR ib.booking_id=?)
+                               ORDER BY i.id DESC LIMIT 1""",
+                            (target_id, target_id),
+                        ).fetchone()
+                        if linked_inv:
+                            inv_detail = invoicing.detail(conn, int(linked_inv["id"]), today)
+                            if inv_detail["balance_cents"] >= applied:
+                                conn.execute("UPDATE payments SET invoice_id=? WHERE id=?", (linked_inv["id"], result_id))
+                        to_email = (booking.get("guest_email") or "").strip()
+                        if not to_email and booking.get("family_id"):
+                            acct = conn.execute("SELECT email FROM users WHERE id=?", (booking["family_id"],)).fetchone()
+                            to_email = (acct.get("email") if acct else "") or ""
+                        if to_email:
+                            business = brand(conn)["business_name"]
+                            lines = [t(
+                                "mail.body.depositReceipt",
+                                business=business,
+                                amount=documents.money(applied, currency_for(conn)),
+                                title=booking["title"],
+                                date=booking["occurrence_date"],
+                                receipt=recorded["receipt_number"],
+                            )]
+                            if booking.get("family_id") and settings.public_url:
+                                lines.append(t("mail.body.receiptLink", url=f"{settings.public_url}/receipts/{result_id}/print"))
+                            mailer_service.enqueue(
+                                conn, channel="email", kind="receipt", to_address=to_email,
+                                subject=t("mail.subject.receipt", number=recorded["receipt_number"], business=business),
+                                body="\n".join(lines), booking_id=target_id, scheduled_for=now_iso(),
+                            )
+                    audit(conn, None, "stripe_deposit", "booking", target_id, str(amount))
             else:
                 details = json.loads(pending["details"] or "{}")
                 row = vouchers.create(conn, kind="gift", label=t("demand.voucher.onlineLabel", name=details.get("buyer_name", "")),

@@ -131,8 +131,9 @@ CREATE TABLE IF NOT EXISTS booking_promos (
 CREATE TABLE IF NOT EXISTS stripe_checkouts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id TEXT NOT NULL UNIQUE,
-  purpose TEXT NOT NULL CHECK (purpose IN ('invoice','voucher')),
+  purpose TEXT NOT NULL CHECK (purpose IN ('invoice','voucher','deposit')),
   invoice_id INTEGER REFERENCES invoices(id),
+  booking_id INTEGER REFERENCES bookings(id),
   amount_cents INTEGER NOT NULL,
   currency TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('open','paid','expired')),
@@ -144,6 +145,54 @@ CREATE TABLE IF NOT EXISTS stripe_checkouts (
 """
 
 
+def _upgrade_stripe_checkouts(conn) -> None:
+    cols = conn.columns("stripe_checkouts")
+    if conn.backend == "postgresql":
+        if "booking_id" not in cols:
+            conn.execute("ALTER TABLE stripe_checkouts ADD COLUMN booking_id BIGINT REFERENCES bookings(id)")
+        constraints = conn.execute(
+            """SELECT conname, pg_get_constraintdef(oid) AS def
+               FROM pg_constraint
+               WHERE conrelid = 'stripe_checkouts'::regclass AND contype = 'c'"""
+        ).fetchall()
+        for row in constraints:
+            definition = str(row.get("def") or "")
+            if "purpose" in definition and "'deposit'" not in definition:
+                conn.execute(f'ALTER TABLE stripe_checkouts DROP CONSTRAINT "{row["conname"]}"')
+                conn.execute("ALTER TABLE stripe_checkouts ADD CONSTRAINT stripe_checkouts_purpose_check CHECK (purpose IN ('invoice','voucher','deposit'))")
+    else:
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='stripe_checkouts'").fetchone()
+        ddl = str((row or {}).get("sql") or "")
+        if ddl and ("'deposit'" not in ddl or "booking_id" not in cols):
+            has_booking = "booking_id" in cols
+            booking_expr = "booking_id" if has_booking else "NULL"
+            conn.execute("ALTER TABLE stripe_checkouts RENAME TO stripe_checkouts_old")
+            conn.execute(
+                """CREATE TABLE stripe_checkouts (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     session_id TEXT NOT NULL UNIQUE,
+                     purpose TEXT NOT NULL CHECK (purpose IN ('invoice','voucher','deposit')),
+                     invoice_id INTEGER REFERENCES invoices(id),
+                     booking_id INTEGER REFERENCES bookings(id),
+                     amount_cents INTEGER NOT NULL,
+                     currency TEXT NOT NULL,
+                     status TEXT NOT NULL CHECK (status IN ('open','paid','expired')),
+                     details TEXT NOT NULL DEFAULT '',
+                     result_id INTEGER,
+                     created_at TEXT NOT NULL,
+                     completed_at TEXT
+                   )"""
+            )
+            conn.execute(
+                f"""INSERT INTO stripe_checkouts(id,session_id,purpose,invoice_id,booking_id,amount_cents,currency,status,details,result_id,created_at,completed_at)
+                    SELECT id,session_id,purpose,invoice_id,{booking_expr},amount_cents,currency,status,details,result_id,created_at,completed_at
+                    FROM stripe_checkouts_old"""
+            )
+            conn.execute("DROP TABLE stripe_checkouts_old")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_stripe_checkouts_booking ON stripe_checkouts(booking_id)")
+
+
 def ensure(database) -> None:
     with database.session() as conn:
         conn.executescript(SCHEMA)
+        _upgrade_stripe_checkouts(conn)

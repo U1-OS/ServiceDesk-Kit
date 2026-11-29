@@ -65,17 +65,18 @@ def default_post(config: StripeConfig, path: str, data: dict) -> dict:
 
 
 def create_session(conn, config: StripeConfig, post, *, purpose: str, invoice_id: int | None, amount_cents: int, currency: str,
-                   name: str, email: str, success_url: str, cancel_url: str, details: dict | None = None) -> dict:
+                   name: str, email: str, success_url: str, cancel_url: str, details: dict | None = None,
+                   booking_id: int | None = None) -> dict:
     if not config.enabled:
         raise PortalError(409, t("demand.pay.off"))
     if amount_cents < 50:
         raise PortalError(409, t("demand.pay.tooSmall"))
-    metadata = {"purpose": purpose, "invoice_id": str(invoice_id or "")}
+    metadata = {"purpose": purpose, "invoice_id": str(invoice_id or ""), "booking_id": str(booking_id or "")}
     payload = {
         "mode": "payment",
         "success_url": success_url,
         "cancel_url": cancel_url,
-        "client_reference_id": str(invoice_id or ""),
+        "client_reference_id": str(invoice_id or booking_id or ""),
         "line_items": [{"quantity": 1, "price_data": {"currency": currency.lower(), "unit_amount": amount_cents,
                                                       "product_data": {"name": name[:120]}}}],
         "metadata": metadata,
@@ -87,9 +88,9 @@ def create_session(conn, config: StripeConfig, post, *, purpose: str, invoice_id
     if not session.get("id") or not session.get("url"):
         raise PortalError(502, t("demand.pay.stripeError", detail="no session"))
     conn.execute(
-        """INSERT INTO stripe_checkouts(session_id,purpose,invoice_id,amount_cents,currency,status,details,created_at)
-           VALUES(?,?,?,?,?,'open',?,?)""",
-        (session["id"], purpose, invoice_id, amount_cents, currency.upper(), json.dumps(details or {}), now_iso()),
+        """INSERT INTO stripe_checkouts(session_id,purpose,invoice_id,booking_id,amount_cents,currency,status,details,created_at)
+           VALUES(?,?,?,?,?,?,'open',?,?)""",
+        (session["id"], purpose, invoice_id, booking_id, amount_cents, currency.upper(), json.dumps(details or {}), now_iso()),
     )
     return {"id": session["id"], "url": session["url"]}
 
@@ -133,3 +134,7 @@ def mark_expired(conn, session_id: str) -> None:
 
 def pay_token(secret: str, invoice_id: int) -> str:
     return hmac.new(secret.encode(), f"pay-invoice:{invoice_id}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def deposit_token(secret: str, booking_id: int) -> str:
+    return hmac.new(secret.encode(), f"pay-deposit:{booking_id}".encode(), hashlib.sha256).hexdigest()[:32]
