@@ -492,8 +492,8 @@ function paymentDialog(invoice) {
   });
 }
 
-function lineRow(index, taxOn) {
-  return `<div class="line-row" data-line="${index}"><label class="field">${esc(t("finance.description"))}<input class="input" name="desc" required></label><label class="field">${esc(t("invoice.qty"))}<input class="input" name="qty" inputmode="decimal" value="1"></label><label class="field">${esc(t("invoice.unit"))}<input class="input" name="unit" inputmode="decimal" placeholder="0.00" required></label>${taxOn ? `<label class="check"><input type="checkbox" name="taxable" checked> ${esc(state.config.tax_label || "GST")}</label>` : "<span></span>"}<button class="button ghost" type="button" data-remove-line aria-label="${esc(t("invoice.removeLine"))}">×</button></div>`;
+function lineRow(index, taxOn, taxLabel) {
+  return `<div class="line-row" data-line="${index}"><label class="field">${esc(t("finance.description"))}<input class="input" name="desc" required></label><label class="field">${esc(t("invoice.qty"))}<input class="input" name="qty" inputmode="decimal" value="1"></label><label class="field">${esc(t("invoice.unit"))}<input class="input" name="unit" inputmode="decimal" placeholder="0.00" required></label>${taxOn ? `<label class="check"><input type="checkbox" name="taxable" checked> ${esc(taxLabel || state.config.tax_label || "Tax")}</label>` : "<span></span>"}<button class="button ghost" type="button" data-remove-line aria-label="${esc(t("invoice.removeLine"))}">×</button></div>`;
 }
 
 async function financeView() {
@@ -518,11 +518,11 @@ async function financeView() {
   const options = clients.clients.map((c) => `<option value="${c.id}">${esc(`${c.first_name} ${c.last_name}`.trim())} · ${esc(c.email)}</option>`).join("");
   const paymentRows = payments.payments.slice(0, 20).map((p) => `<tr><td>${esc(formatDay(p.received_on))}</td><td>${esc(`${p.first_name || ""} ${p.last_name || ""}`.trim())}</td><td>${pill(p.kind)} ${esc(t(`status.${p.method}`))}</td><td>${cash(p.kind === "refund" ? -p.amount_cents : p.amount_cents)}</td><td>${esc(p.invoice_number || "")}</td><td class="row-actions"><a class="button ghost" href="/receipts/${p.id}/print" target="_blank" rel="noopener">${esc(t("invoice.receipt"))}</a>${p.voided_at ? pill("void") : `<button class="button ghost danger" type="button" data-void-payment="${p.id}">${esc(t("invoice.void"))}</button>`}</td></tr>`).join("");
   app.innerHTML = shell(t("nav.invoices"), `<div class="metric-row"><article class="metric money"><span>${esc(t("home.outstanding"))}</span><strong>${esc(money(summary.outstanding_cents))}</strong></article><article class="metric money ${summary.overdue_cents ? "alert" : ""}"><span>${esc(t("home.overdue"))}</span><strong>${esc(money(summary.overdue_cents))}</strong></article><article class="metric money"><span>${esc(t("home.receivedMonth"))}</span><strong>${esc(money(summary.received_month_cents))}</strong></article></div>
-    <div class="panel"><p>${esc(taxOn ? t("finance.taxOn", {tax: taxCfg.tax_label, number: taxCfg.business_number || "—"}) : t("finance.taxOff"))} ${esc(state.config.xero_enabled ? t("finance.on") : t("finance.off"))}</p>
+    <div class="panel"><p>${esc(taxOn ? t("finance.taxOn", {tax: taxCfg.tax_label, number: taxCfg.business_number ? `${taxCfg.business_number_label || ""} ${taxCfg.business_number}`.trim() : "—"}) : t("finance.taxOff"))} ${esc(state.config.xero_enabled ? t("finance.on") : t("finance.off"))}</p>
     <table class="table"><thead><tr><th>${esc(t("invoice.number"))}</th><th>${esc(label("family"))}</th><th>${esc(t("invoice.total"))}</th><th>${esc(t("invoice.balance"))}</th><th>${esc(t("common.status"))}</th><th>${esc(t("invoice.due"))}</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="7">${empty("finance.none")}</td></tr>`}</tbody></table></div>
     <form id="invoice-form" class="panel"><h2>${esc(t("finance.newInvoice"))}</h2>
       <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${options}</select></label>
-      <div class="line-grid" id="lines">${lineRow(0, taxOn)}</div>
+      <div class="line-grid" id="lines">${lineRow(0, taxOn, taxCfg.tax_label)}</div>
       <div class="row-actions"><button class="button ghost" type="button" id="add-line">${esc(t("invoice.addLine"))}</button></div>
       <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="notes" maxlength="1000"></textarea></label>
       <p class="preview-total" id="invoice-preview" aria-live="polite"></p>
@@ -544,7 +544,7 @@ async function financeView() {
     form.querySelector("#invoice-preview").textContent = rate ? t("invoice.previewTax", {total: money(grand), tax: money(tax), label: taxCfg.tax_label}) : t("invoice.preview", {total: money(grand)});
   };
   form.addEventListener("input", preview);
-  form.querySelector("#add-line").addEventListener("click", () => { lines.insertAdjacentHTML("beforeend", lineRow(lines.children.length, taxOn)); });
+  form.querySelector("#add-line").addEventListener("click", () => { lines.insertAdjacentHTML("beforeend", lineRow(lines.children.length, taxOn, taxCfg.tax_label)); });
   lines.addEventListener("click", (event) => { if (event.target.matches("[data-remove-line]") && lines.children.length > 1) { event.target.closest(".line-row").remove(); preview(); } });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
