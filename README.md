@@ -8,13 +8,7 @@ This folder is the whole product. It does not need any other directory in a pare
 
 ## Screenshots
 
-Pictures are not included yet. See [docs/screenshots/README.md](docs/screenshots/README.md) for the five shots to add before a sales page:
-
-- sign-in
-- family portal
-- staff portal
-- owner portal
-- phone width
+Fictional demo pictures are in [docs/screenshots/](docs/screenshots/README.md): sign-in, client, staff and owner homes, phone width, Spanish and Chinese, plus the tax invoice, invoices and payments, and the settings for your data.
 
 ## Features
 
@@ -26,11 +20,17 @@ Pictures are not included yet. See [docs/screenshots/README.md](docs/screenshots
 - Rosters are drafted, then published. Staff clock themselves in and out.
 - Attendance writes a session log for that date.
 - Private notes are encrypted at rest. Client accounts do not receive them.
-- In-app notices publish immediately. Email notices stay held until a manager approves them, and this kit does not send mail by itself.
+- In-app notices publish immediately. Email notices stay held until a manager approves them.
 - Invoices are drafted, approved, and only then sent.
+- Australian tax invoices: "Tax invoice" heading, an ABN checked against the ATO check digit, GST per line, "Total price includes GST", and invoice numbers with no gaps. GST/VAT presets for 13 countries. Print or save any invoice or receipt as PDF.
+- Payments: record cash, bank, card or link payments, part payments, refunds and voids, with numbered receipts. Unpaid, part paid, paid and overdue status, an optional weekly overdue reminder, and money owed or received on the owner home.
+- Deposits count toward no-show and late-cancel fee invoices.
+- Reminders really send: SMTP email plus Twilio SMS/WhatsApp or any webhook, from a built-in background sender. With nothing configured, messages wait safely in the queue. The owner can see a delivery status panel and send a test.
+- Your data, any time: a one-click CSV zip of everything (secrets left out), or a SQLite database copy.
+- Optional Xero sync over OAuth 2.0: contacts matched by email, invoices pushed as drafts with the right GST treatment, and tokens encrypted and refreshed.
+- Clients reschedule their own bookings within your window, add them to their calendar, or subscribe to a private calendar feed. After a visit, a review request goes out once.
 - Xero is off unless you enable it. The portal still drafts, approves, and issues invoices with no accounting provider.
 - Public self-booking into open times, with an owner-set cancel window and a cancellation / no-show policy. A full time is refused. Standing confirmed places still hold a seat every week.
-- Booking confirmations and reminders are queued. Email is sent only when SMTP is configured. SMS stays queued until a provider is attached.
 - Session packs and memberships. Attendance spends one credit, the balance shows in the client portal, and a low balance is flagged.
 - Intake forms and waivers, with a field pack for each business type. When a form is required, a client account completes it before the first portal booking.
 - Optional deposits and payment links. Off by default. Use a Stripe Payment Link or a plain pay-by-bank link. Card numbers are rejected and never stored.
@@ -96,22 +96,21 @@ Environment variables override the file for secrets and switches:
 | `KIT_COOKIE_SECURE` | Set `true` behind HTTPS. |
 | `KIT_DEFAULT_LOCALE` | Fallback language before setup saves one. `en`, `es`, `fr`, `de`, `pt` (Brazilian Portuguese) or `zh-Hans`. |
 | `KIT_BUSINESS_NAME`, `KIT_CURRENCY`, `KIT_TIMEZONE` | Optional overrides. |
+| `KIT_PUBLIC_URL`, `KIT_OUTBOUND_INTERVAL_SECONDS`, `KIT_SMTP_SSL`, `KIT_SMS_*`, `KIT_TWILIO_*`, `KIT_XERO_REDIRECT_URI`, `KIT_XERO_ACCOUNT_CODE`, `KIT_XERO_TAX_TYPE_*`, `KIT_XERO_INVOICE_STATUS` | Messaging, SMS/WhatsApp and Xero. See [docs/SETUP.md](docs/SETUP.md). |
 
 Production will not start with demo mode, a short secret, or a placeholder secret.
 
 ## Xero
 
-Leave `KIT_XERO_ENABLED=false`. Invoices still move from draft, to approved, to issued inside the portal. Nothing is sent to Xero.
+Off by default (`KIT_XERO_ENABLED=false`). Invoices still move from draft, to approved, to issued, and payments are tracked inside the portal. Nothing is sent to Xero.
 
-Turn it on only after you have the buyer's Xero app credentials. Sending is a separate step from approval: `POST /api/invoices/{id}/send` returns an error until the invoice is approved. The kit does not call Xero's network API by itself. Attach a transport on `app.state.xero` that accepts the approved invoice and the family contact and returns `{"provider_id": "..."}`. That keeps the provider replaceable and keeps unapproved invoices out of the accounting system.
-
-If Xero is enabled but no transport or credentials are attached, send is refused and the local invoice stays approved.
+To turn it on, create a Xero web app, set `KIT_XERO_CLIENT_ID`, `KIT_XERO_CLIENT_SECRET` and `KIT_PUBLIC_URL`, then choose **Connect to Xero** under Settings as the owner. Approved invoices are pushed as drafts. Step-by-step instructions are in [docs/SETUP.md](docs/SETUP.md#7-xero-optional). A custom transport on `app.state.xero` still works for other accounting tools.
 
 ## Booking, mail, credits, intake and payments
 
 Open times come from active services. Each upcoming date shows the seats left after confirmed term places and dated bookings. The public page can book a free seat. A client who already has an account can book the same times after sign-in. The owner sets the cancel window in hours, the reminder lead time, and the cancellation and no-show text under Settings. Clients can cancel until that window closes. Staff can cancel later, mark the visit attended, or record a no-show.
 
-Creating a booking queues a confirmation and a reminder. `POST /api/outbound/process` sends email that is due when `KIT_SMTP_HOST` and `KIT_SMTP_FROM` are set. Otherwise the rows stay `queued` and the response says nothing was sent. SMS rows use the same queue. Attach `app.state.sms_transport` to a callable `(phone, body)` when an SMS provider is ready. Until then those rows stay queued.
+Creating a booking queues a confirmation and a reminder. A background sender delivers due email every `KIT_OUTBOUND_INTERVAL_SECONDS` once `KIT_SMTP_HOST` and `KIT_SMTP_FROM` are set, and texts once `KIT_SMS_PROVIDER` is `twilio` or `webhook`. `POST /api/outbound/process` does the same on demand. With nothing configured, the rows stay `queued`. See [docs/SETUP.md](docs/SETUP.md#3-reminders-that-really-send).
 
 Packs and memberships are a balance of sessions. Recording one does not require a payment. If you pass an amount, the portal also drafts an invoice. Marking someone present or late spends one credit from the oldest active pack. Changing that mark to absent or excused puts the credit back. The client portal shows the balance and a low-balance warning.
 
@@ -143,13 +142,13 @@ Fly.io example: edit the app name in `fly.toml`, set the secrets in Fly, then `.
 
 Render example: use `render.yaml` and `./scripts/deploy.sh render`. The command prints the dashboard step. Secrets stay in the host, not in git.
 
-`GET /api/health` is the health check. It reports database type and whether Xero is enabled. It does not return secrets or customer records.
+`GET /api/health` is the health check. It reports database type, whether Xero is enabled and whether texts are configured. It does not return secrets or customer records.
 
 ## Upgrading
 
 1. Back up `data/portal.db` or the PostgreSQL database.
 2. Keep `config.json` and `.env`. Replace the application files.
-3. Start the app again. New tables are created with `CREATE TABLE IF NOT EXISTS`. Existing rows are left in place.
+3. Start the app again. New tables are created with `CREATE TABLE IF NOT EXISTS`, and new columns are added in place (schema version 3). Existing rows are left in place.
 4. There is no destructive migration. Read the new README before you start.
 
 ## Tests
@@ -172,7 +171,7 @@ KIT_TEST_POSTGRES_URL=postgresql://kit:password@127.0.0.1:5432/kit python -m pyt
 From the parent checkout:
 
 ```sh
-git subtree split --prefix=staff-portal-kit -b lesson-portal-export
+git subtree split --prefix=staff-portal-kit -b service-portal-export
 ```
 
 Or copy this directory somewhere new and run `git init` there.
@@ -183,8 +182,6 @@ After the split, the new repository root is this folder. Install, configure, and
 
 ## Still to decide
 
-- Replace `LICENSE` before any sale or public distribution. It is a placeholder on purpose. It is not a commercial licence and not an open-source licence.
-- Add the screenshots listed in `docs/screenshots/README.md`.
+- `LICENSE` is a draft single-business licence. It needs the owner's approval before any sale.
 - Approved email notices still wait for a mail provider of their own. Booking mail uses the SMTP settings above and stays queued when those settings are empty.
 - Add field encryption only if you replace the included note encryption. Private notes and authenticator secrets are encrypted at rest with `KIT_DATA_KEY` (or a key file in local demo). Back up that key with the database. Changing it makes existing notes unreadable.
-- Connect the Xero transport with the buyer's own app, or leave the integration off.
