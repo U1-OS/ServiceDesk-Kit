@@ -156,3 +156,18 @@
 .brand.logo-only #brand-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 760px) { .brand img.wide-logo { max-width: 128px; height: 28px; } }
 .bk-drop:has(.bk-x) { padding-top: 40px; }
+
+
+/* 6-layout visual thumbnail gallery & live preview variants (minimal, editorial, compact) */
+.bk-layouts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.bk-mini.minimal::before { height: 0; }
+.bk-mini.minimal::after { content: ""; position: absolute; inset: 14px 10px auto; height: 1px; background: #0f172a; opacity: .25; }
+.bk-mini.editorial::before { inset: 0 auto 0 0; width: 6px; height: auto; background: var(--bk, var(--primary)); }
+.bk-mini.compact { width: 62%; margin-inline: auto; border-style: dashed; }
+.bk-mini.compact::before { height: 3px; }
+.pv-paper.minimal { border-top: 0; }
+.pv-paper.minimal .pv-due { background: transparent; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; border-radius: 0; color: #0f172a; }
+.pv-paper.editorial { border-top: 0; border-left: 6px solid var(--bk, var(--primary)); }
+.pv-paper.editorial h3 { text-transform: uppercase; letter-spacing: .04em; }
+.pv-paper.compact { max-width: 240px; margin-inline: auto; border-style: dashed; font-size: 11px; }
+.pv-paper.compact .pv-head { flex-direction: column; align-items: center; text-align: center; }

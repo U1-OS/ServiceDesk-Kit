@@ -187,3 +187,42 @@ def test_html_email_is_branded_with_button_and_plain_text_kept():
     assert "You have a new invoice" in html and "Example Studio" in html and "<script" not in html
     hostile = email_templates.render("test", "x", "<b>hi</b>", business="<i>Biz</i>")
     assert "<b>hi</b>" not in hostile and "&lt;b&gt;" in hostile
+
+
+def test_document_template_studio_six_layouts_and_return_slip(make_client):
+    client = make_client()
+    world = build_world(client)
+    as_owner(client, world)
+    gst_on(client)
+    # All 6 layouts save cleanly via Brand Kit API
+    for layout in ("modern", "classic", "bold", "minimal", "editorial", "compact"):
+        saved = client.put("/api/brand", json={
+            "business_name": "Northside Studio", "primary": "#2563eb", "layout": layout,
+        })
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["layout"] == layout
+
+    invoice = paid_invoice(client, world)
+    # Live ?layout= override + Light/Dark viewer toggle + layout picker on invoice print
+    for layout in ("minimal", "editorial", "compact"):
+        page = client.get(f"/invoices/{invoice['id']}/print", params={"layout": layout})
+        assert page.status_code == 200
+        assert "data-layout-pick" in page.text and "data-viewer-theme" in page.text
+        assert f'value="{layout}" selected' in page.text
+
+    # Dedicated Return & Restock Slip works even while return is still requested
+    as_family(client)
+    req = client.post("/api/refunds/request", json={
+        "invoice_id": invoice["id"], "kind": "return", "reason": "product_return",
+        "items_returned": "1x Workbook (unopened)", "note": "Duplicate copy",
+    })
+    assert req.status_code == 200, req.text
+    rid = req.json()["id"]
+    family_slip = client.get(f"/returns/{rid}/print", params={"layout": "editorial"})
+    assert family_slip.status_code == 200
+    assert "Return &amp; restock slip" in family_slip.text and "Workbook" in family_slip.text
+    assert "Checked by" in family_slip.text and 'value="editorial" selected' in family_slip.text
+
+    as_owner(client, world)
+    owner_slip = client.get(f"/returns/{rid}/print", params={"layout": "compact"})
+    assert owner_slip.status_code == 200 and "max-width: 400px" in owner_slip.text

@@ -11,7 +11,7 @@ import json
 
 from . import colour
 
-LAYOUTS = ("modern", "classic", "bold")
+LAYOUTS = ("modern", "classic", "bold", "minimal", "editorial", "compact")
 TEXT_FIELDS = {
     # API field: (settings key, max length)
     "business_name": ("business_name", 120),

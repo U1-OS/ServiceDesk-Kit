@@ -222,7 +222,14 @@ export function createBrandKit(ctx) {
         <b>${esc(title)}</b><small>${esc(hint)}</small><input type="file" accept="image/png,image/jpeg,image/webp${name === "icon" ? "" : ",image/svg+xml"}" aria-label="${esc(title)}">
         ${item.url ? `<button type="button" class="bk-x" data-drop="${name}" aria-label="${esc(t("brandkit.logo.remove"))}">${icon("trash")}</button>` : ""}</label>`;
     };
-    const layouts = [["modern", t("brandkit.layout.modern")], ["classic", t("brandkit.layout.classic")], ["bold", t("brandkit.layout.bold")]]
+    const layouts = [
+      ["modern", t("brandkit.layout.modern")],
+      ["classic", t("brandkit.layout.classic")],
+      ["bold", t("brandkit.layout.bold")],
+      ["minimal", t("brandkit.layout.minimal")],
+      ["editorial", t("brandkit.layout.editorial")],
+      ["compact", t("brandkit.layout.compact")],
+    ]
       .map(([id, name]) => `<label><input type="radio" name="layout" value="${id}" ${kit.layout === id ? "checked" : ""}><span class="bk-mini ${id}" style="--bk:${esc(kit.palette.primary)}"><i style="top:34px"></i><i style="top:46px;right:40%"></i></span>${esc(name)}</label>`).join("");
     const field = (name, text, value, extra = "") => `<label class="field">${esc(text)}<input class="input" name="${name}" value="${esc(value || "")}" ${extra}></label>`;
     const peopleRows = people.people.map((p) => `<div class="ph-row">${face(p.id, "md", p.first_name, p.last_name)}<span class="meta"><b>${esc(fullName(p) || p.email)}</b><small>${esc(p.role === "family" ? label("family") : t("role." + p.role))}</small></span><button class="button ghost" type="button" data-photo-for="${p.id}" aria-label="${esc(t("brandkit.photo.titleFor", {name: fullName(p)}))}">${icon("camera")}</button></div>`).join("");

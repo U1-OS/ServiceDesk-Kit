@@ -17,8 +17,15 @@ from html import escape
 from . import qr
 from .i18n import get_locale, t
 
-SYMBOLS = {"AUD": "$", "NZD": "$", "USD": "$", "CAD": "$", "SGD": "$", "GBP": "£", "EUR": "€", "BRL": "R$", "CNY": "¥", "JPY": "¥"}
+SYMBOLS = {
+    "AUD": "$", "NZD": "$", "USD": "$", "CAD": "$", "SGD": "$", "HKD": "HK$",
+    "GBP": "£", "EUR": "€", "BRL": "R$", "CNY": "¥", "JPY": "¥", "KRW": "₩",
+    "CHF": "CHF ", "INR": "₹", "ZAR": "R", "MXN": "MX$", "SEK": "kr ", "NOK": "kr ",
+    "DKK": "kr ", "PLN": "zł ", "THB": "฿", "MYR": "RM ", "IDR": "Rp ", "PHP": "₱",
+    "AED": "AED ", "SAR": "SAR ",
+}
 LETTER_COUNTRIES = {"US", "CA", "MX", "PH", "CL", "CO"}
+VALID_LAYOUTS = ("modern", "classic", "bold", "minimal", "editorial", "compact")
 
 
 def money(cents: int, currency: str) -> str:
@@ -43,37 +50,53 @@ STYLE = """
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; font: 14px/1.55 "Inter Kit", system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", sans-serif; color: var(--ink);
-  background: #07080f; -webkit-font-smoothing: antialiased; min-height: 100vh; }
+  background: #f1f3f7; -webkit-font-smoothing: antialiased; min-height: 100vh; transition: background .2s; }
+body[data-viewer="dark"] { background: #07080f; }
 body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+  background: radial-gradient(60% 50% at 15% 0%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%); }
+body[data-viewer="dark"]::before {
   background: radial-gradient(60% 50% at 15% 0%, color-mix(in srgb, var(--accent) 34%, transparent), transparent 70%),
               radial-gradient(50% 40% at 90% 10%, rgba(34,211,238,.18), transparent 70%),
               radial-gradient(40% 40% at 50% 100%, rgba(236,72,153,.10), transparent 70%); }
 .bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px max(16px, calc(50vw - 600px));
-  background: rgba(10,12,22,.72); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%);
-  border-bottom: 1px solid rgba(255,255,255,.08); color: #eef0ff; }
+  background: rgba(255,255,255,.88); backdrop-filter: blur(16px) saturate(160%); -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border-bottom: 1px solid rgba(15,23,42,.08); color: #0f172a; }
+body[data-viewer="dark"] .bar { background: rgba(10,12,22,.78); border-bottom-color: rgba(255,255,255,.08); color: #eef0ff; }
 .bar .crumb { display: flex; align-items: center; gap: 10px; min-width: 0; margin-right: auto; font-weight: 600; }
-.bar .crumb small { color: #9aa0bf; font-weight: 500; }
+.bar .crumb small { color: #5b677d; font-weight: 500; }
+body[data-viewer="dark"] .bar .crumb small { color: #9aa0bf; }
 .bar a, .bar button, .bar select { font: 600 13px/1 "Inter Kit", system-ui, sans-serif; height: 36px; padding: 0 14px; border-radius: 10px;
-  border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.06); color: #eef0ff; cursor: pointer; text-decoration: none;
+  border: 1px solid rgba(15,23,42,.12); background: #fff; color: #0f172a; cursor: pointer; text-decoration: none;
   display: inline-flex; align-items: center; gap: 8px; transition: background .16s, border-color .16s, transform .16s; }
-.bar a:hover, .bar button:hover { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.26); }
-.bar button.primary { background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #fff), var(--accent)); border-color: transparent;
+body[data-viewer="dark"] .bar a, body[data-viewer="dark"] .bar button, body[data-viewer="dark"] .bar select {
+  border-color: rgba(255,255,255,.14); background: rgba(255,255,255,.06); color: #eef0ff; }
+.bar a:hover, .bar button:hover { background: #f8f9fb; border-color: rgba(15,23,42,.22); }
+body[data-viewer="dark"] .bar a:hover, body[data-viewer="dark"] .bar button:hover { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.26); }
+.bar button.primary { background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #fff), var(--accent)); border-color: transparent; color: var(--on-accent, #fff);
   box-shadow: 0 8px 24px -10px var(--accent), inset 0 1px 0 rgba(255,255,255,.25); }
 .bar button:active { transform: translateY(1px); }
-.bar :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.bar :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+body[data-viewer="dark"] .bar :focus-visible { outline-color: #fff; }
 .bar select { padding-right: 8px; }
 .bar svg { width: 16px; height: 16px; fill: currentColor; }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font: 700 11px/1.4 "Inter Kit", system-ui, sans-serif;
   letter-spacing: .06em; text-transform: uppercase; }
 .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.pill.paid, .pill.refunded { background: rgba(52,211,153,.16); color: #4ade80; } .pill.overdue { background: rgba(248,113,113,.16); color: #fca5a5; }
-.pill.partial, .pill.unpaid, .pill.part_refunded { background: rgba(251,191,36,.16); color: #fcd34d; } .pill.void, .pill.draft { background: rgba(255,255,255,.1); color: #c7cbe0; }
+.pill.paid, .pill.refunded, .pill.approved { background: rgba(16,185,129,.14); color: #047857; } .pill.overdue, .pill.declined { background: rgba(225,29,72,.12); color: #be123c; }
+.pill.partial, .pill.unpaid, .pill.part_refunded, .pill.requested { background: rgba(217,119,6,.14); color: #b45309; } .pill.void, .pill.draft { background: rgba(15,23,42,.08); color: #475569; }
+body[data-viewer="dark"] .pill.paid, body[data-viewer="dark"] .pill.refunded, body[data-viewer="dark"] .pill.approved { background: rgba(52,211,153,.16); color: #4ade80; }
+body[data-viewer="dark"] .pill.overdue, body[data-viewer="dark"] .pill.declined { background: rgba(248,113,113,.16); color: #fca5a5; }
+body[data-viewer="dark"] .pill.partial, body[data-viewer="dark"] .pill.unpaid, body[data-viewer="dark"] .pill.part_refunded, body[data-viewer="dark"] .pill.requested { background: rgba(251,191,36,.16); color: #fcd34d; }
+body[data-viewer="dark"] .pill.void, body[data-viewer="dark"] .pill.draft { background: rgba(255,255,255,.1); color: #c7cbe0; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); opacity: 0; z-index: 9; background: #11142a; color: #fff;
   padding: 10px 16px; border-radius: 12px; border: 1px solid rgba(255,255,255,.14); transition: opacity .2s, transform .2s; font-weight: 600; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .wrap { position: relative; z-index: 1; padding: 28px 16px 64px; }
 .sheet { position: relative; max-width: 860px; margin: 0 auto; background: #fff; padding: 56px 60px 40px; border-radius: 16px; overflow: hidden;
-  box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 2px 4px rgba(0,0,0,.2), 0 40px 90px -30px rgba(0,0,0,.65); }
+  box-shadow: 0 0 0 1px rgba(15,23,42,.06), 0 4px 12px rgba(15,23,42,.05), 0 28px 64px -24px rgba(15,23,42,.18); }
+body[data-viewer="dark"] .sheet { box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 2px 4px rgba(0,0,0,.2), 0 40px 90px -30px rgba(0,0,0,.65); }
+.signoff { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 32px; padding-top: 20px; border-top: 1px dashed var(--line); }
+.signoff .sig-line { margin-top: 28px; padding-top: 6px; border-top: 1px solid var(--ink); font-size: 11.5px; color: var(--muted); }
 .sheet::before { content: ""; position: absolute; inset: 0 0 auto; height: 5px; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 40%, #22d3ee)); }
 .head { display: grid; grid-template-columns: 1fr auto; gap: 32px; align-items: start; }
 .brand { display: flex; gap: 16px; align-items: flex-start; min-width: 0; }
@@ -193,6 +216,17 @@ ICONS = {
 
 SCRIPT = """
 (function(){
+  try { var saved = localStorage.getItem("kit-theme"); if (saved === "dark") document.body.dataset.viewer = "dark"; } catch (e) {}
+  var themeBtn = document.querySelector("[data-viewer-theme]");
+  if (themeBtn) themeBtn.addEventListener("click", function(){
+    var dark = document.body.dataset.viewer === "dark";
+    document.body.dataset.viewer = dark ? "light" : "dark";
+    try { localStorage.setItem("kit-theme", dark ? "light" : "dark"); } catch (e) {}
+  });
+  var layoutSel = document.querySelector("[data-layout-pick]");
+  if (layoutSel) layoutSel.addEventListener("change", function(){
+    var url = new URL(location.href); url.searchParams.set("layout", layoutSel.value); location.assign(url.toString());
+  });
   var lang = document.documentElement.lang || "en";
   try { var f = new Intl.DateTimeFormat(lang, {day:"numeric", month:"short", year:"numeric"});
     document.querySelectorAll("time[datetime]").forEach(function(el){ var d = new Date(el.getAttribute("datetime") + "T12:00:00"); if (!isNaN(d)) el.textContent = f.format(d); }); } catch (e) {}
@@ -233,7 +267,7 @@ def _date(value: str | None) -> str:
     return f'<time datetime="{escape(value[:10])}">{escape(value[:10])}</time>'
 
 
-# Invoice layouts the owner picks in the brand kit (Square offers original / modern / classic; Xero has themes).
+# Six pre-made document templates (invoices, receipts, credit notes, return slips & statements).
 LAYOUT_CSS = {
     "modern": "",
     "classic": """
@@ -253,6 +287,46 @@ LAYOUT_CSS = {
 .items th { background: var(--accent-soft); border-bottom-color: var(--accent); }
 @media (max-width: 720px) { .head { margin: -34px -20px 24px; padding: 28px 20px; } }
 @media print { .head { margin: 0 0 24px; padding: 26px 28px; border-radius: 12px; } }
+""",
+    "minimal": """
+.sheet::before { display: none; }
+.sheet { border-radius: 8px; }
+.mark { background: var(--ink); color: #fff; box-shadow: none; border-radius: 8px; }
+.facts { border: 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); border-radius: 0; }
+.facts > div { border-left: 0; padding: 14px 12px 14px 0; }
+.facts .due { background: transparent; } .facts .due strong { color: var(--ink); }
+.items th { border-bottom: 1px solid var(--ink); }
+.items tbody tr:nth-child(even) td { background: transparent; }
+.totals tr.owing td { background: var(--soft); color: var(--ink); }
+.pay .card { background: #fff; }
+""",
+    "editorial": """
+.sheet::before { inset: 0 auto 0 0; width: 8px; height: auto; background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 45%, #0f172a)); }
+.sheet { padding-left: 68px; }
+.title h1 { font-size: 34px; letter-spacing: -.04em; text-transform: uppercase; }
+.facts { background: var(--soft); border-color: transparent; }
+.facts .due { background: var(--ink); color: #fff; }
+.facts .due .label { color: rgba(255,255,255,.65); } .facts .due strong { color: #fff; }
+.items th { border-bottom: 2px solid var(--accent); color: var(--ink-2); }
+.totals tr.grand td { border-top: 2px solid var(--accent); }
+@media (max-width: 720px) { .sheet { padding-left: 28px; } }
+""",
+    "compact": """
+.sheet { max-width: 400px; padding: 28px 24px 24px; border-radius: 12px; font-size: 12.5px; }
+.sheet::before { height: 4px; }
+.head { grid-template-columns: 1fr; gap: 12px; text-align: center; padding-bottom: 14px; border-bottom: 1px dashed var(--line); }
+.brand { flex-direction: column; align-items: center; gap: 8px; }
+.title { text-align: center; } .title h1 { font-size: 20px; }
+.stamp { margin-top: 8px; font-size: 13px; padding: 4px 10px; transform: none; }
+.facts { grid-template-columns: 1fr 1fr; margin: 16px 0; border-radius: 8px; }
+.facts > div { padding: 8px 10px; } .facts > div:nth-child(3) { border-left: 0; } .facts > div:nth-child(n+3) { border-top: 1px solid var(--line); }
+.facts .due strong { font-size: 16px; }
+.items th, .items td { padding: 7px 4px; font-size: 12px; } .items th.u, .items td.u, .items th.g, .items td.g { display: none; }
+.sum, .pay, .notes, .signoff { grid-template-columns: 1fr; gap: 12px; }
+.totals tr.grand td { font-size: 16px; }
+.qrcard { justify-items: center; } .qr { width: 92px; height: 92px; }
+.foot { margin-top: 20px; justify-content: center; text-align: center; }
+@media print { @page { size: 80mm auto; margin: 4mm; } .sheet { max-width: 72mm; } }
 """,
 }
 
@@ -289,11 +363,26 @@ def _page(title: str, accent: str, body: str, *, bar: str = "", csrf: str = "", 
     paper = "Letter" if (country or "").upper() in LETTER_COUNTRIES else "A4"
     extra_css, icon = _brand_extras(brand)
     style = STYLE.replace("__ACCENT__", escape(accent)).replace("__PAPER__", paper) + extra_css
+    active_layout = (brand or {}).get("layout") if (brand or {}).get("layout") in VALID_LAYOUTS else "modern"
+    layout_labels = {
+        "modern": t("brandkit.layout.modern"),
+        "classic": t("brandkit.layout.classic"),
+        "bold": t("brandkit.layout.bold"),
+        "minimal": t("brandkit.layout.minimal"),
+        "editorial": t("brandkit.layout.editorial"),
+        "compact": t("brandkit.layout.compact"),
+    }
+    layout_opts = "".join(
+        f'<option value="{name}"{" selected" if name == active_layout else ""}>{escape(layout_labels[name])}</option>'
+        for name in VALID_LAYOUTS
+    )
     options = "".join(f'<option value="{size}"{" selected" if size == paper else ""}>{size}</option>' for size in ("A4", "Letter"))
     actions = (
         f'<nav class="bar" aria-label="{escape(t("invoice.actions"))}"><a href="/">{ICONS["back"]}<span class="lbl">{escape(t("invoice.back"))}</span></a>'
         f'<div class="crumb">{bar}</div>'
+        f'<select data-layout-pick aria-label="{escape(t("brandkit.section.layout"))}">{layout_opts}</select>'
         f'<select data-paper aria-label="{escape(t("invoice.paper"))}">{options}</select>'
+        f'<button type="button" data-viewer-theme aria-label="{escape(t("theme.toDark"))}">◐</button>'
         f'<button type="button" data-copy>{ICONS["link"]}<span class="lbl">{escape(t("invoice.copyLink"))}</span></button>{buttons}'
         f'<button type="button" class="primary" data-print>{ICONS["print"]}{escape(t("invoice.print"))}</button></nav>'
     )
@@ -609,3 +698,62 @@ def credit_note_html(refund: dict, invoice: dict, *, currency: str, brand: dict,
 </main></div>"""
     bar = f'<span>{escape(number)}</span><span class="pill refunded">{escape(t("status.refunded"))}</span><small>{escape(buyer_name)}</small>'
     return _page(f"{heading} {number}", accent, body, bar=bar, country=cfg.get("country", ""), brand=brand)
+
+
+def return_slip_html(refund: dict, invoice: dict, *, currency: str, brand: dict, cfg: dict) -> str:
+    """Printable Return & Restock Slip (RMA) with item condition, restock status and sign-off lines."""
+    seller = invoice.get("seller") or {}
+    accent = _accent(brand, cfg)
+    buyer = invoice.get("buyer") or {}
+    buyer_name = f"{buyer.get('first_name', '')} {buyer.get('last_name', '')}".strip()
+    rma = refund.get("number") or f"RMA-{int(refund['id']):05d}"
+    status = refund.get("status") or "requested"
+    amount = int(refund.get("amount_cents") or 0)
+    cond = refund.get("item_condition") or ""
+    inv_number = invoice.get("number") or ""
+    issued = (refund.get("issue_date") or refund.get("created_at") or "")[:10]
+    try:
+        lines = refund.get("lines") or json.loads(refund.get("lines_json") or "[]")
+    except ValueError:
+        lines = []
+    if lines:
+        rows = "".join(
+            f'<tr><td class="desc">{escape(line["description"])}</td>'
+            f'<td class="n">{escape(quantity(line["quantity_x100"]))}</td>'
+            f'<td class="n u">{escape(money(line["unit_cents"], currency))}</td>'
+            f'<td class="n">{escape(money(int(line["line_cents"]), currency))}</td></tr>'
+            for line in lines
+        )
+    else:
+        desc = refund.get("items_returned") or t("credit.adjustLine", number=inv_number)
+        rows = (f'<tr><td class="desc">{escape(desc)}</td><td class="n">1</td>'
+                f'<td class="n u">{escape(money(amount, currency))}</td><td class="n">{escape(money(amount, currency))}</td></tr>')
+    heading = t("returnSlip.title")
+    reason_text = t(REASON_KEYS.get(refund.get("reason") or "other", "status.other"))
+    method_text = t("status." + refund["method"]) if refund.get("method") else "—"
+    cond_text = t("status." + cond) if cond else "—"
+    restock_text = t("credit.yes") if refund.get("restock") else t("credit.no")
+    body = f"""<div class="wrap"><main class="sheet">
+<header class="head">{_seller_block(seller, brand, cfg)}
+<div class="title"><h1>{escape(heading)}</h1><div class="no">{escape(rma)}</div><div class="stamp {escape(status)}" aria-hidden="true">{escape(t('status.' + status))}<small>{_date(issued)}</small></div></div></header>
+<section class="facts">
+<div><span class="label">{escape(t('invoice.billTo'))}</span><strong>{escape(buyer_name or '—')}</strong><span class="sub">{escape(buyer.get('email', ''))}</span></div>
+<div><span class="label">{escape(t('invoice.dateIssued'))}</span><strong>{_date(issued)}</strong></div>
+<div><span class="label">{escape(t('credit.original'))}</span><strong>{escape(inv_number)}</strong><span class="sub">{_date(invoice.get('issue_date'))}</span></div>
+<div class="due"><span class="label">{escape(t('returnSlip.amount'))}</span><strong>{escape(money(amount, currency))}</strong></div>
+</section>
+<table class="items"><thead><tr><th>{escape(t('credit.returned'))}</th><th class="n">{escape(t('invoice.qty'))}</th><th class="n u">{escape(t('invoice.unit'))}</th><th class="n">{escape(t('finance.amount'))}</th></tr></thead>
+<tbody>{rows}</tbody></table>
+<section class="notes block">
+<div><h3>{escape(t('credit.condition'))}</h3><p>{escape(cond_text)} · {escape(t('credit.restocked'))}: <strong>{escape(restock_text)}</strong></p></div>
+<div><h3>{escape(t('credit.reason'))}</h3><p>{escape(reason_text)} · {escape(t('credit.method'))}: <strong>{escape(method_text)}</strong></p></div>
+</section>
+{f'<section class="notes block"><div><h3>{escape(t("invoice.notesHeading"))}</h3><p>{escape(refund.get("notes"))}</p></div><div></div></section>' if refund.get('notes') else ''}
+<section class="signoff block">
+<div><span class="label">{escape(t('returnSlip.checkedBy'))}</span><div class="sig-line">{escape(t('returnSlip.staffSign'))}</div></div>
+<div><span class="label">{escape(t('returnSlip.customerAck'))}</span><div class="sig-line">{escape(t('returnSlip.customerSign'))}</div></div>
+</section>
+{_foot(seller, brand, cfg, currency, rma)}
+</main></div>"""
+    bar = f'<span>{escape(rma)}</span><span class="pill {escape(status)}">{escape(t("status." + status))}</span><small>{escape(buyer_name)}</small>'
+    return _page(f"{heading} {rma}", accent, body, bar=bar, country=cfg.get("country", ""), brand=brand)
