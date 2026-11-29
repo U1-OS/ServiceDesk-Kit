@@ -58,6 +58,7 @@ const PATHS = {
   volumeOff: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6M16 9l6 6"/>',
   treasury: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18M7 15h4M15 15h2"/>',
   security: '<path d="M12 3.2 4.5 6v5.5c0 4.6 3.2 8.2 7.5 9.4 4.3-1.2 7.5-4.8 7.5-9.4V6z"/><path d="M9.5 12.2 11.3 14 15 10"/>',
+  safety: '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M12 8.5v7M8.5 12h7"/>',
 };
 
 export function icon(name, width = 1.75) {

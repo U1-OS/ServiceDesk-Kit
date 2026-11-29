@@ -21,7 +21,7 @@ from ..db import audit
 from ..errors import PortalError
 from ..i18n import t
 from ..security import now_iso
-from . import bank, expenses, reminders, schema, statements, taxsummary, treasury
+from . import bank, expenses, reminders, safety, schema, statements, taxsummary, treasury
 
 DAY = r"^\d{4}-\d{2}-\d{2}$"
 OPT_DAY = r"^(\d{4}-\d{2}-\d{2})?$"
@@ -77,6 +77,40 @@ class OwnerTxIn(Strict):
     method: str = Field(default="bank", pattern=r"^(bank|cash|card|other)$")
     reference: str = Field(default="", max_length=120)
     note: str = Field(default="", max_length=400)
+
+
+class SafetyReportIn(Strict):
+    kind: str = Field(pattern=r"^(incident|first_aid)$")
+    occurred_on: str = Field(pattern=DAY)
+    occurred_time: str = Field(default="", max_length=16)
+    location: str = Field(default="", max_length=160)
+    severity: str = Field(default="low", pattern=r"^(low|medium|high|critical)$")
+    person_name: str = Field(default="", max_length=120)
+    person_role: str = Field(default="client", max_length=40)
+    person_contact: str = Field(default="", max_length=160)
+    emergency_contact: str = Field(default="", max_length=160)
+    category: str = Field(default="", max_length=80)
+    body_part: str = Field(default="", max_length=120)
+    description: str = Field(min_length=1, max_length=2000)
+    action_taken: str = Field(default="", max_length=2000)
+    supplies_used: str = Field(default="", max_length=400)
+    first_aider: str = Field(default="", max_length=120)
+    witnesses: str = Field(default="", max_length=400)
+    outcome: str = Field(default="resolved", max_length=60)
+    notified_party: str = Field(default="", max_length=200)
+    preventive_action: str = Field(default="", max_length=1000)
+
+
+class SafetyStatusIn(Strict):
+    status: str = Field(pattern=r"^(open|reviewed|closed)$")
+
+
+class CatalogItemIn(Strict):
+    name: str = Field(min_length=1, max_length=120)
+    sku: str = Field(default="", max_length=40)
+    description: str = Field(default="", max_length=300)
+    unit_cents: int = Field(ge=0, le=100_000_000)
+    taxable: bool = True
 
 
 def _csv_cell(value) -> str:
@@ -700,3 +734,66 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 end=end_d.isoformat(),
             )
         return HTMLResponse(html)
+
+    # ---------- incident & first aid reports ----------
+    @app.get("/api/safety-reports")
+    def safety_list(kind: str = "", user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager", "staff"}:
+            raise HTTPException(403, t("error.staffOnly"))
+        with database.session() as conn:
+            return {"reports": safety.list_reports(conn, kind=kind)}
+
+    @app.post("/api/safety-reports", status_code=201)
+    def safety_create(payload: SafetyReportIn, user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager", "staff"}:
+            raise HTTPException(403, t("error.staffOnly"))
+        def run():
+            with database.session() as conn:
+                return safety.create_report(conn, payload.model_dump(), actor_id=user["id"])
+        return http_call(run)
+
+    @app.post("/api/safety-reports/{report_id}/status")
+    def safety_status(report_id: int, payload: SafetyStatusIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return safety.set_status(conn, report_id, payload.status, actor_id=user["id"])
+        return http_call(run)
+
+    @app.get("/api/safety-reports/blank/{kind}/print")
+    def safety_blank_print(kind: str, user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager", "staff"} or kind not in safety.REPORT_KINDS:
+            raise HTTPException(404, "Template not found.")
+        with database.session() as conn:
+            html = safety.report_html(None, kind=kind, brand=brand(conn), tax_cfg=tax_cfg(conn))
+        return HTMLResponse(html)
+
+    @app.get("/api/safety-reports/{report_id}/print")
+    def safety_print(report_id: int, user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager", "staff"}:
+            raise HTTPException(403, t("error.staffOnly"))
+        with database.session() as conn:
+            row = conn.execute("SELECT * FROM safety_reports WHERE id=?", (report_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Report not found.")
+            html = safety.report_html(dict(row), kind=row["kind"], brand=brand(conn), tax_cfg=tax_cfg(conn))
+        return HTMLResponse(html)
+
+    # ---------- saved service & product catalog ----------
+    @app.get("/api/catalog")
+    def catalog_list(user: dict = Depends(management)):
+        with database.session() as conn:
+            return {"items": safety.list_catalog(conn)}
+
+    @app.post("/api/catalog", status_code=201)
+    def catalog_create(payload: CatalogItemIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return safety.create_catalog_item(conn, payload.model_dump(), actor_id=user["id"])
+        return http_call(run)
+
+    @app.delete("/api/catalog/{item_id}")
+    def catalog_delete(item_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return safety.archive_catalog_item(conn, item_id, actor_id=user["id"])
+        return http_call(run)

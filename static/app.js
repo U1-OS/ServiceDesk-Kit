@@ -146,6 +146,25 @@ function paintChrome() {
   const signOut = document.querySelector("#sign-out");
   signOut.innerHTML = `${icon("logout")}<span>${esc(t("auth.signOut"))}</span>`;
   document.querySelector("#account-theme").innerHTML = `${icon(light ? "moon" : "sun")}<span>${esc(toggleLabel)}</span>`;
+  const palHost = document.querySelector("#palette-picker");
+  if (palHost) {
+    const curPal = document.documentElement.dataset.palette || "indigo";
+    const swatches = [
+      ["indigo", "#4f46e5", "Indigo"],
+      ["obsidian", "#0f172a", "Obsidian"],
+      ["emerald", "#047857", "Emerald"],
+      ["sapphire", "#1d4ed8", "Sapphire"],
+      ["amber", "#b45309", "Amber"],
+    ];
+    palHost.innerHTML = `<span>${esc(t("theme.accent"))}</span><div class="palette-dots">${swatches.map(([id, hex, name]) => `<button type="button" class="palette-dot" data-set-palette="${id}" style="--dot:${hex}" title="${name}" aria-label="${name}" aria-pressed="${curPal === id}"></button>`).join("")}</div>`;
+    palHost.querySelectorAll("[data-set-palette]").forEach((btn) => btn.addEventListener("click", () => {
+      const id = btn.dataset.setPalette;
+      document.documentElement.dataset.palette = id;
+      try { localStorage.setItem("kit-palette", id); } catch (_) { /* private mode */ }
+      playSound("tap");
+      paintChrome();
+    }));
+  }
   document.querySelector("#account").hidden = !signed;
   document.querySelector("#notify").hidden = !signed || Boolean(state.session?.mfa_setup_required);
   if (!signed) { closeAccount(); return; }
@@ -201,7 +220,7 @@ function navItems() {
   const items = [["home", t("nav.home")], ["people", label("participant_plural")], ["schedule", t("nav.schedule")], ["enrolments", t("nav.bookings")]];
   if (role !== "staff") items.push(["credits", t("nav.credits")]);
   items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
-  if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
+  if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["safety", t("nav.safety")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
   if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["security", t("nav.security")]);
   if (role === "staff") items.push(["security", t("nav.security")]);
   if ((role === "owner" || role === "manager") && state.onboarding && !state.onboarding.finished) items.unshift(["guide", t("nav.guide")]);
@@ -699,7 +718,7 @@ function setupView() {
 
 const NAV_SECTIONS = () => [
   [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
-  [t("nav.sectionTeam"), ["roster", "attendance", "notes", "log", "enquiries"]],
+  [t("nav.sectionTeam"), ["roster", "attendance", "notes", "safety", "log", "enquiries"]],
   [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "statement", "settings", "security", "brand", "audit"]],
   [t("nav.sectionBooks"), ["treasury", "chasing", "expenses", "bank", "tax"]],
 ];
@@ -864,7 +883,7 @@ async function render() {
     app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
     wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
   }
-  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
+  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, safety: safetyView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
   try {
     await (views[state.view] || homeView)();
   } catch (err) {
@@ -1442,7 +1461,11 @@ function lineRow(index, taxOn, taxLabel) {
 async function financeView() {
   const manage = isManager();
   if (!manage) return clientInvoicesView();
-  const [data, clients, taxCfg, payments] = await Promise.all([api("/api/invoices"), api("/api/clients"), api("/api/tax-settings"), api("/api/payments")]);
+  const [data, clients, taxCfg, payments, catalog] = await Promise.all([
+    api("/api/invoices"), api("/api/clients"), api("/api/tax-settings"), api("/api/payments"),
+    api("/api/catalog").catch(() => ({items: []})),
+  ]);
+  const catItems = catalog.items || [];
   const summary = data.summary || {};
   const taxOn = taxCfg.tax_registered && taxCfg.tax_rate_bp > 0;
   const clientName = (row) => `${row.client_first_name || ""} ${row.client_last_name || ""}`.trim();
@@ -1480,6 +1503,14 @@ async function financeView() {
     <div class="table-wrap"><table class="table sortable" id="invoices-table"><thead><tr><th>${esc(t("invoice.number"))}</th><th>${esc(label("family"))}</th><th class="num">${esc(t("invoice.total"))}</th><th class="num">${esc(t("invoice.balance"))}</th><th>${esc(t("common.status"))}</th><th>${esc(t("invoice.due"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="7">${empty("finance.none")}</td></tr>`}</tbody></table></div></section>
     <form id="invoice-form" class="card form-card"><div class="card-head"><h2><span class="card-icon">${icon("plus")}</span>${esc(t("finance.newInvoice"))}</h2></div>
       <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${options}</select></label>
+      <div class="catalog-bar">
+        <select class="input" id="catalog-pick" aria-label="${esc(t("catalog.pick"))}">
+          <option value="">${esc(t("catalog.pick"))}</option>
+          ${catItems.map((it) => `<option value="${it.id}">${esc(it.name)} — ${esc(money(it.unit_cents))}</option>`).join("")}
+        </select>
+        <button class="button secondary sm" type="button" id="catalog-insert">${icon("plus")}<span>${esc(t("catalog.insert"))}</span></button>
+        <button class="button ghost sm" type="button" id="catalog-save">${esc(t("catalog.saveNew"))}</button>
+      </div>
       <div class="line-grid" id="lines">${lineRow(0, taxOn, taxCfg.tax_label)}</div>
       <div class="row-actions"><button class="button secondary sm" type="button" id="add-line">${icon("plus")}${esc(t("invoice.addLine"))}</button></div>
       <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="notes" maxlength="1000"></textarea></label>
@@ -1513,6 +1544,41 @@ async function financeView() {
   };
   form.addEventListener("input", preview);
   form.querySelector("#add-line").addEventListener("click", () => { lines.insertAdjacentHTML("beforeend", lineRow(lines.children.length, taxOn, taxCfg.tax_label)); });
+  form.querySelector("#catalog-insert")?.addEventListener("click", () => {
+    const id = form.querySelector("#catalog-pick")?.value;
+    const item = catItems.find((c) => String(c.id) === String(id));
+    if (!item) return;
+    playSound("tap");
+    let target = [...lines.querySelectorAll(".line-row")].find((r) => !r.querySelector("[name=desc]").value.trim());
+    if (!target) {
+      lines.insertAdjacentHTML("beforeend", lineRow(lines.children.length, taxOn, taxCfg.tax_label));
+      target = lines.lastElementChild;
+    }
+    target.querySelector("[name=desc]").value = item.description ? `${item.name} — ${item.description}` : item.name;
+    target.querySelector("[name=unit]").value = centsToInput(item.unit_cents);
+    const taxBox = target.querySelector("[name=taxable]");
+    if (taxBox) taxBox.checked = Boolean(item.taxable);
+    preview();
+  });
+  form.querySelector("#catalog-save")?.addEventListener("click", () => {
+    playSound("tap");
+    openDialog(`<h2>${esc(t("catalog.saveNew"))}</h2>
+      <label class="field">${esc(t("catalog.name"))}<input class="input" name="name" maxlength="120" required></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("invoice.unit"))}<input class="input" name="unit" inputmode="decimal" placeholder="0.00" required></label>
+        <label class="field">${esc(t("catalog.sku"))}<input class="input" name="sku" maxlength="40"></label>
+      </div>
+      <label class="field">${esc(t("finance.description"))}<input class="input" name="description" maxlength="300"></label>
+      <label class="check"><input type="checkbox" name="taxable" checked> ${esc(taxCfg.tax_label || "Tax")}</label>`,
+    async (f) => {
+      await api("/api/catalog", {method: "POST", body: JSON.stringify({
+        name: f.get("name"), sku: f.get("sku") || "", description: f.get("description") || "",
+        unit_cents: toCents(f.get("unit")), taxable: f.get("taxable") === "on",
+      })});
+      playSound("success");
+      toast(t("catalog.saved"), "good");
+    });
+  });
   lines.addEventListener("click", (event) => { if (event.target.matches("[data-remove-line]") && lines.children.length > 1) { event.target.closest(".line-row").remove(); preview(); } });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1721,6 +1787,129 @@ async function securityView() {
   });
 }
 
+async function safetyView() {
+  const data = await api("/api/safety-reports");
+  const reports = data.reports || [];
+  const manage = isManager();
+  const incCount = reports.filter((r) => r.kind === "incident").length;
+  const faCount = reports.filter((r) => r.kind === "first_aid").length;
+  const openCount = reports.filter((r) => r.status === "open").length;
+
+  const openSafetyModal = (kind = "incident") => {
+    playSound("tap");
+    const isFa = kind === "first_aid";
+    const todayIso = new Date().toISOString().slice(0, 10);
+    openDialog(`<h2>${esc(isFa ? t("safety.newFirstAid") : t("safety.newIncident"))}</h2>
+      <input type="hidden" name="kind" value="${kind}">
+      <div class="grid-2">
+        <label class="field">${esc(t("roster.date"))}<input class="input" name="occurred_on" type="date" value="${todayIso}" required></label>
+        <label class="field">${esc(t("safety.time"))}<input class="input" name="occurred_time" type="time"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("safety.location"))}<input class="input" name="location" maxlength="160" required></label>
+        <label class="field">${esc(t("safety.severity"))}<select class="input" name="severity"><option value="low">${esc(t("safety.sevLow"))}</option><option value="medium">${esc(t("safety.sevMed"))}</option><option value="high">${esc(t("safety.sevHigh"))}</option><option value="critical">${esc(t("safety.sevCrit"))}</option></select></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("safety.personName"))}<input class="input" name="person_name" maxlength="120" required></label>
+        <label class="field">${esc(t("safety.personRole"))}<select class="input" name="person_role"><option value="client">Client</option><option value="staff">Staff</option><option value="visitor">Visitor</option></select></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("safety.contact"))}<input class="input" name="person_contact" maxlength="160"></label>
+        <label class="field">${esc(isFa ? t("safety.emergencyContact") : t("safety.witnesses"))}<input class="input" name="${isFa ? "emergency_contact" : "witnesses"}" maxlength="160"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(isFa ? t("safety.injuryType") : t("safety.category"))}<input class="input" name="category" maxlength="80" placeholder="${isFa ? "Cut, Sprain, Bruise, Burn..." : "Safety Hazard, Near Miss, Property..."}"></label>
+        ${isFa ? `<label class="field">${esc(t("safety.bodyPart"))}<input class="input" name="body_part" maxlength="120"></label>` : `<label class="field">${esc(t("safety.notified"))}<input class="input" name="notified_party" maxlength="200"></label>`}
+      </div>
+      <label class="field">${esc(t("safety.description"))}<textarea class="textarea" name="description" maxlength="2000" required></textarea></label>
+      <label class="field">${esc(isFa ? t("safety.treatment") : t("safety.actionTaken"))}<textarea class="textarea" name="action_taken" maxlength="2000"></textarea></label>
+      ${isFa ? `<div class="grid-2"><label class="field">${esc(t("safety.supplies"))}<input class="input" name="supplies_used" maxlength="400"></label><label class="field">${esc(t("safety.firstAider"))}<input class="input" name="first_aider" maxlength="120"></label></div>` : ""}
+      <label class="field">${esc(t("safety.preventive"))}<input class="input" name="preventive_action" maxlength="1000"></label>`,
+    async (f) => {
+      await api("/api/safety-reports", {method: "POST", body: JSON.stringify({
+        kind,
+        occurred_on: f.get("occurred_on"),
+        occurred_time: f.get("occurred_time") || "",
+        location: f.get("location") || "",
+        severity: f.get("severity") || "low",
+        person_name: f.get("person_name") || "",
+        person_role: f.get("person_role") || "client",
+        person_contact: f.get("person_contact") || "",
+        emergency_contact: f.get("emergency_contact") || "",
+        category: f.get("category") || "",
+        body_part: f.get("body_part") || "",
+        description: f.get("description") || "",
+        action_taken: f.get("action_taken") || "",
+        supplies_used: f.get("supplies_used") || "",
+        first_aider: f.get("first_aider") || "",
+        witnesses: f.get("witnesses") || "",
+        notified_party: f.get("notified_party") || "",
+        preventive_action: f.get("preventive_action") || "",
+      })});
+      playSound("success");
+      toast(t("safety.saved"), "good");
+    });
+  };
+
+  const headActions = `<button class="button secondary" type="button" id="new-first-aid">${icon("safety")}<span>${esc(t("safety.newFirstAid"))}</span></button>
+    <button class="button magic" type="button" id="new-incident">${icon("plus")}<span>${esc(t("safety.newIncident"))}</span></button>`;
+
+  const kpis = `<div class="kpi-row">
+    ${metricCard({label: t("safety.total"), value: reports.length, icon: "safety"}, 0)}
+    ${metricCard({label: t("safety.incidents"), value: incCount, icon: "alert"}, 1)}
+    ${metricCard({label: t("safety.firstAid"), value: faCount, icon: "shield"}, 2)}
+    ${metricCard({label: t("safety.openCount"), value: openCount, icon: "clock", alert: openCount > 0}, 3)}
+  </div>`;
+
+  const templatesBar = `<section class="safety-templates">
+    <a class="treasury-act" href="/api/safety-reports/blank/incident/print" target="_blank" rel="noopener"><span class="ta-icon info">${icon("finance")}</span><span><b>${esc(t("safety.blankIncident"))}</b><small>${esc(t("safety.blankSub"))}</small></span></a>
+    <a class="treasury-act" href="/api/safety-reports/blank/first_aid/print" target="_blank" rel="noopener"><span class="ta-icon good">${icon("safety")}</span><span><b>${esc(t("safety.blankFirstAid"))}</b><small>${esc(t("safety.blankSub"))}</small></span></a>
+  </section>`;
+
+  const rows = reports.map((r) => `<tr data-sf-kind="${esc(r.kind)}" data-row-text="${esc(`${r.report_number} ${r.person_name} ${r.location} ${r.category} ${r.description}`.toLowerCase())}">
+    <td><strong class="inv-num">${esc(r.report_number)}</strong><span class="micro">${esc(formatDay(r.occurred_on))}</span></td>
+    <td><span class="pill" data-status="${r.kind === "first_aid" ? "confirmed" : "held"}">${esc(r.kind === "first_aid" ? t("safety.firstAid") : t("safety.incident"))}</span></td>
+    <td><strong>${esc(r.person_name || "—")}</strong><span class="micro">${esc(r.location || "")}</span></td>
+    <td><span class="pill" data-status="${r.severity === "high" || r.severity === "critical" ? "overdue" : (r.severity === "medium" ? "held" : "paid")}">${esc(r.severity)}</span></td>
+    <td>${pill(r.status)}</td>
+    <td class="row-actions">
+      <a class="button sm ghost" href="/api/safety-reports/${r.id}/print" target="_blank" rel="noopener">${icon("eye")}${esc(t("invoice.view"))}</a>
+      ${manage && r.status !== "closed" ? `<button class="button sm secondary" type="button" data-close-report="${r.id}">${esc(t("safety.markClosed"))}</button>` : ""}
+    </td>
+  </tr>`).join("");
+
+  const filterBar = `<div class="finance-bar">
+    <div class="chip-row" role="group">
+      <button type="button" class="chip" data-sf-filter="all" aria-pressed="true">${esc(t("common.all"))} <b>${reports.length}</b></button>
+      <button type="button" class="chip" data-sf-filter="incident" aria-pressed="false">${esc(t("safety.incidents"))} <b>${incCount}</b></button>
+      <button type="button" class="chip" data-sf-filter="first_aid" aria-pressed="false">${esc(t("safety.firstAid"))} <b>${faCount}</b></button>
+    </div>
+    <label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("safety.search"))}" aria-label="${esc(t("safety.search"))}"></label>
+  </div>`;
+
+  app.innerHTML = shell(t("nav.safety"), `${kpis}${templatesBar}
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("safety")}</span>${esc(t("safety.logTitle"))} <span class="count">${reports.length}</span></h2></div>${filterBar}
+    <div class="table-wrap"><table class="table sortable" id="safety-table"><thead><tr><th>#</th><th>${esc(t("treasury.type"))}</th><th>${esc(t("safety.personName"))}</th><th>${esc(t("safety.severity"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="6">${empty("safety.none")}</td></tr>`}</tbody></table></div></section>`, headActions);
+
+  app.querySelector("#new-incident")?.addEventListener("click", () => openSafetyModal("incident"));
+  app.querySelector("#new-first-aid")?.addEventListener("click", () => openSafetyModal("first_aid"));
+  app.querySelectorAll("[data-sf-filter]").forEach((chip) => chip.addEventListener("click", () => {
+    playSound("tap");
+    const want = chip.dataset.sfFilter;
+    app.querySelectorAll("[data-sf-filter]").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+    app.querySelectorAll("#safety-table tbody tr[data-sf-kind]").forEach((row) => {
+      row.hidden = want !== "all" && row.dataset.sfKind !== want;
+    });
+  }));
+  app.querySelectorAll("[data-close-report]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/safety-reports/${btn.dataset.closeReport}/status`, {method: "POST", body: JSON.stringify({status: "closed"})});
+    playSound("success");
+    toast(t("safety.closedToast"), "good");
+    render();
+  }));
+  bindRowFilter();
+}
+
 function calendarPanel() {
   return `<section class="panel" id="calendar-panel"><h2>${esc(t("calendar.title"))}</h2><p>${esc(t("calendar.body"))}</p><div class="copy-field"><input class="input" id="calendar-url" readonly placeholder="${esc(t("calendar.none"))}"><button class="button" type="button" id="calendar-make">${esc(t("calendar.make"))}</button></div><p class="micro">${esc(t("calendar.private"))}</p></section>`;
 }
@@ -1739,7 +1928,7 @@ function bindCalendarPanel() {
 async function businessPanels() {
   const section = app.querySelector('section[aria-labelledby="view-title"]');
   if (!section) return;
-  const [cfg, messages, xero] = await Promise.all([api("/api/tax-settings"), api("/api/messaging"), api("/api/xero/status")]);
+  const [cfg, messages] = await Promise.all([api("/api/tax-settings"), api("/api/messaging")]);
   const on = (value) => value ? `<span class="ok">${esc(t("settings.ready"))}</span>` : `<span class="off">${esc(t("settings.notSet"))}</span>`;
   const check = (name, value) => `<input type="checkbox" name="${name}" ${value ? "checked" : ""}>`;
   const html = `
@@ -1769,9 +1958,6 @@ async function businessPanels() {
     ${messages.last_failed ? `<p class="warn">${esc(t("messages.lastFailed", {to: messages.last_failed.to_address, detail: messages.last_failed.detail}))}</p>` : ""}
     ${!messages.email.configured ? `<p class="micro">${esc(t("messages.setupHint"))}</p>` : ""}
     <div class="row-actions"><button class="button secondary" type="button" data-test-message="email">${esc(t("messages.testEmail"))}</button><button class="button secondary" type="button" data-test-message="sms">${esc(t("messages.testSms"))}</button><button class="button ghost" type="button" id="send-due">${esc(t("messages.sendDue"))}</button></div><p id="messaging-result" role="status"></p></section>
-  <section class="panel" id="xero-panel"><h2>Xero</h2><p>${esc(xero.enabled ? (xero.connected ? t("xero.connected", {org: xero.tenant_name}) : (xero.credentials ? t("xero.ready") : t("xero.needsKeys"))) : t("xero.off"))}</p>
-    ${xero.enabled ? `<p class="micro">${esc(t("xero.pending", {count: xero.pending}))} ${esc(t("xero.drafts"))}</p>` : `<p class="micro">${esc(t("xero.howTo"))}</p>`}
-    <div class="row-actions">${xero.enabled && xero.credentials && !xero.connected && isOwner() ? `<button class="button" type="button" id="xero-connect">${esc(t("xero.connect"))}</button>` : ""}${xero.connected ? `<button class="button" type="button" id="xero-sync">${esc(t("xero.sync"))}</button><button class="button ghost" type="button" id="xero-disconnect">${esc(t("xero.disconnect"))}</button>` : ""}</div><p id="xero-result" role="status"></p></section>
   ${isOwner() ? `<section class="panel" id="export-panel"><h2>${esc(t("export.title"))}</h2><p>${esc(t("export.body"))}</p><div class="row-actions"><a class="button" href="/api/export/csv" download>${esc(t("export.csv"))}</a><a class="button secondary" href="/api/export/database" download>${esc(t("export.database"))}</a></div><p class="micro">${esc(t("export.note"))}</p><p class="micro backup-status" id="backup-status" role="status"></p></section>` : ""}
   ${calendarPanel()}`;
   (section.querySelector(".view-body") || section).insertAdjacentHTML("beforeend", html);
