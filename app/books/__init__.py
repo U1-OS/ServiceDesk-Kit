@@ -1,0 +1,594 @@
+"""Money tools Xero and Square users rely on that the kit lacked: automatic payment reminders on a schedule,
+customer statements, expenses with receipt photos, bank statement import and reconciliation, and a GST/BAS summary
+with profit and loss. `register()` adds the routes to the app built in `app.main`.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+from datetime import date, timedelta
+
+from fastapi import Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from .. import documents, invoicing
+from .. import mailer as mailer_service
+from ..brandkit import images, storage
+from ..brandkit import read_body
+from ..db import audit
+from ..errors import PortalError
+from ..i18n import t
+from ..security import now_iso
+from . import bank, expenses, reminders, schema, statements, taxsummary
+
+DAY = r"^\d{4}-\d{2}-\d{2}$"
+OPT_DAY = r"^(\d{4}-\d{2}-\d{2})?$"
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class StageIn(Strict):
+    days: int = Field(ge=-30, le=180)
+    note: str = Field(default="", max_length=400)
+
+
+class ScheduleIn(Strict):
+    enabled: bool
+    stages: list[StageIn] = Field(min_length=1, max_length=5)
+
+
+class StatementSendIn(Strict):
+    type: str = Field(default="outstanding", pattern=r"^(outstanding|activity)$")
+    start: str = Field(default="", pattern=OPT_DAY)
+    end: str = Field(default="", pattern=OPT_DAY)
+
+
+class ExpenseIn(Strict):
+    spent_on: str = Field(pattern=DAY)
+    supplier: str = Field(min_length=1, max_length=120)
+    category: str = Field(max_length=20)
+    description: str = Field(default="", max_length=300)
+    amount_cents: int = Field(gt=0, le=100_000_000)
+    includes_tax: bool = True
+    tax_cents: int | None = Field(default=None, ge=0, le=100_000_000)
+    method: str = Field(default="card", max_length=10)
+
+
+class MatchIn(Strict):
+    kind: str = Field(pattern=r"^(payment|invoice|expense)$")
+    id: int
+
+
+class LineExpenseIn(Strict):
+    category: str = Field(max_length=20)
+    supplier: str = Field(default="", max_length=120)
+    includes_tax: bool = True
+
+
+def _csv_cell(value) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") and not text.lstrip("-").replace(".", "").isdigit() else text
+
+
+def register(app, *, settings, database, session_user, management, http_call, stored_settings, save_setting, brand, tax_cfg,
+             business_today, currency_for, region_settings, deliver_due) -> None:
+    original_init = database.init
+
+    def init_with_books():
+        original_init()
+        schema.ensure(database)
+
+    database.init = init_with_books
+    tick_hooks = getattr(app.state, "tick_hooks", [])
+    app.state.tick_hooks = tick_hooks
+
+    def money(conn):
+        currency = currency_for(conn)
+        return lambda cents: documents.money(int(cents), currency)
+
+    def parse_day(value: str, fallback: date) -> date:
+        try:
+            return date.fromisoformat(value) if value else fallback
+        except ValueError as exc:
+            raise HTTPException(400, t("error.realDate")) from exc
+
+    # ---------- payment reminders ----------
+    def fill(template: str, values: dict) -> str:
+        for key, value in values.items():
+            template = template.replace("{" + key + "}", value)
+        return template
+
+    def reminder_email(conn, invoice: dict, stage: dict) -> bool:
+        buyer = invoice.get("buyer") or {}
+        if not buyer.get("email"):
+            return False
+        cash = money(conn)
+        business = brand(conn)["business_name"]
+        values = {"number": invoice.get("number") or "", "amount": cash(invoice["balance_cents"]), "due": invoice.get("due_date") or "",
+                  "client": buyer.get("first_name") or "", "business": business}
+        days = int(stage["days"])
+        kind = reminders.kind_for(days)
+        if days < 0:
+            lead = t("books.mail.dueSoon", **values, days=str(-days))
+        elif days == 0:
+            lead = t("books.mail.dueToday", **values)
+        else:
+            lead = t("books.mail.overdueBy", **values, days=str(days))
+        lines = [fill(stage["note"], values)] if stage.get("note") else []
+        lines.append(lead)
+        if settings.public_url:
+            lines.append(t("mail.body.invoiceLink", url=f"{settings.public_url}/invoices/{invoice['id']}/print"))
+        cfg = tax_cfg(conn)
+        if cfg["bank_details"]:
+            lines.append(cfg["bank_details"])
+        link = conn.execute("SELECT payment_url FROM invoice_payments WHERE invoice_id=?", (invoice["id"],)).fetchone()
+        if link and link["payment_url"]:
+            lines.append(t("mail.body.link", url=link["payment_url"]))
+        lines.append(t("invoice.reference", number=invoice.get("number") or ""))
+        subject = (t("mail.subject.invoice_overdue", number=values["number"], business=business) if kind == "invoice_overdue"
+                   else t("books.mail.reminderSubject", number=values["number"], business=business))
+        mailer_service.enqueue(conn, channel="email", kind=kind, to_address=buyer["email"], subject=subject,
+                               body="\n".join(lines), booking_id=None, scheduled_for=now_iso())
+        return True
+
+    def run_reminders(conn) -> dict:
+        schedule = reminders.read(stored_settings(conn))
+        if not schedule["enabled"] or not schedule["stages"]:
+            return {}
+        today = business_today(conn)
+        paused = {row["invoice_id"] for row in conn.execute("SELECT invoice_id FROM reminder_pauses").fetchall()}
+        sent_count = 0
+        for row in invoicing.list_invoices(conn, family_id=None, today=today):
+            if row["payment_status"] not in reminders.OPEN or row["balance_cents"] <= 0 or row["id"] in paused:
+                continue
+            if not row.get("sent_at") or not row.get("due_date"):
+                continue
+            done = {r["stage"] for r in conn.execute("SELECT stage FROM invoice_reminders WHERE invoice_id=?", (row["id"],)).fetchall()}
+            stage, skipped = reminders.due_stage(schedule, date.fromisoformat(row["due_date"]), today, done)
+            for index in skipped:
+                conn.execute("INSERT INTO invoice_reminders(invoice_id,stage,outcome,sent_at) VALUES(?,?,?,?)", (row["id"], index, "skipped", now_iso()))
+            if stage is None:
+                continue
+            detail = invoicing.detail(conn, row["id"], today)
+            outcome = "queued" if reminder_email(conn, detail, schedule["stages"][stage]) else "no_email"
+            conn.execute("INSERT INTO invoice_reminders(invoice_id,stage,outcome,sent_at) VALUES(?,?,?,?)", (row["id"], stage, outcome, now_iso()))
+            if outcome == "queued":
+                conn.execute("UPDATE invoices SET last_chased_at=? WHERE id=?", (now_iso(), row["id"]))
+                sent_count += 1
+        return {"reminders": sent_count} if sent_count else {}
+
+    tick_hooks.append(run_reminders)
+
+    def reminders_payload(conn) -> dict:
+        schedule = reminders.read(stored_settings(conn))
+        log = conn.execute(
+            """SELECT r.invoice_id, r.stage, r.outcome, r.sent_at, i.number, u.first_name, u.last_name FROM invoice_reminders r
+               JOIN invoices i ON i.id=r.invoice_id LEFT JOIN users u ON u.id=i.family_id
+               WHERE r.outcome<>'skipped' ORDER BY r.id DESC LIMIT 30"""
+        ).fetchall()
+        paused = conn.execute(
+            """SELECT p.invoice_id, i.number, u.first_name, u.last_name FROM reminder_pauses p JOIN invoices i ON i.id=p.invoice_id
+               LEFT JOIN users u ON u.id=i.family_id ORDER BY p.created_at DESC"""
+        ).fetchall()
+        return {**schedule, "log": log, "paused": paused, "mailer_configured": bool(settings.smtp_host and settings.smtp_from)}
+
+    @app.get("/api/books/reminders")
+    def get_reminders(user: dict = Depends(management)):
+        with database.session() as conn:
+            return reminders_payload(conn)
+
+    @app.put("/api/books/reminders")
+    def put_reminders(payload: ScheduleIn, user: dict = Depends(management)):
+        days = [stage.days for stage in payload.stages]
+        if len(set(days)) != len(days):
+            raise HTTPException(400, t("books.err.stageDays"))
+        value = {"enabled": payload.enabled, "stages": sorted((s.model_dump() for s in payload.stages), key=lambda s: s["days"])}
+        with database.session() as conn:
+            save_setting(conn, "reminder_schedule", json.dumps(value))
+            if payload.enabled:
+                save_setting(conn, "overdue_reminders", "0")  # the schedule replaces the older single weekly chase
+            audit(conn, user["id"], "reminder_schedule", "portal", "reminders", "on" if payload.enabled else "off")
+            return reminders_payload(conn)
+
+    @app.post("/api/books/reminders/run")
+    def run_reminders_now(user: dict = Depends(management)):
+        with database.session() as conn:
+            result = run_reminders(conn)
+            delivery = deliver_due(conn)
+        return {"queued": result.get("reminders", 0), **delivery}
+
+    @app.post("/api/invoices/{invoice_id}/reminders/pause")
+    def pause_reminders(invoice_id: int, user: dict = Depends(management)):
+        with database.session() as conn:
+            if not conn.execute("SELECT 1 FROM invoices WHERE id=?", (invoice_id,)).fetchone():
+                raise HTTPException(404, t("error.invoiceMissing"))
+            if not conn.execute("SELECT 1 FROM reminder_pauses WHERE invoice_id=?", (invoice_id,)).fetchone():
+                conn.execute("INSERT INTO reminder_pauses(invoice_id,paused_by,created_at) VALUES(?,?,?)", (invoice_id, user["id"], now_iso()))
+            audit(conn, user["id"], "reminders_paused", "invoice", invoice_id)
+        return {"paused": True}
+
+    @app.delete("/api/invoices/{invoice_id}/reminders/pause")
+    def resume_reminders(invoice_id: int, user: dict = Depends(management)):
+        with database.session() as conn:
+            conn.execute("DELETE FROM reminder_pauses WHERE invoice_id=?", (invoice_id,))
+            audit(conn, user["id"], "reminders_resumed", "invoice", invoice_id)
+        return {"paused": False}
+
+    # ---------- customer statements ----------
+    def build_statement(conn, family_id: int, kind: str, start: str, end: str) -> dict:
+        today = business_today(conn)
+        if kind == "activity":
+            hi = parse_day(end, today)
+            lo = parse_day(start, (hi.replace(day=1) - timedelta(days=62)).replace(day=1))
+            if lo > hi:
+                raise HTTPException(400, t("error.realDate"))
+            return statements.activity(conn, family_id, lo, hi)
+        return statements.outstanding(conn, family_id, parse_day(end, today))
+
+    def client_row(conn, family_id: int) -> dict:
+        row = conn.execute("SELECT id, email, first_name, last_name FROM users WHERE id=? AND role='family'", (family_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, t("error.notFound"))
+        return row
+
+    @app.get("/api/statements")
+    def statement_clients(user: dict = Depends(management)):
+        with database.session() as conn:
+            today = business_today(conn)
+            clients = invoicing.client_balances(conn, today)
+            last = {row["to_address"]: row["created_at"] for row in conn.execute(
+                "SELECT to_address, MAX(created_at) AS created_at FROM outbound_messages WHERE kind='statement' GROUP BY to_address").fetchall()}
+        for client in clients:
+            client["last_sent"] = last.get(client["email"], "")
+        return {"clients": clients, "today": today.isoformat()}
+
+    @app.get("/api/statements/{family_id}")
+    def statement_data(family_id: int, type: str = "outstanding", start: str = "", end: str = "", user: dict = Depends(session_user)):
+        if user["role"] == "staff" or (user["role"] == "family" and user["id"] != family_id):
+            raise HTTPException(404, t("error.notFound"))
+        with database.session() as conn:
+            client_row(conn, family_id)
+            return build_statement(conn, family_id, "activity" if type == "activity" else "outstanding", start, end)
+
+    @app.get("/statements/{family_id}/print", response_class=HTMLResponse)
+    def statement_print(family_id: int, type: str = "outstanding", start: str = "", end: str = "", user: dict = Depends(session_user)):
+        if user["role"] == "staff" or (user["role"] == "family" and user["id"] != family_id):
+            raise HTTPException(404, t("error.notFound"))
+        with database.session() as conn:
+            client = client_row(conn, family_id)
+            data = build_statement(conn, family_id, "activity" if type == "activity" else "outstanding", start, end)
+            cfg = tax_cfg(conn)
+            page = statements.html(data, client=client, brand=brand(conn), cfg=cfg, currency=currency_for(conn),
+                                   bank_details=cfg.get("bank_details", ""))
+        return HTMLResponse(page, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
+
+    def send_statement(conn, family_id: int, kind: str, start: str, end: str, actor_id: int) -> bool:
+        client = client_row(conn, family_id)
+        if not client.get("email"):
+            return False
+        data = build_statement(conn, family_id, kind, start, end)
+        cash = money(conn)
+        business = brand(conn)["business_name"]
+        if kind == "activity":
+            owed = data["closing_cents"]
+            lines = [t("books.mail.statementActivity", start=data["start"], end=data["end"], amount=cash(max(0, owed)))]
+        else:
+            owed = data["total_cents"]
+            lines = [t("books.mail.statementOutstanding", amount=cash(owed), count=len(data["rows"]))]
+            for row in data["rows"][:12]:
+                lines.append(f"• {row['ref']} · {cash(row['balance_cents'])} · {row['due_date']}")
+        if settings.public_url:
+            query = f"type={kind}" + (f"&start={data['start']}&end={data['end']}" if kind == "activity" else "")
+            lines.append(t("books.mail.statementLink", url=f"{settings.public_url}/statements/{family_id}/print?{query}"))
+        cfg = tax_cfg(conn)
+        if owed > 0 and cfg["bank_details"]:
+            lines.append(cfg["bank_details"])
+        mailer_service.enqueue(conn, channel="email", kind="statement", to_address=client["email"],
+                               subject=t("books.mail.statementSubject", business=business), body="\n".join(lines),
+                               booking_id=None, scheduled_for=now_iso())
+        audit(conn, actor_id, "statement_sent", "user", family_id, kind)
+        return True
+
+    @app.post("/api/statements/{family_id}/send")
+    def statement_send(family_id: int, payload: StatementSendIn, user: dict = Depends(management)):
+        with database.session() as conn:
+            queued = send_statement(conn, family_id, payload.type, payload.start, payload.end, user["id"])
+            delivery = deliver_due(conn)
+        return {"queued": int(queued), **delivery}
+
+    @app.post("/api/statements/send-all")
+    def statement_send_all(user: dict = Depends(management)):
+        with database.session() as conn:
+            today = business_today(conn)
+            owing = [c for c in invoicing.client_balances(conn, today) if c["owing_cents"] > 0]
+            queued = sum(1 for c in owing if send_statement(conn, c["id"], "outstanding", "", "", user["id"]))
+            delivery = deliver_due(conn)
+        return {"queued": queued, **delivery}
+
+    # ---------- expenses ----------
+    def tax_rate(conn) -> tuple[int, bool]:
+        cfg = tax_cfg(conn)
+        return int(cfg["tax_rate_bp"]), bool(cfg["tax_registered"])
+
+    def period(conn, start: str, end: str) -> tuple[str, str]:
+        today = business_today(conn)
+        hi = parse_day(end, today)
+        lo = parse_day(start, (hi.replace(day=1) - timedelta(days=80)).replace(day=1))
+        if lo > hi or (hi - lo).days > 3 * 366:
+            raise HTTPException(400, t("books.err.range"))
+        return lo.isoformat(), hi.isoformat()
+
+    def expense_rows(conn, lo: str, hi: str) -> list[dict]:
+        rows = expenses.listing(conn, lo, hi)
+        for row in rows:
+            row["receipt_url"] = storage.url("r", row["receipt_key"], row["receipt_mime"]) if row["receipt_key"] else ""
+        return rows
+
+    @app.get("/api/expenses")
+    def list_expenses(start: str = "", end: str = "", user: dict = Depends(management)):
+        with database.session() as conn:
+            lo, hi = period(conn, start, end)
+            rows = expense_rows(conn, lo, hi)
+            rate, registered = tax_rate(conn)
+        return {"start": lo, "end": hi, "expenses": rows, "total_cents": sum(r["amount_cents"] for r in rows),
+                "tax_cents": sum(r["tax_cents"] for r in rows), "categories": expenses.category_labels(),
+                "tax_registered": registered, "tax_rate_bp": rate, "missing_receipts": sum(1 for r in rows if not r["receipt_key"])}
+
+    @app.post("/api/expenses")
+    def add_expense(payload: ExpenseIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                rate, registered = tax_rate(conn)
+                expense_id = expenses.create(conn, payload.model_dump(), actor_id=user["id"], rate_bp=rate, registered=registered)
+                audit(conn, user["id"], "expense_add", "expense", expense_id)
+                return {"id": expense_id}
+        return http_call(run)
+
+    @app.put("/api/expenses/{expense_id}/receipt")
+    async def expense_receipt(expense_id: int, request: Request, user: dict = Depends(management)):
+        data = await read_body(request, images.MAX_PHOTO_BYTES)
+
+        def run():
+            clean, mime = images.receipt(data)
+            with database.session() as conn:
+                row = conn.execute("SELECT receipt_key FROM expenses WHERE id=? AND voided_at IS NULL", (expense_id,)).fetchone()
+                if not row:
+                    raise PortalError(404, t("error.notFound"))
+                key = storage.put(conn, scope="receipt", mime=mime, data=clean, owner_id=user["id"])
+                conn.execute("UPDATE expenses SET receipt_key=?, receipt_mime=? WHERE id=?", (key, mime, expense_id))
+                storage.delete(conn, row["receipt_key"])
+                audit(conn, user["id"], "expense_receipt", "expense", expense_id, mime)
+                return {"receipt_url": storage.url("r", key, mime)}
+        return http_call(run)
+
+    @app.delete("/api/expenses/{expense_id}")
+    def void_expense(expense_id: int, user: dict = Depends(management)):
+        with database.session() as conn:
+            row = conn.execute("SELECT bank_line_id FROM expenses WHERE id=? AND voided_at IS NULL", (expense_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, t("error.notFound"))
+            conn.execute("UPDATE expenses SET voided_at=?, bank_line_id=NULL WHERE id=?", (now_iso(), expense_id))
+            if row["bank_line_id"]:
+                conn.execute("UPDATE bank_lines SET status='open', match_kind='', match_id=NULL WHERE id=?", (row["bank_line_id"],))
+            audit(conn, user["id"], "expense_void", "expense", expense_id)
+        return {"voided": True}
+
+    @app.get("/media/r/{name}")
+    def receipt_file(name: str, user: dict = Depends(management)):
+        key, _, ext = name.partition(".")
+        with database.session() as conn:
+            found = storage.get(conn, key, "receipt")
+        if not found or storage.EXT.get(found[1]) != ext:
+            raise HTTPException(404, t("error.notFound"))
+        return Response(found[0], media_type=found[1], headers={
+            "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+            "Content-Disposition": f'inline; filename="receipt.{ext}"'})
+
+    @app.get("/api/expenses/csv")
+    def expenses_csv(start: str = "", end: str = "", user: dict = Depends(management)):
+        with database.session() as conn:
+            lo, hi = period(conn, start, end)
+            rows = expense_rows(conn, lo, hi)
+            labels = expenses.category_labels()
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow([t("books.csv.date"), t("books.csv.supplier"), t("books.csv.category"), t("books.csv.description"),
+                         t("books.csv.amount"), t("books.csv.tax"), t("books.csv.method"), t("books.csv.receipt")])
+        for row in rows:
+            writer.writerow([_csv_cell(v) for v in (row["spent_on"], row["supplier"], labels.get(row["category"], row["category"]),
+                             row["description"], f"{row['amount_cents'] / 100:.2f}", f"{row['tax_cents'] / 100:.2f}", row["method"],
+                             "yes" if row["receipt_key"] else "")])
+        return Response(out.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="expenses-{lo}-{hi}.csv"', "Cache-Control": "no-store"})
+
+    # ---------- GST / BAS and profit & loss ----------
+    @app.get("/api/books/tax")
+    def tax_summary(start: str = "", end: str = "", basis: str = "accrual", user: dict = Depends(management)):
+        with database.session() as conn:
+            lo, hi = period(conn, start, end)
+            return taxsummary.build(conn, start=lo, end=hi, basis="cash" if basis == "cash" else "accrual", cfg=tax_cfg(conn))
+
+    @app.get("/api/books/tax/csv")
+    def tax_csv(start: str = "", end: str = "", basis: str = "accrual", user: dict = Depends(management)):
+        with database.session() as conn:
+            lo, hi = period(conn, start, end)
+            data = taxsummary.build(conn, start=lo, end=hi, basis="cash" if basis == "cash" else "accrual", cfg=tax_cfg(conn))
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow([t("books.csv.line"), t("books.csv.amount")])
+        for label, key in (("G1", "G1"), ("1A", "1A"), ("1B", "1B")):
+            writer.writerow([label, f"{data['bas'][key] / 100:.2f}"])
+        writer.writerow([t("books.tax.net"), f"{data['bas']['net'] / 100:.2f}"])
+        writer.writerow([t("books.pnl.income"), f"{data['pnl']['income_cents'] / 100:.2f}"])
+        for item in data["pnl"]["categories"]:
+            writer.writerow([_csv_cell(item["label"]), f"{-item['net_cents'] / 100:.2f}"])
+        writer.writerow([t("books.pnl.profit"), f"{data['pnl']['profit_cents'] / 100:.2f}"])
+        return Response(out.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="gst-summary-{lo}-{hi}.csv"', "Cache-Control": "no-store"})
+
+    # ---------- bank reconciliation ----------
+    def month_first(conn) -> bool:
+        return region_settings(conn)["country"] in {"US", "CA", "PH"}
+
+    @app.post("/api/bank/import")
+    async def bank_import(request: Request, filename: str = "", user: dict = Depends(management)):
+        raw = await read_body(request, 2 * 1024 * 1024)
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("latin-1")
+
+        def run():
+            with database.session() as conn:
+                parsed = bank.parse(text, month_first=month_first(conn))
+                import_id = conn.execute("INSERT INTO bank_imports(filename,added,skipped,created_by,created_at) VALUES(?,?,?,?,?)",
+                                         (filename[:120], 0, 0, user["id"], now_iso())).lastrowid
+                added = skipped = 0
+                for line in parsed:
+                    if conn.execute("SELECT 1 FROM bank_lines WHERE fingerprint=?", (line["fingerprint"],)).fetchone():
+                        skipped += 1
+                        continue
+                    conn.execute(
+                        """INSERT INTO bank_lines(import_id,posted_on,amount_cents,description,reference,fingerprint,status,created_at)
+                           VALUES(?,?,?,?,?,?,'open',?)""",
+                        (import_id, line["posted_on"], line["amount_cents"], line["description"], line["reference"], line["fingerprint"], now_iso()),
+                    )
+                    added += 1
+                conn.execute("UPDATE bank_imports SET added=?, skipped=? WHERE id=?", (added, skipped, import_id))
+                audit(conn, user["id"], "bank_import", "bank_import", import_id, f"{added} added, {skipped} skipped")
+                return {"added": added, "skipped": skipped, "import_id": import_id}
+        return http_call(run)
+
+    def open_invoices(conn) -> list[dict]:
+        today = business_today(conn)
+        return [row for row in invoicing.list_invoices(conn, family_id=None, today=today)
+                if row["payment_status"] in reminders.OPEN and row["balance_cents"] > 0]
+
+    @app.get("/api/bank/lines")
+    def bank_lines(status: str = "open", user: dict = Depends(management)):
+        with database.session() as conn:
+            where = "" if status == "all" else " WHERE status=?"
+            params = () if status == "all" else (status if status in {"open", "matched", "ignored"} else "open",)
+            lines = conn.execute(f"SELECT * FROM bank_lines{where} ORDER BY posted_on DESC, id DESC LIMIT 500", params).fetchall()
+            invoices = open_invoices(conn)
+            for line in lines:
+                line["suggestions"] = bank.suggestions(conn, line, invoices) if line["status"] == "open" else []
+                if line["amount_cents"] < 0 and line["status"] == "open":
+                    line["supplier_guess"] = bank.supplier_guess(line["description"])
+            counts = {row["status"]: row["n"] for row in conn.execute("SELECT status, COUNT(*) AS n FROM bank_lines GROUP BY status").fetchall()}
+            last = conn.execute("SELECT * FROM bank_imports ORDER BY id DESC LIMIT 1").fetchone()
+        return {"lines": lines, "counts": {"open": counts.get("open", 0), "matched": counts.get("matched", 0), "ignored": counts.get("ignored", 0)},
+                "last_import": last, "categories": expenses.category_labels()}
+
+    def line_or_404(conn, line_id: int) -> dict:
+        line = conn.execute("SELECT * FROM bank_lines WHERE id=?", (line_id,)).fetchone()
+        if not line:
+            raise PortalError(404, t("error.notFound"))
+        return line
+
+    def apply_match(conn, line: dict, kind: str, target: int, actor: dict) -> dict:
+        if line["status"] != "open":
+            raise PortalError(409, t("books.err.lineDone"))
+        amount = int(line["amount_cents"])
+        created = 0
+        match_id = target
+        if kind == "invoice":
+            if amount <= 0:
+                raise PortalError(400, t("books.err.direction"))
+            result = invoicing.record_payment(conn, target, amount_cents=amount, method="bank", kind="payment",
+                                              reference=(line["reference"] or line["description"])[:120], received_on=line["posted_on"],
+                                              actor_id=actor["id"], cfg=tax_cfg(conn), today=business_today(conn))
+            match_id, created = result["id"], 1
+            kind = "payment"
+        elif kind == "payment":
+            row = conn.execute("SELECT amount_cents FROM payments WHERE id=? AND voided_at IS NULL AND kind='payment'", (target,)).fetchone()
+            if not row or int(row["amount_cents"]) != amount:
+                raise PortalError(409, t("books.err.mismatch"))
+        else:
+            row = conn.execute("SELECT amount_cents, bank_line_id FROM expenses WHERE id=? AND voided_at IS NULL", (target,)).fetchone()
+            if not row or int(row["amount_cents"]) != -amount or row["bank_line_id"]:
+                raise PortalError(409, t("books.err.mismatch"))
+            conn.execute("UPDATE expenses SET bank_line_id=? WHERE id=?", (line["id"], target))
+        conn.execute(
+            "UPDATE bank_lines SET status='matched', match_kind=?, match_id=?, created_payment=?, matched_by=?, matched_at=? WHERE id=?",
+            (kind, match_id, created, actor["id"], now_iso(), line["id"]),
+        )
+        audit(conn, actor["id"], "bank_match", "bank_line", line["id"], f"{kind}:{match_id}")
+        return {"id": line["id"], "status": "matched", "match_kind": kind, "match_id": match_id}
+
+    @app.post("/api/bank/lines/{line_id}/match")
+    def bank_match(line_id: int, payload: MatchIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return apply_match(conn, line_or_404(conn, line_id), payload.kind, payload.id, user)
+        return http_call(run)
+
+    @app.post("/api/bank/lines/{line_id}/expense")
+    def bank_to_expense(line_id: int, payload: LineExpenseIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                line = line_or_404(conn, line_id)
+                if line["status"] != "open":
+                    raise PortalError(409, t("books.err.lineDone"))
+                if int(line["amount_cents"]) >= 0:
+                    raise PortalError(400, t("books.err.direction"))
+                rate, registered = tax_rate(conn)
+                expense_id = expenses.create(conn, {
+                    "spent_on": line["posted_on"], "supplier": payload.supplier or bank.supplier_guess(line["description"]),
+                    "category": payload.category, "description": line["description"], "amount_cents": -int(line["amount_cents"]),
+                    "includes_tax": payload.includes_tax, "tax_cents": None, "method": "bank", "bank_line_id": line_id,
+                }, actor_id=user["id"], rate_bp=rate, registered=registered)
+                conn.execute("UPDATE bank_lines SET status='matched', match_kind='expense', match_id=?, matched_by=?, matched_at=? WHERE id=?",
+                             (expense_id, user["id"], now_iso(), line_id))
+                audit(conn, user["id"], "bank_expense", "bank_line", line_id, str(expense_id))
+                return {"id": line_id, "expense_id": expense_id}
+        return http_call(run)
+
+    @app.post("/api/bank/lines/{line_id}/ignore")
+    def bank_ignore(line_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                line = line_or_404(conn, line_id)
+                if line["status"] != "open":
+                    raise PortalError(409, t("books.err.lineDone"))
+                conn.execute("UPDATE bank_lines SET status='ignored', matched_by=?, matched_at=? WHERE id=?", (user["id"], now_iso(), line_id))
+                return {"id": line_id, "status": "ignored"}
+        return http_call(run)
+
+    @app.post("/api/bank/lines/{line_id}/undo")
+    def bank_undo(line_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                line = line_or_404(conn, line_id)
+                if line["match_kind"] == "payment" and line["created_payment"] and line["match_id"]:
+                    invoicing.void_payment(conn, int(line["match_id"]))
+                if line["match_kind"] == "expense" and line["match_id"]:
+                    conn.execute("UPDATE expenses SET bank_line_id=NULL WHERE id=? AND bank_line_id=?", (line["match_id"], line_id))
+                conn.execute("UPDATE bank_lines SET status='open', match_kind='', match_id=NULL, created_payment=0, matched_by=NULL, matched_at=NULL WHERE id=?",
+                             (line_id,))
+                audit(conn, user["id"], "bank_undo", "bank_line", line_id)
+                return {"id": line_id, "status": "open"}
+        return http_call(run)
+
+    @app.post("/api/bank/auto")
+    def bank_auto(user: dict = Depends(management)):
+        """Accept only near-certain matches: a recorded payment of the same amount, or an invoice whose number is in the narrative."""
+        def run():
+            with database.session() as conn:
+                matched = 0
+                for line in conn.execute("SELECT * FROM bank_lines WHERE status='open' ORDER BY posted_on, id").fetchall():
+                    best = bank.suggestions(conn, line, open_invoices(conn))
+                    if not best:
+                        continue
+                    top = best[0]
+                    sure = top["score"] >= 95 or (top["kind"] in {"payment", "expense"} and top["score"] >= 75 and len(best) == 1)
+                    if sure and not top.get("partial"):
+                        apply_match(conn, line, top["kind"], top["id"], user)
+                        matched += 1
+                return {"matched": matched}
+        return http_call(run)

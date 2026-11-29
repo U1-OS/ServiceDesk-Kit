@@ -110,8 +110,14 @@ def _decode_logo(value: str) -> tuple[str, bytes]:
     return mime, raw
 
 
-def register(app, *, settings, database, management, stored_settings, save_setting, payments_status) -> dict:
+def register(app, *, settings, database, management, stored_settings, save_setting, payments_status, store_logo=None, brand_changed=None) -> dict:
+    """`store_logo(conn, raw_or_None, actor_id)` (from app.brandkit) keeps one logo for every branded surface, and
+    `brand_changed(conn)` refreshes the generated icons and share card after a colour change."""
     def logo_url(stored: dict) -> str:
+        from .brandkit import core as brand_core
+        kit_logo = brand_core.logo_url(brand_core._logo(stored, "light"))
+        if kit_logo:
+            return kit_logo
         if stored.get("brand_logo"):
             return f"/brand/logo?v={hashlib.sha256(stored['brand_logo'].encode()).hexdigest()[:10]}"
         return ""
@@ -139,7 +145,7 @@ def register(app, *, settings, database, management, stored_settings, save_setti
         classes = conn.execute("SELECT COUNT(*) AS n FROM classes WHERE active=1").fetchone()["n"]
         done = {
             "business": bool(stored.get("contact_email") or stored.get("contact_phone")),
-            "brand": bool(stored.get("brand_logo") or stored.get("brand_accent")),
+            "brand": bool(logo_url(stored) or stored.get("brand_accent")),
             "services": classes > 0,
             "hours": bool(stored.get("opening_hours")),
             "payments": bool(stored.get("bank_details")) or payments_status()["card"],
@@ -194,7 +200,10 @@ def register(app, *, settings, database, management, stored_settings, save_setti
     def put_brand(payload: BrandIn, user: dict = Depends(management)):
         with database.session() as conn:
             if payload.logo is not None:
-                if payload.logo == "":
+                raw = _decode_logo(payload.logo)[1] if payload.logo else None
+                if store_logo is not None:
+                    store_logo(conn, raw, user["id"])
+                elif raw is None:
                     save_setting(conn, "brand_logo", "")
                 else:
                     mime, raw = _decode_logo(payload.logo)
@@ -202,6 +211,8 @@ def register(app, *, settings, database, management, stored_settings, save_setti
             save_setting(conn, "brand_accent", payload.accent)
             if payload.accent:
                 save_setting(conn, "invoice_accent", payload.accent)
+            if brand_changed is not None:
+                brand_changed(conn)
             audit(conn, user["id"], "onboarding_brand", "portal", None)
             return status(conn)
 

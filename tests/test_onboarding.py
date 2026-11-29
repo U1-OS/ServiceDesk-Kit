@@ -10,9 +10,20 @@ from test_booking import make_client  # noqa: E402,F401
 from test_portal import build_world, login  # noqa: E402
 
 OWNER = ("owner@example.test", "OwnerPortal!26")
-PNG = base64.b64encode(bytes.fromhex(
+PNG_1PX = base64.b64encode(bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
     "1f15c4890000000d49444154789c6360f8cfc000000301010018dd8db00000000049454e44ae426082")).decode()
+
+
+def _png(size=(120, 48)) -> str:
+    import io
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGBA", size, (20, 184, 166, 255)).save(out, "PNG")
+    return base64.b64encode(out.getvalue()).decode()
+
+
+PNG = _png()
 
 
 def test_guide_saves_each_step_and_brand_reaches_public_config(make_client):
@@ -31,7 +42,9 @@ def test_guide_saves_each_step_and_brand_reaches_public_config(make_client):
     brand = client.put("/api/onboarding/brand", json={"logo": f"data:image/png;base64,{PNG}", "accent": "#14B8A6"})
     assert brand.status_code == 200, brand.text
     logo_url = brand.json()["brand"]["logo"]
-    assert logo_url.startswith("/brand/logo?v=")
+    # The guide stores through the brand kit: one re-encoded copy that every branded surface uses.
+    assert logo_url.startswith("/media/b/") and logo_url.endswith(".png")
+    assert client.put("/api/onboarding/brand", json={"logo": f"data:image/png;base64,{PNG_1PX}", "accent": ""}).status_code == 400
     image = client.get(logo_url)
     assert image.status_code == 200 and image.headers["content-type"] == "image/png"
     assert image.content.startswith(b"\x89PNG")
