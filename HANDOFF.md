@@ -4,7 +4,7 @@ Living status for the next agent (Codex, Antigravity, or anyone else). Read [AGE
 
 As of **Sunday 29 November 2026, late evening, Australia/Melbourne (AEDT, UTC+11)**.
 
-`main` is at `3017df3` (`Merge pull request #19 from U1-OS/github-showcase`). The repo is private: [U1-OS/ServiceDesk-Kit](https://github.com/U1-OS/ServiceDesk-Kit).
+`main` is at `338acc9` (`Merge pull request #20 from U1-OS/stripe-deposits`). The repo is private: [U1-OS/ServiceDesk-Kit](https://github.com/U1-OS/ServiceDesk-Kit).
 
 ## How to resume in 5 minutes
 
@@ -26,7 +26,7 @@ Starter prompts you can paste are in [docs/PROMPTS.md](docs/PROMPTS.md).
 
 ## Current state
 
-Pull requests **#11 through #17 and #19 are merged into `main`** (PR #18 was a duplicate of #17 and was closed). Andrew merges; do not merge anything yourself. No listing, public Pages site or paid deploy is live.
+Pull requests **#11 through #17, #19 and #20 are merged into `main`** (PR #18 was a duplicate of #17 and was closed). Andrew merges; do not merge anything yourself. No listing, public Pages site or paid deploy is live.
 
 ### What is on `main`
 
@@ -38,11 +38,12 @@ Pull requests **#11 through #17 and #19 are merged into `main`** (PR #18 was a d
 - **Brand kit, profile photos and lightweight books (PR #17):** One brand kit (`app/brandkit/core.py`: light/dark SVG or PNG logos, optional app icon, brand colours with automatic readable contrast, legal footer, email signature, three invoice layouts, live preview) applied automatically across invoices, receipts, credit notes, statements, quotes, waivers, vouchers, emails, portal, favicon, PWA icon and share card. Profile photos for clients, staff and owners (in-browser crop/zoom, EXIF stripped, initials fallback, one-time Google photo copy). Lightweight books: scheduled payment reminders (up to five stages), customer statements, expenses with receipt photos and GST credits, GST/BAS helper (G1, 1A, 1B) with profit and loss, and bank CSV import with matching and undo.
 - **Agent handoff (PR #16):** `AGENTS.md`, `GEMINI.md`, `.agent/rules/project.md`, `HANDOFF.md` and `docs/PROMPTS.md`.
 - **GitHub showcase & launch pack (PR #19):** Rebuilt `README.md`, static product site in `site/`, manual Pages workflow template in `docs/ci/pages.yml`, `SECURITY.md`, `docs/README.md`, issue templates, `launch/` pack (no zip), and compressed WebP screenshots in `docs/assets/screenshots/`.
+- **Stripe deposits (PR #20):** Own-Stripe Checkout + webhook for booking deposits (`POST /api/bookings/{id}/deposit/checkout`, `POST /api/public/bookings/deposit-checkout`, signed email links `GET /pay/deposit/{id}?k=...`), `deposit_paid_cents`/`deposit_due_cents` status, reschedule-following webhook, auto-crediting visit/fee invoices, deposit receipt emails, UI buttons/badges, and all 6 i18n catalogs.
 - **Also already on `main`:** SMTP email and Twilio or webhook texts, optional Xero draft invoice sync, CSV/SQLite export, read-only ICS calendar feeds, review requests, six languages, encrypted private notes and intake answers, audit trail, rosters and clock-in.
 
 ### Tests on `main`
 
-112 passing on SQLite (1 skipped, PostgreSQL-only), with `check_i18n` (1,608 keys across 6 languages) and `check_unbranded` clean. Re-run the suite after every change.
+114 passing on SQLite (1 skipped, PostgreSQL-only), with `check_i18n` and `check_unbranded` clean. Re-run the suite after every change.
 
 ## Business context
 
@@ -74,14 +75,13 @@ These were running when this handoff was written. Check GitHub first — a branc
 
 | Branch | What it does | GitHub status as of this handoff |
 | --- | --- | --- |
-| `document-template-studio` | 6 pre-made document layouts (`modern`, `classic`, `bold`, `minimal`, `editorial`, `compact` 80mm POS), live `?layout=` switcher & Light/Dark viewer toggle on all printable documents, dedicated printable Return & Restock Slip (`GET /returns/{id}/print`) with RMA, condition, restock status & sign-off lines, expanded 25+ currency symbols, 6-layout visual thumbnail gallery in Brand Kit, 10 new keys across all 6 i18n catalogs, and tests. | Branched from `main` (`338acc9`), `check_unbranded` clean, `check_i18n` (1,627 keys) clean, `pytest` 115 passed (1 skipped). Pushed to GitHub with an open PR into `main`; waiting on Andrew to merge. |
-| `ui-v4-rebuild` | Friendly, animated, interactive UI v4 + executive business redesign (PR #21): warm Light-first default, redesigned executive header & sidebar rail, compact 4-column KPI strip, interactive `4W / 12W` Revenue Area Chart with Y-axis & hover tooltip, unified 1-click demo bar, live "Next open time" hero shortcut, and 6 i18n catalogs. | Open PR #21 into `main`; waiting on Andrew to merge. |
+| `document-template-studio` | 6 pre-made document layouts (`modern`, `classic`, `bold`, `minimal`, `editorial`, `compact` 80mm POS), live `?layout=` switcher & Light/Dark viewer toggle on all printable documents, dedicated printable Return & Restock Slip (`GET /returns/{id}/print`) with RMA, condition, restock status & sign-off lines, expanded 25+ currency symbols, 6-layout visual thumbnail gallery in Brand Kit, 10 new keys across all 6 i18n catalogs, and tests. | Merged latest `main` (`691c79c`), `check_unbranded` clean, `check_i18n` clean, `pytest` passing. Open PR #22 into `main`; ready for Andrew to merge. |
 | `hosted-saas` | Hosted monthly subscription: marketing, pricing, security and legal pages with click-to-accept at sign-up; seller console; tenancy; Stripe billing (placeholder prices); platform database. Draft legal text includes terms, privacy, refunds, a data processing addendum, cookies, acceptable use and subprocessors. | Substantial local work under `app/saas/`, `static/saas/` and `tests/test_saas.py`. **Not on GitHub yet.** Also started from `20c9a12`; rebase onto `main`. A lawyer should review the drafts, and Andrew must OK them, before any go-live. |
 | `security-hardening` | Deeper security on top of PR #15: review pages and actions for break-ins and leaks; a list of signed-in devices with sign-out-everywhere; new-sign-in alerts; leaked-password checks; two-factor again before risky actions; tighter secret and backup handling; a stronger audit log; scans on every change. | Branched from `9f7fedd`. Early local work includes `app/sec/` (password hashing upgrade and a breached-password check using the Have I Been Pwned range API, with a local common-password fallback). **Not on GitHub yet.** Rebase onto latest `main`. |
 
 If you take one of these over, rebase onto `main`, push the branch (no force), open the PR, and update this section.
 
-Older branches such as `futuristic-ui`, `polish-pass`, `social-sign-in`, `customer-demand`, `perfection-pass`, `agent-handoff` (PR #16), `brand-kit-v2` (PR #17; `brand-kit` PR #18 closed as duplicate) and `github-showcase` (PR #19) are already merged. Leave them alone unless you need to read history. Do not revive them for new work.
+Older branches such as `futuristic-ui`, `polish-pass`, `social-sign-in`, `customer-demand`, `perfection-pass`, `agent-handoff` (PR #16), `brand-kit-v2` (PR #17; `brand-kit` PR #18 closed as duplicate), `github-showcase` (PR #19) and `stripe-deposits` (PR #20) are already merged. Leave them alone unless you need to read history. Do not revive them for new work.
 
 ## Waiting on Andrew
 
@@ -101,7 +101,7 @@ Skip anything already shipped on `main` or already being built on an in-flight b
 
 | # | Item | Why | Notes |
 | --- | --- | --- | --- |
-| 1 | **Stripe deposits** *(in PR on `stripe-deposits`)* | Closes the loop on deposits the way invoice checkout already does. | Implemented on `stripe-deposits` (Checkout + webhook + signed email link + UI + 6 i18n catalogs + tests). Waiting on Andrew to merge. |
+| 1 | ~~**Stripe deposits**~~ *(merged in PR #20)* | Closed the loop on deposits via own-Stripe Checkout + webhook. | Shipped on `main` (PR #20). Next up is #2 below. |
 | 2 | **Embeddable booking widget** | Businesses want the booker on their own website. | CSP already has an embed opt-in. Keep it small, branded from the kit, and safe to host off-site. |
 | 3 | **Offsite backups to S3, B2 or R2** | Local nightly backups are not enough if the server is lost. | `python -m app.backup` already does local snapshots. Add an opt-in offsite push; keep secrets out of git. |
 | 4 | **Native-speaker translation review** | Non-English catalogs are machine translated. | Review `es`, `fr`, `de`, `pt` and `zh-Hans` before a sale. Flip `"review"` when a catalog has been checked. |
@@ -123,4 +123,7 @@ Append a row at the end of every session. Times are Australia/Melbourne (AEDT, U
 | 29 Nov 2026, evening | Handoff for Codex and Antigravity (requested in t64u) | `agent-handoff` / PR #16 | Added `AGENTS.md`, `GEMINI.md`, `.agent/rules/project.md`, `HANDOFF.md` and `docs/PROMPTS.md`. Merged into `main`. |
 | 29 Nov 2026, 23:23 | Antigravity (continuing Grok Bot's `github-showcase`, t63u/t66u) | `github-showcase` / PR #19 | Imported `github-showcase` from local transfer bundle, rebased onto latest `main` (`af8e27a`), updated README/site/launch/screenshot docs for merged PR #17 (`brand-kit-v2`), fixed 6 broken relative footer links in screenshot READMEs, moved `pages.yml` to `docs/ci/pages.yml` (matching `docs/ci/quality.yml` since the CLI token omits `workflow` scope), verified `check_unbranded`, `check_i18n` (1,608 keys) and `pytest` (112 passed, 1 skipped), pushed branch and opened PR #19 into `main` (merged by Andrew). |
 | 29 Nov 2026, 23:39 | Antigravity | `stripe-deposits` / PR #20 | Built Backlog #1 (Stripe deposits): schema upgrade for `stripe_checkouts`, `deposit_paid_cents`/`deposit_due_cents`, signed `/pay/deposit/{id}?k=...` links, Checkout + webhook, UI buttons/badges, 6 i18n catalogs, docs and tests (`pytest` 114 passed, 1 skipped). Merged by Andrew. |
-| 30 Nov 2026, 00:20 | Antigravity | `document-template-studio` | Built Document Template Studio: 6 pre-made document layouts (`modern`, `classic`, `bold`, `minimal`, `editorial`, `compact` 80mm POS), live `?layout=` picker + Light/Dark viewer backdrop toggle on printable documents, dedicated Return & Restock Slip (`GET /returns/{id}/print`) with sign-off lines, 25+ currency symbols, 6-layout visual thumbnail gallery in Brand Kit, 10 new keys across all 6 i18n catalogs, and tests (`check_unbranded` clean, `check_i18n` 1,627 keys, `pytest` 115 passed, 1 skipped). Pushed and opened PR into `main`; did not merge. |
+| 29 Nov 2026, 23:59 | Antigravity | `ui-v4-rebuild` / PR #21 | Friendly, animated & interactive UI v4 rebuild: warm Light-first default (refined Dark mode 1 click away), unified 1-click demo bar, hero trust pills + live "Next open time" quick-book pill, friendlier sign-in card, fixed language selector double-arrow, time-of-day dashboard greeting, clickable KPI tiles with animated count-up, interactive hover crosshair + tooltip on Revenue Area Chart, session capacity bars in Up Next, staggered card animations & cursor spotlight sheen, 8 new keys across all 6 i18n catalogs. Merged by Andrew. |
+| 30 Nov 2026, 00:20 | Antigravity | `document-template-studio` / PR #22 | Built Document Template Studio: 6 pre-made document layouts (`modern`, `classic`, `bold`, `minimal`, `editorial`, `compact` 80mm POS), live `?layout=` picker + Light/Dark viewer backdrop toggle on printable documents, dedicated Return & Restock Slip (`GET /returns/{id}/print`) with sign-off lines, 25+ currency symbols, 6-layout visual thumbnail gallery in Brand Kit, 10 new keys across all 6 i18n catalogs, and tests. Merged latest `main` (`691c79c`) cleanly; ready for Andrew to merge. |
+| 30 Nov 2026, 00:38 | Antigravity | `ui-v4-rebuild` / PR #21 | Complete V5 Executive Business Rebuild: full-height docked collapsible sidebar rail (no native scrollbar), 56px topbar with Web Audio UI sound engine (`static/sound.js`) & mute toggle, crisp Stripe/Mercury/Linear light & dark design system, fixed 2-column side-by-side Dashboard (`Revenue` + `Up Next`), rebuilt Roster & Live Time Clock suite (enriched `/api/roster`, grouped shift board, `+ Add shift` modal, `Publish all`), rebuilt Invoices suite (status filter chips with counts, search, compact actions, scrollable table wrap), 18 new keys across all 6 i18n catalogs (1,648 keys). Merged by Andrew. |
+| 30 Nov 2026, 00:55 | Antigravity | `owner-money-and-security` / PR #23 | Built Owner Money (Treasury: owner deposits, withdrawals/drawings, tax reserve, transfers, live Safe-to-Take-Home calculation, printable receipts, CSV export, white-label Accountant Financial Pack) and Security Center (0–100 health score, plain-English checklist, active signed-in devices with UA/IP tracking, 1-click sign-out-others, security & money activity feed). Added 64 keys across all 6 i18n catalogs (1,712 keys) and `tests/test_treasury_security.py`. Merged by Andrew. |

@@ -1,5 +1,6 @@
 import { createI18n } from "./i18n.js";
-import { icon, emptyArt, sparkline, areaChart, skeleton, createPalette, initials, avatarStack, confetti } from "./ui.js";
+import { icon, emptyArt, sparkline, areaChart, bindCharts, animateNumbers, bindSpotlights, skeleton, createPalette, initials, avatarStack, confetti } from "./ui.js";
+import { playSound, soundEnabled, setSoundEnabled } from "./sound.js";
 import { createDemand } from "./demand.js";
 import { createAuth } from "./auth.js";
 import { createGuest } from "./guest.js";
@@ -127,6 +128,15 @@ function paintChrome() {
   toggle.innerHTML = icon(light ? "moon" : "sun");
   toggle.setAttribute("aria-label", toggleLabel);
   toggle.title = toggleLabel;
+  const snd = document.querySelector("#sound-toggle");
+  if (snd) {
+    const on = soundEnabled();
+    const sndLabel = on ? t("sound.mute") : t("sound.unmute");
+    snd.innerHTML = icon(on ? "volume" : "volumeOff");
+    snd.setAttribute("aria-label", sndLabel);
+    snd.setAttribute("aria-pressed", String(on));
+    snd.title = sndLabel;
+  }
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const trigger = document.querySelector("#open-palette");
   const signed = Boolean(state.session);
@@ -192,9 +202,10 @@ function navItems() {
   if (role !== "staff") items.push(["credits", t("nav.credits")]);
   items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
   if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
-  if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")]);
+  if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["security", t("nav.security")]);
+  if (role === "staff") items.push(["security", t("nav.security")]);
   if ((role === "owner" || role === "manager") && state.onboarding && !state.onboarding.finished) items.unshift(["guide", t("nav.guide")]);
-  if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["refunds", t("nav.refunds")], ["settings", t("nav.settings")], ["audit", t("nav.audit")]);
+  if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["refunds", t("nav.refunds")], ["treasury", t("nav.treasury")], ["settings", t("nav.settings")], ["security", t("nav.security")], ["audit", t("nav.audit")]);
   items.push(...demand().nav(role), ...brandKit().nav(role));
   if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", t("nav.mfa")]);
   return items;
@@ -209,6 +220,7 @@ const brandKit = () => brandModule ||= createBrandKit({api, shell, esc, t, money
 const TAB_BAR = {owner: ["home", "schedule", "enrolments", "finance"], manager: ["home", "schedule", "enrolments", "finance"], staff: ["home", "schedule", "roster", "attendance"], family: ["home", "enrolments", "finance", "messages"]};
 
 function go(view) {
+  playSound("tap");
   state.view = view;
   render();
   window.scrollTo({top: 0});
@@ -254,7 +266,7 @@ function productPreview() {
     <div class="pv-body"><div class="pv-side">${side}</div>
       <div class="pv-main">
         <div class="pv-kpis">${kpi("wallet", t("home.outstanding"), money(184200))}${kpi("trend", t("home.receivedMonth"), money(612450), sparkline([3, 5, 4, 7, 6, 8, 7, 10], ""))}${kpi("enquiries", t("home.newEnquiries"), numberFormat(6))}</div>
-        <div class="pv-grid"><div class="pv-chart"><span class="pv-label">${esc(t("home.revenueTrend"))}</span><b class="pv-total">${esc(money(749000))}</b>${areaChart(weeks, labels, "")}</div>
+        <div class="pv-grid"><div class="pv-chart"><span class="pv-label">${esc(t("home.revenueTrend"))}</span><b class="pv-total">${esc(money(749000))}</b>${areaChart(weeks, labels, "", weeks.map((v) => money(v)))}</div>
         <div class="pv-next"><span class="pv-label">${esc(t("home.upNext"))}</span>${row("9:00", 78, 4, true)}${row("11:30", 62, 3)}${row("14:00", 70, 5)}${row("16:15", 48, 2)}</div></div>
       </div></div></div></div>`;
 }
@@ -285,14 +297,26 @@ function loginView(error = "") {
   const demo = state.demo;
   const audience = `${esc(label("family"))} · ${esc(label("staff"))} · ${esc(label("owner"))}`;
   const eye = `<button class="trail" type="button" id="toggle-password" aria-pressed="false" aria-label="${esc(t("auth.showPassword"))}" title="${esc(t("auth.showPassword"))}">${icon("eye")}</button>`;
+  const demoBar = demo
+    ? `<div class="demo-bar" role="group" aria-label="${esc(t("auth.tryDemo"))}"><span class="demo-bar-lead"><span class="live-dot"></span><strong>${esc(t("auth.tryDemo"))}</strong></span><div class="demo-bar-pills"><button type="button" class="demo-chip" data-demo-role="owner">${icon("sparkle")}<span>${esc(label("owner"))}</span></button><button type="button" class="demo-chip" data-demo-role="staff">${icon("roster")}<span>${esc(label("staff"))}</span></button><button type="button" class="demo-chip" data-demo-role="family">${icon("user")}<span>${esc(label("family"))}</span></button></div></div>`
+    : `<p class="news-pill static"><span class="live-dot"></span><span class="news-text">${audience}</span></p>`;
   app.innerHTML = `<section class="landing" id="landing">
     <div class="stage" aria-hidden="true"><div class="beam"></div><div class="orb"><i class="ring"></i><i class="core"></i></div><div class="floor"></div></div>
     <div class="landing-grid">
       <div class="hero-copy">
-        ${demo ? `<button class="news-pill" type="button" data-open-demo><span class="live-dot"></span><span class="news-tag">${esc(t("auth.tryDemo"))}</span><span class="news-text">${audience}</span>${icon("chevron")}</button>` : `<p class="news-pill static"><span class="live-dot"></span><span class="news-text">${audience}</span></p>`}
+        ${demoBar}
         <h1 class="display">${heroTitle(state.config.tagline || state.config.business_name)}</h1>
         <p class="lede">${esc(t("home.clientBookBody"))}</p>
-        <div class="hero-cta"><a class="button magic lg" href="#public-booking">${esc(t("booking.title"))}${icon("arrow")}</a>${demo ? `<button class="button rim lg" type="button" data-open-demo>${icon("play")}${esc(t("auth.tryDemo"))}</button>` : `<a class="button rim lg" href="#enquiry-form">${esc(t("enquiry.title"))}</a>`}</div>
+        <div class="hero-trust" aria-label="${esc(t("booking.title"))}">
+          <span>${icon("check", 2.2)}${esc(t("hero.trustNoAccount"))}</span>
+          <span>${icon("check", 2.2)}${esc(t("hero.trustInstant"))}</span>
+          <span>${icon("check", 2.2)}${esc(t("hero.trustReschedule"))}</span>
+        </div>
+        <div class="hero-cta">
+          <a class="button magic lg" href="#public-booking">${esc(t("booking.title"))}${icon("arrow")}</a>
+          <a class="button rim lg" href="#enquiry-form">${esc(t("enquiry.title"))}</a>
+        </div>
+        <button class="next-open-pill" id="hero-next-slot" type="button" hidden></button>
       </div>
       <form id="login-form" class="signin-card">
         <div class="signin-head"><span class="signin-mark"><img src="${esc(state.config.logo || "/static/logo.svg")}" alt="" width="40" height="40"></span><div><h2>${esc(t("auth.welcomeBack"))}</h2><p class="micro">${esc(state.config.business_name)}</p></div></div>
@@ -305,7 +329,7 @@ function loginView(error = "") {
         <button class="button magic lg block" type="submit">${esc(t("auth.signIn"))}${icon("arrow")}</button>
         ${auth.signupLink()}
         ${state.config.needs_setup ? `<button class="button rim block" type="button" id="show-setup">${esc(t("auth.firstRun"))}</button>` : ""}
-        ${demo ? `<button class="card-foot" type="button" data-open-demo><span class="live-dot"></span>${esc(t("auth.tryDemo"))}${icon("chevron")}</button>` : ""}
+        <p class="signin-guest-note">${icon("schedule")}<span>${esc(t("hero.guestNote"))}</span></p>
       </form>
       ${auth.signupCard()}
     </div>
@@ -408,6 +432,8 @@ function loginView(error = "") {
   });
   auth.bindSignIn(state.authNotice || "");
   state.authNotice = "";
+  bindCharts(app);
+  bindSpotlights(app);
   loadPublicBooking();
 }
 
@@ -593,6 +619,20 @@ async function loadPublicBooking() {
     paintTimes(firstOpen.occurrence_date);
     paintSummary();
     showStep(1);
+    const heroNext = document.querySelector("#hero-next-slot");
+    if (heroNext && firstOpen && !firstOpen.full) {
+      const whenShort = `${fmt(firstOpen, {weekday: "short", day: "numeric", month: "short"})} · ${fmt(firstOpen, {hour: "numeric", minute: "2-digit"}) || firstOpen.start_time || ""}`;
+      heroNext.innerHTML = `<span class="live-dot"></span><span class="next-open-text"><small>${esc(t("hero.nextOpen"))}</small><b>${esc(whenShort)} · ${esc(firstOpen.title)}</b></span>${icon("arrow")}`;
+      heroNext.hidden = false;
+      heroNext.onclick = () => {
+        picked = `${firstOpen.class_id}|${firstOpen.occurrence_date}`;
+        form.querySelector("#slot-input").value = picked;
+        paintTimes(firstOpen.occurrence_date);
+        paintSummary();
+        showStep(2);
+        box.scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start"});
+      };
+    }
   } catch (err) {
     copy.textContent = "";
     body.innerHTML = `<p class="error">${esc(err.message)}</p>`;
@@ -660,8 +700,8 @@ function setupView() {
 const NAV_SECTIONS = () => [
   [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
   [t("nav.sectionTeam"), ["roster", "attendance", "notes", "log", "enquiries"]],
-  [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "statement", "settings", "brand", "audit"]],
-  [t("nav.sectionBooks"), ["chasing", "expenses", "bank", "tax"]],
+  [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "statement", "settings", "security", "brand", "audit"]],
+  [t("nav.sectionBooks"), ["treasury", "chasing", "expenses", "bank", "tax"]],
 ];
 const navCollapsed = () => document.body.classList.contains("nav-collapsed");
 function setNavCollapsed(value) {
@@ -678,7 +718,7 @@ function setNavCollapsed(value) {
 }
 try { if (localStorage.getItem("kit-nav") === "collapsed") document.body.classList.add("nav-collapsed"); } catch (_) { /* private mode */ }
 
-function shell(title, inner) {
+function shell(title, inner, actions = "") {
   const role = state.session.user.role;
   document.body.dataset.role = role;
   const items = navItems();
@@ -693,7 +733,9 @@ function shell(title, inner) {
   }).join("");
   const more = items.length > 1 ? `<button type="button" data-more aria-haspopup="dialog">${icon("more")}<span class="menu-label">${esc(t("nav.more"))}</span></button>` : "";
   const collapseText = navCollapsed() ? t("nav.expand") : t("nav.collapse");
-  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}"><div class="menu-scroll">${groups}</div>${more}<button type="button" class="menu-collapse" data-collapse data-tip="${esc(collapseText)}" aria-label="${esc(collapseText)}" aria-expanded="${!navCollapsed()}">${icon("panel")}<span class="menu-label">${esc(collapseText)}</span></button></nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1></div><p class="today">${icon("schedule")}<span>${esc(today)}</span></p></div><div class="view-body">${inner}</div></section></div>`;
+  const rightHead = actions ? `<div class="head-actions">${actions}</div>` : `<p class="today">${icon("schedule")}<span>${esc(today)}</span></p>`;
+  const dateSub = actions ? `<p class="portal-date">${icon("schedule")}<span>${esc(today)}</span></p>` : "";
+  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}"><div class="menu-scroll">${groups}</div>${more}<button type="button" class="menu-collapse" data-collapse data-tip="${esc(collapseText)}" aria-label="${esc(collapseText)}" aria-expanded="${!navCollapsed()}">${icon("panel")}<span class="menu-label">${esc(collapseText)}</span></button></nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1>${dateSub}</div>${rightHead}</div><div class="view-body">${inner}</div></section></div>`;
 }
 
 
@@ -822,7 +864,7 @@ async function render() {
     app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
     wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
   }
-  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
+  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
   try {
     await (views[state.view] || homeView)();
   } catch (err) {
@@ -837,34 +879,65 @@ async function render() {
   enhanceForms();
   if (state.view === "settings") settingsTabs();
   if (changed) app.querySelector(".view-body")?.classList.add("view-enter");
+  app.querySelectorAll(".bento > *").forEach((node, index) => node.style.setProperty("--stagger", String(index)));
+  bindCharts(app);
+  animateNumbers(app, {money, number: numberFormat});
+  bindSpotlights(app);
   state.lastView = state.view;
-  app.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => go(button.dataset.view)));
+  app.querySelectorAll("[data-view]").forEach((button) => {
+    button.addEventListener("click", () => go(button.dataset.view));
+    if (button.getAttribute("role") === "button") {
+      button.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); go(button.dataset.view); }
+      });
+    }
+  });
   app.querySelector("[data-more]")?.addEventListener("click", () => palette.open());
   app.querySelector("[data-collapse]")?.addEventListener("click", () => setNavCollapsed(!navCollapsed()));
   if (state.view !== "home") refreshNotify();
 }
 
 const METRIC_ICONS = ["wallet", "alert", "trend", "people", "schedule", "finance", "notices", "enquiries"];
-function metricCard(item, index, extra = "") {
+function metricCard(item, index, extra = "", targetView = "", sub = "") {
   if (!item) return "";
-  const value = item.kind === "money" ? money(item.value) : numberFormat(item.value);
+  const isMoney = item.kind === "money";
+  const value = isMoney ? money(item.value) : numberFormat(item.value);
   const art = item.alert ? "alert" : (item.icon || METRIC_ICONS[index] || "sparkle");
-  return `<article class="metric ${item.kind === "money" ? "money" : ""} ${item.alert ? "alert" : ""} ${extra}"><div class="metric-top"><i class="metric-icon">${icon(art)}</i><span>${esc(item.label)}</span></div><strong>${esc(value)}</strong>${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : ""}</article>`;
+  const attrs = targetView ? ` data-view="${esc(targetView)}" tabindex="0" role="button"` : "";
+  const linkArrow = targetView ? `<span class="metric-arrow" aria-hidden="true">${icon("arrow")}</span>` : "";
+  const subHtml = sub ? `<p class="metric-sub ${item.alert ? "is-alert" : ""}">${esc(sub)}</p>` : "";
+  return `<article class="metric ${isMoney ? "money" : ""} ${item.alert ? "alert" : ""} ${targetView ? "is-link" : ""} ${extra}"${attrs}><div class="metric-top"><i class="metric-icon">${icon(art)}</i><span>${esc(item.label)}</span>${linkArrow}</div><strong data-count-to="${Number(item.value) || 0}" data-count-kind="${isMoney ? "money" : "number"}">${esc(value)}</strong>${subHtml}${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : ""}</article>`;
 }
 
-function revenuePanel(weeks, month) {
+function greetingFor(name) {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) return t("home.morning", {name});
+  if (hour >= 12 && hour < 18) return t("home.afternoon", {name});
+  if (hour >= 18) return t("home.evening", {name});
+  return t("home.hello", {name});
+}
+
+function revenuePanel(weeks, month, range = 12) {
   if (!weeks?.length) return "";
-  const values = weeks.map((week) => week.cents);
+  const shown = range === 4 && weeks.length > 4 ? weeks.slice(-4) : weeks;
+  const values = shown.map((week) => week.cents);
   const total = values.reduce((sum, value) => sum + value, 0);
-  const half = Math.floor(values.length / 3);
-  const recent = values.slice(-half).reduce((sum, value) => sum + value, 0);
-  const before = values.slice(-half * 2, -half).reduce((sum, value) => sum + value, 0);
+  const allValues = weeks.map((week) => week.cents);
+  const half = Math.max(1, Math.floor(allValues.length / 3));
+  const recent = allValues.slice(-half).reduce((sum, value) => sum + value, 0);
+  const before = allValues.slice(-half * 2, -half).reduce((sum, value) => sum + value, 0);
   const change = before ? Math.round(((recent - before) / before) * 100) : null;
   const short = new Intl.DateTimeFormat(i18n.locale(), {day: "numeric", month: "short", timeZone: "UTC"});
-  const labels = weeks.map((week) => { const [y, m, d] = week.start.split("-").map(Number); return esc(short.format(new Date(Date.UTC(y, m - 1, d)))); });
+  const labels = shown.map((week) => { const [y, m, d] = week.start.split("-").map(Number); return esc(short.format(new Date(Date.UTC(y, m - 1, d)))); });
   const delta = change === null ? "" : `<span class="delta ${change < 0 ? "down" : ""}">${icon("trend", 2)}${change < 0 ? "−" : "+"}${esc(new Intl.NumberFormat(i18n.locale(), {maximumFractionDigits: 0}).format(Math.abs(change)))}%</span><span class="micro">${esc(t("home.trendVs", {weeks: half}))}</span>`;
-  const side = month ? `<div class="hero-side"><span>${esc(month.label)}</span><b>${esc(money(month.value))}</b></div>` : "";
-  return `<section class="card b-hero trend-card" aria-labelledby="trend-title"><div class="trend-head"><div><p class="eyebrow">${esc(t("home.revenueTrend"))}</p><h2 id="trend-title" class="visually-hidden">${esc(t("home.revenueTrend"))}</h2><p class="trend-total">${esc(money(total))}</p><p class="trend-delta">${delta}</p></div>${side}</div>${areaChart(values, labels, esc(t("home.revenueTrend")))}</section>`;
+  const side = month ? `<div class="hero-side"><span>${esc(month.label)}</span><b data-count-to="${Number(month.value) || 0}" data-count-kind="money">${esc(money(month.value))}</b></div>` : "";
+  const maxVal = Math.max(...values, 0);
+  const compactMoney = (cents) => new Intl.NumberFormat(i18n.locale(), {style: "currency", currency: state.config?.currency || "AUD", maximumFractionDigits: 0}).format(cents / 100);
+  const yTicks = [compactMoney(maxVal), compactMoney(Math.round(maxVal / 2)), compactMoney(0)];
+  const switcher = weeks.length > 4
+    ? `<div class="range-toggle" role="group" aria-label="${esc(t("home.revenueTrend"))}"><button type="button" data-chart-range="4" aria-pressed="${range === 4}">${esc(t("home.range4w"))}</button><button type="button" data-chart-range="12" aria-pressed="${range !== 4}">${esc(t("home.range12w"))}</button></div>`
+    : "";
+  return `<section class="card b-hero trend-card" id="revenue-card" aria-labelledby="trend-title"><div class="trend-head"><div><p class="eyebrow">${esc(t("home.revenueTrend"))}</p><h2 id="trend-title" class="visually-hidden">${esc(t("home.revenueTrend"))}</h2><p class="trend-total" data-count-to="${total}" data-count-kind="money">${esc(money(total))}</p><p class="trend-delta">${delta}</p></div><div class="trend-controls">${switcher}${side}</div></div>${areaChart(values, labels, esc(t("home.revenueTrend")), values.map((v) => money(v)), yTicks)}</section>`;
 }
 
 /** Up next: the coming open times with who is enrolled, as a timeline. */
@@ -876,8 +949,10 @@ function upNextPanel(times, enrolments, cls = "") {
     (byClass[row.class_id] ||= []).push({initials: initials(row.first_name, row.last_name), name: `${row.first_name || ""} ${row.last_name || ""}`.trim(), tone: (Number(row.participant_id) || 0) % 6});
   });
   const rows = [...times].filter((slot) => slot.starts_at).sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at))).slice(0, 5).map((slot, index) => {
-    const booked = Math.max(0, (Number(slot.capacity) || 0) - (Number(slot.remaining) || 0));
-    return `<li class="tl-item ${index === 0 ? "next" : ""}"><time datetime="${esc(slot.starts_at)}"><b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}))}</b><small>${esc(fmt(slot, {weekday: "short", day: "numeric"}))}</small></time><span class="tl-dot" aria-hidden="true"></span><div class="tl-body"><b>${esc(slot.title)}</b><span class="micro">${esc(t("home.booked", {count: booked}))} · ${slot.full ? `<span class="full-tag">${esc(t("home.fullSession"))}</span>` : esc(t("booking.openCount", {count: slot.remaining}))}</span></div>${avatarStack(byClass[slot.class_id] || [], esc)}</li>`;
+    const cap = Number(slot.capacity) || 0;
+    const booked = Math.max(0, cap - (Number(slot.remaining) || 0));
+    const fillPct = cap ? Math.min(100, Math.round((booked / cap) * 100)) : 0;
+    return `<li class="tl-item ${index === 0 ? "next" : ""}"><time datetime="${esc(slot.starts_at)}"><b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}))}</b><small>${esc(fmt(slot, {weekday: "short", day: "numeric"}))}</small></time><span class="tl-dot" aria-hidden="true"></span><div class="tl-body"><b>${esc(slot.title)}</b><span class="micro">${esc(t("home.booked", {count: booked}))} · ${slot.full ? `<span class="full-tag">${esc(t("home.fullSession"))}</span>` : esc(t("booking.openCount", {count: slot.remaining}))}</span>${cap ? `<span class="tl-bar" aria-hidden="true"><i style="width:${fillPct}%"></i></span>` : ""}</div>${avatarStack(byClass[slot.class_id] || [], esc)}</li>`;
   }).join("");
   return `<section class="card b-next ${cls}" aria-labelledby="next-title"><div class="card-head"><h2 id="next-title"><span class="card-icon">${icon("clock")}</span>${esc(t("home.upNext"))}</h2><button class="button ghost" type="button" data-view="schedule">${esc(t("nav.schedule"))}${icon("arrow")}</button></div>${rows ? `<ol class="timeline">${rows}</ol>` : empty("booking.none")}</section>`;
 }
@@ -906,18 +981,38 @@ async function homeView() {
   const m = data.metrics;
   const card = (art, title, body, action = "", cls = "") => `<article class="card ${cls}"><h3><span class="card-icon">${icon(art)}</span>${esc(title)}</h3><p>${esc(body)}</p>${action}</article>`;
   let bento;
+  let headActions = "";
   if (me.role === "owner" || me.role === "manager") {
+    const range = state.chartRange || 12;
     const stats = [[m[4], "schedule"], [m[5], "finance"], [m[6], "notices"], [m[8], "refunds"]].map(([item, art]) => item ? `<div class="mini-stat"><i>${icon(art)}</i><span>${esc(item.label)}</span><b>${esc(numberFormat(item.value))}</b></div>` : "").join("");
-    bento = `<div class="bento owner">${revenuePanel(data.revenue_weeks, m[2])}${metricCard(m[0], 0, "b-k1")}${metricCard(m[1], 1, "b-k2")}${metricCard(m[7], 7, "b-k3")}${metricCard(m[3], 3, "b-k4")}${upNextPanel(open.times, enrolled.enrolments)}<section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}">${stats}</section>${shortcutsPanel([["finance", t("nav.invoices")], ["enrolments", t("nav.bookings")], ["people", label("participant_plural")], ["refunds", t("nav.refunds")], ["enquiries", t("nav.enquiries")], ["settings", t("nav.settings")]])}</div>`;
+    const kpiStrip = `<div class="kpi-strip">${metricCard(m[0], 0, "", "finance", m[0]?.value ? t("home.kpiOpenInvoices") : t("home.kpiAllClear"))}${metricCard(m[1], 1, "", "finance", m[1]?.value ? t("home.kpiNeedsAction") : t("home.kpiAllClear"))}${metricCard(m[7], 7, "", "enquiries", m[7]?.value ? t("home.kpiNeedsReply") : t("home.kpiAllClear"))}${metricCard(m[3], 3, "", "people", t("home.kpiActiveRoster"))}</div>`;
+    const mainStage = `<div class="dash-main">${revenuePanel(data.revenue_weeks, m[2], range)}${upNextPanel(open.times, enrolled.enrolments)}</div>`;
+    const bottomStage = `<div class="dash-bottom"><section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}"><div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("home.bookingsTitle"))}</h2></div><div class="stats-grid">${stats}</div></section>${shortcutsPanel([["finance", t("nav.invoices")], ["enrolments", t("nav.bookings")], ["people", label("participant_plural")], ["refunds", t("nav.refunds")], ["enquiries", t("nav.enquiries")], ["settings", t("nav.settings")]])}</div>`;
+    bento = `<div class="dash-exec">${kpiStrip}${mainStage}${bottomStage}</div>`;
+    headActions = `<button class="button secondary" type="button" data-view="enrolments">${icon("schedule")}<span>${esc(t("nav.bookings"))}</span></button><button class="button magic" type="button" data-view="finance">${icon("plus")}<span>${esc(t("finance.new"))}</span></button>`;
   } else if (me.role === "staff") {
     const icons = ["schedule", "roster", "clock"];
-    bento = `<div class="bento staff">${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`)).join("")}${upNextPanel(open.times, enrolled.enrolments, "wide")}${shortcutsPanel([["schedule", t("nav.schedule")], ["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")]], "wide")}</div>`;
+    const targets = ["schedule", "roster", "attendance"];
+    bento = `<div class="bento staff">${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`, targets[index] || "")).join("")}${upNextPanel(open.times, enrolled.enrolments, "wide")}${shortcutsPanel([["schedule", t("nav.schedule")], ["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")]], "wide")}</div>`;
   } else {
     const icons = ["people", "enrolments", "clock", "wallet"];
-    bento = `<div class="bento family">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button magic" type="button" data-view="enrolments">${esc(t("booking.title"))}${icon("arrow")}</button>`, "b-feature")}${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`)).join("")}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button rim" type="button" data-view="finance">${esc(t("nav.invoices"))}${icon("arrow")}</button>`, "b-pay")}${upNextPanel(open.times, enrolled.enrolments, "wide")}</div>`;
+    const targets = ["people", "enrolments", "enrolments", "finance"];
+    bento = `<div class="bento family">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button magic" type="button" data-view="enrolments">${esc(t("booking.title"))}${icon("arrow")}</button>`, "b-feature")}${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`, targets[index] || "")).join("")}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button rim" type="button" data-view="finance">${esc(t("nav.invoices"))}${icon("arrow")}</button>`, "b-pay")}${upNextPanel(open.times, enrolled.enrolments, "wide")}</div>`;
+    headActions = `<button class="button magic" type="button" data-view="enrolments">${icon("schedule")}<span>${esc(t("booking.title"))}</span></button>`;
   }
   const guide = me.role === "owner" || me.role === "manager" ? onboard.homeCard() : "";
-  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${guide}${alerts}${bento}`);
+  app.innerHTML = shell(greetingFor(me.first_name), `${guide}${alerts}${bento}`, headActions);
+  const bindRange = () => {
+    app.querySelectorAll("[data-chart-range]").forEach((btn) => btn.addEventListener("click", () => {
+      state.chartRange = Number(btn.dataset.chartRange) || 12;
+      const cardEl = app.querySelector("#revenue-card");
+      if (!cardEl) return;
+      cardEl.outerHTML = revenuePanel(data.revenue_weeks, m[2], state.chartRange);
+      bindCharts(app);
+      bindRange();
+    }));
+  };
+  bindRange();
 }
 
 async function peopleView() {
@@ -1106,19 +1201,154 @@ async function messageView() {
   });
 }
 
+function shiftHours(start, end) {
+  const [sh, sm] = String(start || "").split(":").map(Number);
+  const [eh, em] = String(end || "").split(":").map(Number);
+  if ([sh, sm, eh, em].some((n) => Number.isNaN(n))) return "";
+  const mins = (eh * 60 + em) - (sh * 60 + sm);
+  if (mins <= 0) return "";
+  const hrs = mins / 60;
+  return `${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)}h`;
+}
+
 async function rosterView() {
   const data = await api("/api/roster");
   const manage = state.session.user.role !== "staff";
-  app.innerHTML = shell(t("nav.roster"), `<div class="panel"><table class="table"><thead><tr><th>${esc(t("roster.date"))}</th><th>${esc(t("roster.time"))}</th><th>${esc(t("common.status"))}</th><th></th></tr></thead><tbody>${data.shifts.map((shift) => `<tr><td><span class="who">${manage && shift.staff_id ? brandKit().face(shift.staff_id) : ""}${esc(formatDay(shift.shift_date))}</span></td><td>${esc(shift.start_time)}–${esc(shift.end_time)}</td><td>${pill(shift.status)}</td><td>${shift.status==="draft" && manage ? `<button class="button" type="button" data-publish="${shift.id}">${esc(t("roster.publish"))}</button>` : ""}</td></tr>`).join("")}</tbody></table>
-    <form id="clock-form" class="row-actions"><button class="button" name="action" value="in" type="submit">${esc(t("roster.clockIn"))}</button><button class="button ghost" name="action" value="out" type="submit">${esc(t("roster.clockOut"))}</button><span id="clock-result"></span></form></div>`);
+  const shifts = data.shifts || [];
+  const staff = data.staff || [];
+  const clocked = data.clocked_in || null;
+  const publishedCount = shifts.filter((s) => s.status === "published").length;
+  const draftCount = shifts.filter((s) => s.status === "draft").length;
+  const staffCount = staff.length || new Set(shifts.map((s) => s.staff_id).filter(Boolean)).size;
+
+  const headActions = manage
+    ? `${draftCount ? `<button class="button secondary" type="button" id="publish-all-shifts">${icon("check")}<span>${esc(t("roster.publishAll"))} (${draftCount})</span></button>` : ""}<button class="button magic" type="button" id="add-shift-btn">${icon("plus")}<span>${esc(t("roster.addShift"))}</span></button>`
+    : "";
+
+  const clockedTime = clocked?.clock_in ? new Intl.DateTimeFormat(i18n.locale(), {timeStyle: "short", timeZone: activeZone()}).format(new Date(clocked.clock_in)) : "";
+  const clockBanner = `<section class="clock-banner ${clocked ? "is-in" : ""}">
+    <div class="clock-meta"><span class="clock-dot" aria-hidden="true"></span><div><h2>${esc(clocked ? t("roster.clockedIn") : t("roster.clockedOut"))}</h2><p>${esc(clocked ? t("roster.clockedSince", {time: clockedTime}) : t("roster.clockHint"))}</p></div></div>
+    <form id="clock-form" class="clock-actions">
+      <button class="button ${clocked ? "secondary" : "magic"}" name="action" value="in" type="submit" ${clocked ? "disabled" : ""}>${icon("play")}<span>${esc(t("roster.clockIn"))}</span></button>
+      <button class="button ${clocked ? "danger" : "ghost"}" name="action" value="out" type="submit" ${!clocked ? "disabled" : ""}>${icon("clock")}<span>${esc(t("roster.clockOut"))}</span></button>
+      <span id="clock-result" class="micro" role="status"></span>
+    </form>
+  </section>`;
+
+  const kpis = `<div class="kpi-row">
+    ${metricCard({label: t("roster.totalShifts"), value: shifts.length, icon: "schedule"}, 0)}
+    ${metricCard({label: t("status.published"), value: publishedCount, icon: "check"}, 1)}
+    ${metricCard({label: t("finance.drafts"), value: draftCount, icon: "notes", alert: draftCount > 0}, 2)}
+    ${metricCard({label: t("roster.teamCount"), value: staffCount, icon: "people"}, 3)}
+  </div>`;
+
+  const byDate = new Map();
+  shifts.forEach((s) => {
+    const key = s.shift_date || "";
+    if (!byDate.has(key)) byDate.set(key, []);
+    byDate.get(key).push(s);
+  });
+
+  const dayCards = [...byDate.entries()].map(([date, list]) => {
+    const rows = list.map((shift) => {
+      const fullName = `${shift.staff_first_name || ""} ${shift.staff_last_name || ""}`.trim() || `#${shift.staff_id || ""}`;
+      const dur = shiftHours(shift.start_time, shift.end_time);
+      const roleTag = shift.staff_role ? (i18n.has(`role.${shift.staff_role}`) ? t(`role.${shift.staff_role}`) : shift.staff_role) : "";
+      const avatar = manage && shift.staff_id
+        ? (brandKit().face(shift.staff_id) || `<span class="avatar sm" data-tone="${(Number(shift.staff_id) || 0) % 6}">${esc(initials(shift.staff_first_name, shift.staff_last_name))}</span>`)
+        : `<span class="avatar sm" data-tone="${(Number(shift.staff_id) || 0) % 6}">${esc(initials(shift.staff_first_name || state.session.user.first_name, shift.staff_last_name || state.session.user.last_name))}</span>`;
+      return `<div class="shift-row" data-shift-status="${esc(shift.status)}" data-row-text="${esc(`${fullName} ${date} ${shift.status} ${shift.start_time}`.toLowerCase())}">
+        <div class="shift-staff">${avatar}<div class="shift-staff-info"><b>${esc(fullName)}</b>${roleTag ? `<small>${esc(roleTag)}</small>` : ""}</div></div>
+        <div class="shift-time"><span>${esc(shift.start_time)} – ${esc(shift.end_time)}</span>${dur ? `<span class="shift-dur">${esc(dur)}</span>` : ""}</div>
+        <div>${pill(shift.status)}</div>
+        <div class="shift-actions">${shift.status === "draft" && manage ? `<button class="button sm" type="button" data-publish="${shift.id}">${esc(t("roster.publish"))}</button>` : ""}</div>
+      </div>`;
+    }).join("");
+    return `<article class="roster-day" data-day-card><div class="roster-day-head"><span class="roster-day-title">${icon("schedule")}<span>${esc(formatDay(date))}</span></span><span class="roster-day-count">${esc(numberFormat(list.length))}</span></div><div class="roster-shifts">${rows}</div></article>`;
+  }).join("");
+
+  const filterBar = `<div class="finance-bar">
+    <div class="chip-row" role="group" aria-label="${esc(t("common.status"))}">
+      <button type="button" class="chip" data-roster-filter="all" aria-pressed="true">${esc(t("common.all"))} <b>${shifts.length}</b></button>
+      <button type="button" class="chip" data-roster-filter="published" aria-pressed="false">${esc(t("status.published"))} <b>${publishedCount}</b></button>
+      <button type="button" class="chip" data-roster-filter="draft" aria-pressed="false">${esc(t("status.draft"))} <b>${draftCount}</b></button>
+    </div>
+    <label class="search-box">${icon("search")}<input type="search" id="roster-search" placeholder="${esc(t("roster.search"))}" aria-label="${esc(t("roster.search"))}"></label>
+  </div>`;
+
+  app.innerHTML = shell(t("nav.roster"), `${kpis}${clockBanner}<section class="card">${filterBar}<div class="roster-board">${dayCards || empty("roster.none")}</div></section>`, headActions);
+
+  let statusFilter = "all";
+  const applyRosterFilter = () => {
+    const q = (app.querySelector("#roster-search")?.value || "").trim().toLowerCase();
+    app.querySelectorAll("[data-day-card]").forEach((card) => {
+      let visible = 0;
+      card.querySelectorAll(".shift-row").forEach((row) => {
+        const okStatus = statusFilter === "all" || row.dataset.shiftStatus === statusFilter;
+        const okText = !q || (row.dataset.rowText || "").includes(q);
+        row.hidden = !(okStatus && okText);
+        if (!row.hidden) visible += 1;
+      });
+      card.hidden = visible === 0;
+    });
+  };
+  app.querySelectorAll("[data-roster-filter]").forEach((chip) => chip.addEventListener("click", () => {
+    playSound("tap");
+    statusFilter = chip.dataset.rosterFilter;
+    app.querySelectorAll("[data-roster-filter]").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+    applyRosterFilter();
+  }));
+  app.querySelector("#roster-search")?.addEventListener("input", applyRosterFilter);
+
   app.querySelector("#clock-form").addEventListener("click", async (event) => {
     const button = event.target.closest("button");
-    if (!button) return;
+    if (!button || button.disabled) return;
     event.preventDefault();
-    try { const result = await api("/api/clock", {method:"POST", body: JSON.stringify({action: button.value})}); document.querySelector("#clock-result").textContent = result.status; }
-    catch (err) { document.querySelector("#clock-result").textContent = err.message; }
+    try {
+      await api("/api/clock", {method:"POST", body: JSON.stringify({action: button.value})});
+      playSound(button.value === "in" ? "clockIn" : "clockOut");
+      toast(button.value === "in" ? t("roster.clockedIn") : t("roster.clockedOut"), "good");
+      render();
+    } catch (err) {
+      playSound("error");
+      toast(err.message, "bad");
+    }
   });
-  app.querySelectorAll("[data-publish]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/roster/${button.dataset.publish}/publish`, {method:"POST", body:"{}"}); render(); }));
+  app.querySelectorAll("[data-publish]").forEach((button) => button.addEventListener("click", async () => {
+    await api(`/api/roster/${button.dataset.publish}/publish`, {method:"POST", body:"{}"});
+    playSound("success");
+    toast(t("roster.publishedToast"), "good");
+    render();
+  }));
+  app.querySelector("#publish-all-shifts")?.addEventListener("click", async () => {
+    const drafts = shifts.filter((s) => s.status === "draft");
+    for (const s of drafts) await api(`/api/roster/${s.id}/publish`, {method:"POST", body:"{}"});
+    playSound("success");
+    toast(t("roster.publishedToast"), "good");
+    render();
+  });
+  app.querySelector("#add-shift-btn")?.addEventListener("click", () => {
+    playSound("tap");
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const staffOpts = staff.map((u) => `<option value="${u.id}">${esc(`${u.first_name} ${u.last_name}`.trim())} (${esc(u.role)})</option>`).join("");
+    openDialog(`<h2>${esc(t("roster.addShift"))}</h2>
+      <label class="field">${esc(t("roster.staffMember"))}<select class="input" name="staff_id" required>${staffOpts}</select></label>
+      <label class="field">${esc(t("roster.date"))}<input class="input" name="shift_date" type="date" value="${todayIso}" required></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("roster.startTime"))}<input class="input" name="start_time" type="time" value="09:00" required></label>
+        <label class="field">${esc(t("roster.endTime"))}<input class="input" name="end_time" type="time" value="17:00" required></label>
+      </div>`,
+    async (f) => {
+      await api("/api/roster", {method: "POST", body: JSON.stringify({
+        staff_id: Number(f.get("staff_id")),
+        shift_date: f.get("shift_date"),
+        start_time: f.get("start_time"),
+        end_time: f.get("end_time"),
+      })});
+      playSound("success");
+      toast(t("roster.shiftAdded"), "good");
+    });
+  });
 }
 
 async function attendanceView() {
@@ -1216,32 +1446,56 @@ async function financeView() {
   const summary = data.summary || {};
   const taxOn = taxCfg.tax_registered && taxCfg.tax_rate_bp > 0;
   const clientName = (row) => `${row.client_first_name || ""} ${row.client_last_name || ""}`.trim();
-  const rows = data.invoices.map((invoice) => {
+  const invoices = data.invoices || [];
+  const countBy = (st) => invoices.filter((r) => r.payment_status === st).length;
+  const openCount = invoices.filter((r) => ["unpaid", "partial", "overdue"].includes(r.payment_status)).length;
+  const rows = invoices.map((invoice) => {
     const status = invoice.payment_status;
     const actions = [
       `<a class="button sm ghost" href="/invoices/${invoice.id}/print" target="_blank" rel="noopener">${icon("eye")}${esc(t("invoice.view"))}</a>`,
+      status === "draft" ? `<button class="button sm" type="button" data-approve-invoice="${invoice.id}">${esc(t("finance.approve"))}</button>` : "",
+      invoice.status === "approved" && status !== "void" ? `<button class="button sm" type="button" data-send-invoice="${invoice.id}">${esc(t("finance.send"))}</button>` : "",
+      ["unpaid", "partial", "overdue"].includes(status) ? `<button class="button sm secondary" type="button" data-pay="${invoice.id}">${esc(t("payments.record"))}</button>` : "",
       ["paid", "partial", "part_refunded", "overdue", "unpaid"].includes(status) && (invoice.paid_cents || 0) > 0 ? `<button class="button sm ghost" type="button" data-refund-invoice="${invoice.id}">${icon("refunds")}${esc(t("refunds.refund"))}</button>` : "",
-      status === "draft" ? `<button class="button" type="button" data-approve-invoice="${invoice.id}">${esc(t("finance.approve"))}</button>` : "",
-      invoice.status === "approved" && status !== "void" ? `<button class="button" type="button" data-send-invoice="${invoice.id}">${esc(t("finance.send"))}</button>` : "",
-      ["unpaid", "partial", "overdue"].includes(status) ? `<button class="button secondary" type="button" data-pay="${invoice.id}">${esc(t("payments.record"))}</button>` : "",
-      data.payments_enabled && status !== "void" ? `<button class="button ghost" type="button" data-pay-link="${invoice.id}">${esc(t("finance.attach"))}</button>` : "",
-      status !== "void" && !invoice.paid_cents ? `<button class="button ghost danger" type="button" data-void="${invoice.id}">${esc(t("invoice.void"))}</button>` : "",
+      data.payments_enabled && status !== "void" ? `<button class="button sm ghost" type="button" data-pay-link="${invoice.id}">${esc(t("finance.attach"))}</button>` : "",
+      status !== "void" && !invoice.paid_cents ? `<button class="button sm ghost danger" type="button" data-void="${invoice.id}">${esc(t("invoice.void"))}</button>` : "",
     ].join("");
-    return `<tr data-row-text="${esc(`${invoice.number || ""} ${clientName(invoice)} ${invoice.description}`.toLowerCase())}"><td data-sort="${esc(invoice.number || "")}"><strong class="mono">${esc(invoice.number || t("invoice.noNumber"))}</strong><span class="micro">${esc(invoice.description)}</span></td><td><span class="who"><span class="avatar sm" data-uid="${Number(invoice.family_id) || ""}" data-tone="${(Number(invoice.family_id) || 0) % 6}">${esc(initials(invoice.client_first_name, invoice.client_last_name))}</span>${esc(clientName(invoice))}</span></td><td class="num" data-sort="${invoice.amount_cents}">${cash(invoice.amount_cents)}</td><td class="num" data-sort="${invoice.balance_cents}">${cash(invoice.balance_cents)}</td><td>${pill(status)}</td><td data-sort="${esc(invoice.due_date || "")}">${esc(invoice.due_date ? formatDay(invoice.due_date) : "—")}</td><td class="row-actions">${actions}</td></tr>`;
+    return `<tr data-inv-status="${esc(status)}" data-row-text="${esc(`${invoice.number || ""} ${clientName(invoice)} ${invoice.description} ${status}`.toLowerCase())}"><td data-sort="${esc(invoice.number || "")}"><strong class="inv-num">${esc(invoice.number || t("invoice.noNumber"))}</strong><span class="inv-desc">${esc(invoice.description)}</span></td><td><span class="who"><span class="avatar sm" data-uid="${Number(invoice.family_id) || ""}" data-tone="${(Number(invoice.family_id) || 0) % 6}">${esc(initials(invoice.client_first_name, invoice.client_last_name))}</span>${esc(clientName(invoice))}</span></td><td class="num" data-sort="${invoice.amount_cents}">${cash(invoice.amount_cents)}</td><td class="num" data-sort="${invoice.balance_cents}">${cash(invoice.balance_cents)}</td><td>${pill(status)}</td><td data-sort="${esc(invoice.due_date || "")}">${esc(invoice.due_date ? formatDay(invoice.due_date) : "—")}</td><td class="row-actions">${actions}</td></tr>`;
   }).join("");
   const options = clients.clients.map((c) => `<option value="${c.id}">${esc(`${c.first_name} ${c.last_name}`.trim())} · ${esc(c.email)}</option>`).join("");
   const paymentRows = payments.payments.slice(0, 20).map((p) => `<tr><td>${esc(formatDay(p.received_on))}</td><td>${esc(`${p.first_name || ""} ${p.last_name || ""}`.trim())}</td><td>${pill(p.kind)} ${esc(t(`status.${p.method}`))}</td><td class="num" data-sort="${p.kind === "refund" ? -p.amount_cents : p.amount_cents}">${cash(p.kind === "refund" ? -p.amount_cents : p.amount_cents)}</td><td><span class="mono">${esc(p.invoice_number || "")}</span></td><td class="row-actions"><a class="button sm ghost" href="/receipts/${p.id}/print" target="_blank" rel="noopener">${esc(t("invoice.receipt"))}</a>${p.voided_at ? pill("void") : `<button class="button sm ghost danger" type="button" data-void-payment="${p.id}">${esc(t("invoice.void"))}</button>`}</td></tr>`).join("");
-  app.innerHTML = shell(t("nav.invoices"), `<div class="kpi-row">${metricCard({label: t("home.outstanding"), value: summary.outstanding_cents, kind: "money", icon: "wallet"}, 0)}${metricCard({label: t("home.overdue"), value: summary.overdue_cents, kind: "money", alert: summary.overdue_cents > 0}, 1)}${metricCard({label: t("home.receivedMonth"), value: summary.received_month_cents, kind: "money", icon: "trend"}, 2)}${metricCard({label: t("finance.drafts"), value: data.invoices.filter((row) => row.payment_status === "draft").length, icon: "finance"}, 3)}</div>
-    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("nav.invoices"))}</h2><div class="head-tools"><label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("finance.search"))}" aria-label="${esc(t("finance.search"))}"></label><a class="button magic" href="#invoice-form">${icon("plus")}${esc(t("finance.newInvoice"))}</a></div></div><p class="micro status-line">${esc(taxOn ? t("finance.taxOn", {tax: taxCfg.tax_label, number: taxCfg.business_number ? `${taxCfg.business_number_label || ""} ${taxCfg.business_number}`.trim() : "—"}) : t("finance.taxOff"))} ${esc(state.config.xero_enabled ? t("finance.on") : t("finance.off"))}</p>
-    <table class="table sortable"><thead><tr><th>${esc(t("invoice.number"))}</th><th>${esc(label("family"))}</th><th class="num">${esc(t("invoice.total"))}</th><th class="num">${esc(t("invoice.balance"))}</th><th>${esc(t("common.status"))}</th><th>${esc(t("invoice.due"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="7">${empty("finance.none")}</td></tr>`}</tbody></table></section>
+  const headActions = `<a class="button magic" href="#invoice-form">${icon("plus")}<span>${esc(t("finance.newInvoice"))}</span></a>`;
+  const statusChips = `<div class="finance-bar">
+    <div class="chip-row" role="group" aria-label="${esc(t("common.status"))}">
+      <button type="button" class="chip" data-inv-filter="all" aria-pressed="true">${esc(t("common.all"))} <b>${invoices.length}</b></button>
+      <button type="button" class="chip" data-inv-filter="open" aria-pressed="false">${esc(t("status.unpaid"))} <b>${openCount}</b></button>
+      <button type="button" class="chip" data-inv-filter="overdue" aria-pressed="false">${esc(t("status.overdue"))} <b>${countBy("overdue")}</b></button>
+      <button type="button" class="chip" data-inv-filter="paid" aria-pressed="false">${esc(t("status.paid"))} <b>${countBy("paid")}</b></button>
+      <button type="button" class="chip" data-inv-filter="draft" aria-pressed="false">${esc(t("status.draft"))} <b>${countBy("draft")}</b></button>
+    </div>
+    <label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("finance.search"))}" aria-label="${esc(t("finance.search"))}"></label>
+  </div>`;
+  app.innerHTML = shell(t("nav.invoices"), `<div class="kpi-row">${metricCard({label: t("home.outstanding"), value: summary.outstanding_cents, kind: "money", icon: "wallet"}, 0)}${metricCard({label: t("home.overdue"), value: summary.overdue_cents, kind: "money", alert: summary.overdue_cents > 0}, 1)}${metricCard({label: t("home.receivedMonth"), value: summary.received_month_cents, kind: "money", icon: "trend"}, 2)}${metricCard({label: t("finance.drafts"), value: countBy("draft"), icon: "finance"}, 3)}</div>
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("nav.invoices"))} <span class="count">${esc(numberFormat(invoices.length))}</span></h2><p class="micro">${esc(taxOn ? t("finance.taxOn", {tax: taxCfg.tax_label, number: taxCfg.business_number ? `${taxCfg.business_number_label || ""} ${taxCfg.business_number}`.trim() : "—"}) : t("finance.taxOff"))}</p></div>${statusChips}
+    <div class="table-wrap"><table class="table sortable" id="invoices-table"><thead><tr><th>${esc(t("invoice.number"))}</th><th>${esc(label("family"))}</th><th class="num">${esc(t("invoice.total"))}</th><th class="num">${esc(t("invoice.balance"))}</th><th>${esc(t("common.status"))}</th><th>${esc(t("invoice.due"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="7">${empty("finance.none")}</td></tr>`}</tbody></table></div></section>
     <form id="invoice-form" class="card form-card"><div class="card-head"><h2><span class="card-icon">${icon("plus")}</span>${esc(t("finance.newInvoice"))}</h2></div>
       <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${options}</select></label>
       <div class="line-grid" id="lines">${lineRow(0, taxOn, taxCfg.tax_label)}</div>
-      <div class="row-actions"><button class="button ghost" type="button" id="add-line">${esc(t("invoice.addLine"))}</button></div>
+      <div class="row-actions"><button class="button secondary sm" type="button" id="add-line">${icon("plus")}${esc(t("invoice.addLine"))}</button></div>
       <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="notes" maxlength="1000"></textarea></label>
-      <p class="preview-total" id="invoice-preview" aria-live="polite"></p>
-      <p class="error" id="invoice-error" role="alert"></p><button class="button" type="submit">${esc(t("finance.draft"))}</button></form>
-    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("wallet")}</span>${esc(t("payments.recent"))}</h2></div><table class="table sortable"><thead><tr><th>${esc(t("payments.date"))}</th><th>${esc(label("family"))}</th><th>${esc(t("invoice.method"))}</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("invoice.number"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${paymentRows || `<tr><td colspan="6">${empty("payments.none")}</td></tr>`}</tbody></table></section>`);
+      <p class="inv-composer-summary" id="invoice-preview" aria-live="polite"></p>
+      <p class="error" id="invoice-error" role="alert"></p><button class="button magic" type="submit">${esc(t("finance.draft"))}</button></form>
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("wallet")}</span>${esc(t("payments.recent"))}</h2></div><div class="table-wrap"><table class="table sortable"><thead><tr><th>${esc(t("payments.date"))}</th><th>${esc(label("family"))}</th><th>${esc(t("invoice.method"))}</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("invoice.number"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${paymentRows || `<tr><td colspan="6">${empty("payments.none")}</td></tr>`}</tbody></table></div></section>`, headActions);
+  app.querySelectorAll("[data-inv-filter]").forEach((chip) => chip.addEventListener("click", () => {
+    playSound("tap");
+    const want = chip.dataset.invFilter;
+    app.querySelectorAll("[data-inv-filter]").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+    app.querySelectorAll("#invoices-table tbody tr[data-inv-status]").forEach((row) => {
+      const st = row.dataset.invStatus;
+      const show = want === "all" || (want === "open" ? ["unpaid", "partial", "overdue"].includes(st) : st === want);
+      row.hidden = !show;
+    });
+  }));
   const form = app.querySelector("#invoice-form");
   const lines = form.querySelector("#lines");
   const rate = taxOn ? taxCfg.tax_rate_bp / 10000 : 0;
@@ -1265,15 +1519,15 @@ async function financeView() {
     const body = {family_id: Number(form.family_id.value), notes: form.notes.value, lines: [...lines.querySelectorAll(".line-row")].map((row) => ({
       description: row.querySelector("[name=desc]").value, quantity: Number(row.querySelector("[name=qty]").value) || 1,
       unit_cents: toCents(row.querySelector("[name=unit]").value), taxable: row.querySelector("[name=taxable]") ? row.querySelector("[name=taxable]").checked : true}))};
-    try { await api("/api/invoices", {method: "POST", body: JSON.stringify(body)}); render(); }
-    catch (err) { form.querySelector("#invoice-error").textContent = err.message; }
+    try { await api("/api/invoices", {method: "POST", body: JSON.stringify(body)}); playSound("success"); render(); }
+    catch (err) { playSound("error"); form.querySelector("#invoice-error").textContent = err.message; }
   });
   const byId = Object.fromEntries(data.invoices.map((row) => [String(row.id), row]));
   const act = (selector, handler) => app.querySelectorAll(selector).forEach((button) => button.addEventListener("click", async () => {
-    try { await handler(button); } catch (err) { toast(err.message, "bad"); }
+    try { await handler(button); } catch (err) { playSound("error"); toast(err.message, "bad"); }
   }));
-  act("[data-approve-invoice]", async (b) => { await api(`/api/invoices/${b.dataset.approveInvoice}/approve`, {method: "POST", body: "{}"}); render(); });
-  act("[data-send-invoice]", async (b) => { const r = await api(`/api/invoices/${b.dataset.sendInvoice}/send`, {method: "POST", body: "{}"}); toast(r.delivery || t("invoice.done"), "good"); render(); });
+  act("[data-approve-invoice]", async (b) => { await api(`/api/invoices/${b.dataset.approveInvoice}/approve`, {method: "POST", body: "{}"}); playSound("success"); render(); });
+  act("[data-send-invoice]", async (b) => { const r = await api(`/api/invoices/${b.dataset.sendInvoice}/send`, {method: "POST", body: "{}"}); playSound("success"); toast(r.delivery || t("invoice.done"), "good"); render(); });
   act("[data-void]", async (b) => { if (!window.confirm(t("invoice.voidConfirm"))) return; await api(`/api/invoices/${b.dataset.void}/void`, {method: "POST", body: "{}"}); render(); });
   act("[data-void-payment]", async (b) => { if (!window.confirm(t("payments.voidConfirm"))) return; await api(`/api/payments/${b.dataset.voidPayment}/void`, {method: "POST", body: "{}"}); render(); });
   act("[data-pay]", async (b) => paymentDialog(byId[b.dataset.pay]));
@@ -1283,6 +1537,187 @@ async function financeView() {
     const note = window.prompt(t("finance.prompt"));
     if (note === null) return;
     await api(`/api/invoices/${b.dataset.payLink}/payment-link`, {method: "POST", body: JSON.stringify({note})}); render();
+  });
+}
+
+async function treasuryView() {
+  const data = await api("/api/treasury");
+  const s = data.summary || {};
+  const txs = data.transactions || [];
+  const kindLabels = {
+    deposit: t("treasury.kindDeposit"),
+    withdrawal: t("treasury.kindWithdrawal"),
+    tax_reserve: t("treasury.kindTaxReserve"),
+    transfer: t("treasury.kindTransfer"),
+  };
+  const countBy = (k) => txs.filter((r) => r.kind === k).length;
+  const openTxModal = (presetKind = "deposit") => {
+    playSound("tap");
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const kindOpts = [
+      ["deposit", t("treasury.kindDeposit")],
+      ...(data.can_withdraw ? [["withdrawal", t("treasury.kindWithdrawal")]] : []),
+      ["tax_reserve", t("treasury.kindTaxReserve")],
+      ["transfer", t("treasury.kindTransfer")],
+    ].map(([k, lbl]) => `<option value="${k}" ${k === presetKind ? "selected" : ""}>${esc(lbl)}</option>`).join("");
+    const methods = ["bank", "cash", "card", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+    openDialog(`<h2>${esc(t("treasury.recordTitle"))}</h2>
+      <p class="micro">${esc(t("treasury.recordHint"))}</p>
+      <label class="field">${esc(t("treasury.type"))}<select class="input" name="kind" required>${kindOpts}</select></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" placeholder="0.00" required></label>
+        <label class="field">${esc(t("roster.date"))}<input class="input" name="occurred_on" type="date" value="${todayIso}" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("treasury.account"))}<input class="input" name="account_name" value="Business Operating" maxlength="80" required></label>
+        <label class="field">${esc(t("invoice.method"))}<select class="input" name="method">${methods}</select></label>
+      </div>
+      <label class="field">${esc(t("invoice.referenceLabel"))}<input class="input" name="reference" maxlength="120" placeholder="e.g. Owner draw, BAS reserve"></label>
+      <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="note" maxlength="400"></textarea></label>`,
+    async (f) => {
+      await api("/api/treasury", {method: "POST", body: JSON.stringify({
+        kind: f.get("kind"),
+        amount_cents: toCents(f.get("amount")),
+        occurred_on: f.get("occurred_on"),
+        account_name: f.get("account_name") || "Business Operating",
+        method: f.get("method") || "bank",
+        reference: f.get("reference") || "",
+        note: f.get("note") || "",
+      })});
+      playSound("success");
+      toast(t("treasury.saved"), "good");
+    });
+  };
+
+  const headActions = `<a class="button secondary" href="/reports/accountant-pack/print" target="_blank" rel="noopener">${icon("finance")}<span>${esc(t("treasury.accountantPack"))}</span></a>
+    <a class="button secondary" href="/api/treasury/csv" download>${esc(t("export.csv"))}</a>
+    <button class="button magic" type="button" id="treasury-new">${icon("plus")}<span>${esc(t("treasury.recordBtn"))}</span></button>`;
+
+  const kpis = `<div class="kpi-strip">
+    ${metricCard({label: t("treasury.safeHome"), value: s.safe_to_withdraw_cents || 0, kind: "money", icon: "shield"}, 0, "is-safe", "", t("treasury.safeSub"))}
+    ${metricCard({label: t("treasury.netCash"), value: s.net_business_cash_cents || 0, kind: "money", icon: "wallet"}, 1, "", "", t("treasury.netCashSub"))}
+    ${metricCard({label: t("treasury.drawings"), value: s.withdrawals_cents || 0, kind: "money", icon: "treasury"}, 2, "", "", `${t("treasury.depositsIn")}: ${money(s.deposits_cents || 0)}`)}
+    ${metricCard({label: t("treasury.taxReserve"), value: s.tax_reserved_cents || 0, kind: "money", icon: "trend"}, 3, "", "", `${t("treasury.estTax")}: ${money(s.estimated_tax_owed_cents || 0)}`)}
+  </div>`;
+
+  const quickBar = `<section class="treasury-actions">
+    <button type="button" class="treasury-act" data-tx-preset="deposit"><span class="ta-icon good">${icon("plus")}</span><span><b>${esc(t("treasury.actDeposit"))}</b><small>${esc(t("treasury.actDepositSub"))}</small></span></button>
+    ${data.can_withdraw ? `<button type="button" class="treasury-act" data-tx-preset="withdrawal"><span class="ta-icon is-out">${icon("wallet")}</span><span><b>${esc(t("treasury.actWithdraw"))}</b><small>${esc(t("treasury.actWithdrawSub"))}</small></span></button>` : ""}
+    <button type="button" class="treasury-act" data-tx-preset="tax_reserve"><span class="ta-icon info">${icon("shield")}</span><span><b>${esc(t("treasury.actTax"))}</b><small>${esc(t("treasury.actTaxSub"))}</small></span></button>
+    <button type="button" class="treasury-act" data-tx-preset="transfer"><span class="ta-icon">${icon("arrow")}</span><span><b>${esc(t("treasury.actTransfer"))}</b><small>${esc(t("treasury.actTransferSub"))}</small></span></button>
+  </section>`;
+
+  const rows = txs.map((tx) => {
+    const sign = tx.kind === "withdrawal" ? "−" : (tx.kind === "deposit" ? "+" : "");
+    const amtClass = tx.kind === "withdrawal" ? "tx-out" : (tx.kind === "deposit" ? "tx-in" : "");
+    return `<tr data-tx-kind="${esc(tx.kind)}" data-row-text="${esc(`${kindLabels[tx.kind] || tx.kind} ${tx.account_name} ${tx.reference} ${tx.note}`.toLowerCase())}">
+      <td data-sort="${esc(tx.occurred_on)}">${esc(formatDay(tx.occurred_on))}</td>
+      <td><span class="pill" data-status="${tx.kind === "deposit" ? "paid" : (tx.kind === "withdrawal" ? "overdue" : "confirmed")}">${esc(kindLabels[tx.kind] || tx.kind)}</span></td>
+      <td><strong>${esc(tx.account_name)}</strong>${tx.reference || tx.note ? `<span class="micro">${esc([tx.reference, tx.note].filter(Boolean).join(" · "))}</span>` : ""}</td>
+      <td>${esc(t(`status.${tx.method}`))}</td>
+      <td class="num ${amtClass}" data-sort="${tx.amount_cents}">${sign}${cash(tx.amount_cents)}</td>
+      <td class="row-actions"><a class="button sm ghost" href="/api/treasury/${tx.id}/receipt" target="_blank" rel="noopener">${icon("eye")}${esc(t("invoice.receipt"))}</a>${data.can_withdraw ? `<button class="button sm ghost danger" type="button" data-void-tx="${tx.id}">${esc(t("invoice.void"))}</button>` : ""}</td>
+    </tr>`;
+  }).join("");
+
+  const filterBar = `<div class="finance-bar">
+    <div class="chip-row" role="group" aria-label="${esc(t("treasury.type"))}">
+      <button type="button" class="chip" data-tx-filter="all" aria-pressed="true">${esc(t("common.all"))} <b>${txs.length}</b></button>
+      <button type="button" class="chip" data-tx-filter="deposit" aria-pressed="false">${esc(t("treasury.kindDeposit"))} <b>${countBy("deposit")}</b></button>
+      <button type="button" class="chip" data-tx-filter="withdrawal" aria-pressed="false">${esc(t("treasury.kindWithdrawal"))} <b>${countBy("withdrawal")}</b></button>
+      <button type="button" class="chip" data-tx-filter="tax_reserve" aria-pressed="false">${esc(t("treasury.kindTaxReserve"))} <b>${countBy("tax_reserve")}</b></button>
+      <button type="button" class="chip" data-tx-filter="transfer" aria-pressed="false">${esc(t("treasury.kindTransfer"))} <b>${countBy("transfer")}</b></button>
+    </div>
+    <label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("treasury.search"))}" aria-label="${esc(t("treasury.search"))}"></label>
+  </div>`;
+
+  app.innerHTML = shell(t("nav.treasury"), `${kpis}${quickBar}
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("treasury")}</span>${esc(t("treasury.ledgerTitle"))} <span class="count">${esc(numberFormat(txs.length))}</span></h2></div>${filterBar}
+    <div class="table-wrap"><table class="table sortable" id="treasury-table"><thead><tr><th>${esc(t("roster.date"))}</th><th>${esc(t("treasury.type"))}</th><th>${esc(t("treasury.account"))}</th><th>${esc(t("invoice.method"))}</th><th class="num">${esc(t("finance.amount"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="6">${empty("treasury.none")}</td></tr>`}</tbody></table></div></section>`, headActions);
+
+  app.querySelector("#treasury-new")?.addEventListener("click", () => openTxModal("deposit"));
+  app.querySelectorAll("[data-tx-preset]").forEach((btn) => btn.addEventListener("click", () => openTxModal(btn.dataset.txPreset)));
+  app.querySelectorAll("[data-tx-filter]").forEach((chip) => chip.addEventListener("click", () => {
+    playSound("tap");
+    const want = chip.dataset.txFilter;
+    app.querySelectorAll("[data-tx-filter]").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+    app.querySelectorAll("#treasury-table tbody tr[data-tx-kind]").forEach((row) => {
+      row.hidden = want !== "all" && row.dataset.txKind !== want;
+    });
+  }));
+  app.querySelectorAll("[data-void-tx]").forEach((btn) => btn.addEventListener("click", async () => {
+    if (!window.confirm(t("treasury.voidConfirm"))) return;
+    await api(`/api/treasury/${btn.dataset.voidTx}`, {method: "DELETE"});
+    playSound("tap");
+    toast(t("treasury.voided"), "good");
+    render();
+  }));
+  bindRowFilter();
+}
+
+async function securityView() {
+  const data = await api("/api/security/overview");
+  const score = Number(data.score) || 0;
+  const gradeLabel = data.grade === "strong" ? t("security.gradeStrong") : (data.grade === "good" ? t("security.gradeGood") : t("security.gradeAttention"));
+  const checkMeta = {
+    mfa: [t("security.checkMfa"), t("security.checkMfaSub"), t("security.fixMfa")],
+    sessions: [t("security.checkSessions"), t("security.checkSessionsSub", {count: (data.sessions || []).length}), ""],
+    encryption: [t("security.checkEnc"), t("security.checkEncSub"), ""],
+    audit: [t("security.checkAudit"), t("security.checkAuditSub"), ""],
+    backups: [t("security.checkBackups"), t("security.checkBackupsSub"), t("security.fixBackups")],
+  };
+  const checkRows = (data.checks || []).map((c) => {
+    const [title, sub, fix] = checkMeta[c.id] || [c.id, "", ""];
+    return `<li class="sec-check ${c.ok ? "is-ok" : "is-warn"}">
+      <span class="sec-mark" aria-hidden="true">${icon(c.ok ? "check" : "alert")}</span>
+      <div class="sec-text"><b>${esc(title)}</b><small>${esc(sub)}</small></div>
+      ${!c.ok && c.action && fix ? `<button class="button sm secondary" type="button" data-view="${esc(c.action)}">${esc(fix)}</button>` : `<span class="pill" data-status="${c.ok ? "confirmed" : "held"}">${esc(c.ok ? t("security.ok") : t("security.needsAction"))}</span>`}
+    </li>`;
+  }).join("");
+
+  const sessions = data.sessions || [];
+  const otherCount = sessions.filter((s) => !s.current).length;
+  const sessionRows = sessions.map((s) => `<div class="sec-device">
+    <div class="sec-dev-info"><b>${esc(s.device)} ${s.current ? `<span class="pill" data-status="confirmed">${esc(t("security.thisDevice"))}</span>` : ""}</b><small>${esc(s.ip_address)} · ${esc(s.auth_method)} · ${esc(formatDay(String(s.created_at).slice(0, 10)))}</small></div>
+    ${!s.current ? `<button class="button sm ghost danger" type="button" data-revoke-session="${esc(s.id)}">${esc(t("security.signOutDevice"))}</button>` : ""}
+  </div>`).join("");
+
+  const actRows = (data.activity || []).map((ev) => `<tr><td>${esc(formatDay(String(ev.created_at).slice(0, 10)))}</td><td><span class="mono">${esc(ev.action)}</span></td><td>${esc(ev.detail || ev.entity_type || "—")}</td></tr>`).join("");
+
+  const headActions = otherCount > 0 ? `<button class="button danger" type="button" id="revoke-other-sessions">${icon("logout")}<span>${esc(t("security.signOutOthers"))} (${otherCount})</span></button>` : "";
+
+  app.innerHTML = shell(t("nav.security"), `<div class="sec-grid">
+    <section class="card sec-score-card">
+      <div class="sec-score-head">
+        <div><p class="eyebrow">${esc(t("security.scoreTitle"))}</p><h2 class="sec-score-num">${score}<span>/100</span></h2><span class="pill" data-status="${data.grade === "strong" ? "confirmed" : (data.grade === "good" ? "held" : "overdue")}">${esc(gradeLabel)}</span></div>
+        <div class="sec-shield-art">${icon("security")}</div>
+      </div>
+      <div class="sec-bar" aria-hidden="true"><i style="width:${score}%"></i></div>
+      <p class="micro">${esc(t("security.scoreHint"))}</p>
+      <ul class="sec-checks">${checkRows}</ul>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2><span class="card-icon">${icon("lock")}</span>${esc(t("security.devicesTitle"))} <span class="count">${sessions.length}</span></h2></div>
+      <p class="micro">${esc(t("security.devicesHint"))}</p>
+      <div class="sec-devices">${sessionRows || empty("security.noDevices")}</div>
+    </section>
+  </div>
+  <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("audit")}</span>${esc(t("security.activityTitle"))}</h2></div>
+    <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("audit.when"))}</th><th>${esc(t("audit.action"))}</th><th>${esc(t("audit.record"))}</th></tr></thead><tbody>${actRows || `<tr><td colspan="3">${empty("security.noActivity")}</td></tr>`}</tbody></table></div>
+  </section>`, headActions);
+
+  app.querySelectorAll("[data-revoke-session]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/security/sessions/${encodeURIComponent(btn.dataset.revokeSession)}`, {method: "DELETE"});
+    playSound("success");
+    toast(t("security.deviceSignedOut"), "good");
+    render();
+  }));
+  app.querySelector("#revoke-other-sessions")?.addEventListener("click", async () => {
+    if (!window.confirm(t("security.signOutOthersConfirm"))) return;
+    await api("/api/security/sessions/revoke-others", {method: "POST", body: "{}"});
+    playSound("success");
+    toast(t("security.othersSignedOut"), "good");
+    render();
   });
 }
 
@@ -1504,7 +1939,8 @@ document.querySelector("#account-button").addEventListener("click", (event) => {
 document.addEventListener("click", (event) => { if (!event.target.closest("#account")) closeAccount(); });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !document.querySelector("#account-menu").hidden) { closeAccount(); document.querySelector("#account-button").focus(); } });
 document.querySelector("#notify").addEventListener("click", () => go(state.notify?.view || "messages"));
-document.querySelector("#theme-toggle").addEventListener("click", () => setTheme(isLight() ? "dark" : "light"));
+document.querySelector("#theme-toggle").addEventListener("click", () => { playSound("tap"); setTheme(isLight() ? "dark" : "light"); });
+document.querySelector("#sound-toggle")?.addEventListener("click", () => { setSoundEnabled(!soundEnabled()); paintChrome(); });
 document.querySelector("#open-palette").addEventListener("click", () => palette.open());
 document.querySelector("#locale-select").addEventListener("change", (event) => {
   chooseLocale(event.target.value, state.session?.user?.time_zone || "");
