@@ -449,3 +449,24 @@ def test_redesign_assets_are_local_and_print_stays_white():
     assert "createPalette" in ui and "sparkline" in ui
     from app import documents
     assert "@media print { body { background: #fff; }" in documents.STYLE
+
+
+def test_v3_landing_booking_steps_and_bento_are_wired():
+    app_js = (ROOT / "static" / "app.js").read_text()
+    kit = (ROOT / "static" / "kit.css").read_text()
+    ui = (ROOT / "static" / "ui.js").read_text()
+    index = (ROOT / "static" / "index.html").read_text()
+    # Landing: demo picker in a dialog, show-password toggle, decorative preview hidden from screen readers.
+    for needle in ('id="demo-dialog"', "data-demo-role", "toggle-password", 'class="preview-wrap" aria-hidden="true"'):
+        assert needle in app_js
+    # Booking: three steps, a day strip, time chips and a status line for the result.
+    for needle in ("stepper", "day-strip", "time-chip", "booker-summary", "booking-result", "requestSubmit"):
+        assert needle in app_js
+    # Dashboard: bento grid, timeline and collapsible sidebar; top bar has a bell and account menu.
+    for needle in ("bento", "timeline", "data-collapse", "nav-collapsed"):
+        assert needle in app_js
+    assert 'id="notify"' in index and 'id="account-menu"' in index
+    assert "confetti" in ui and "avatarStack" in ui
+    # Motion is decorative only and the celebration is skipped for reduced motion.
+    assert "prefers-reduced-motion: reduce" in kit and ".confetti { display: none; }" in kit
+    assert "https://" not in kit

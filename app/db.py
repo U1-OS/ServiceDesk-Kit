@@ -313,6 +313,35 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id, voided_at);
 CREATE INDEX IF NOT EXISTS idx_payments_booking ON payments(booking_id, voided_at);
+CREATE TABLE IF NOT EXISTS refunds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  number TEXT NOT NULL DEFAULT '',
+  invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+  family_id INTEGER REFERENCES users(id),
+  payment_id INTEGER REFERENCES payments(id),
+  status TEXT NOT NULL CHECK (status IN ('requested','approved','refunded','declined')),
+  kind TEXT NOT NULL DEFAULT 'refund' CHECK (kind IN ('refund','return')),
+  reason TEXT NOT NULL,
+  method TEXT NOT NULL DEFAULT '',
+  amount_cents INTEGER NOT NULL,
+  tax_cents INTEGER NOT NULL DEFAULT 0,
+  lines_json TEXT NOT NULL DEFAULT '[]',
+  notes TEXT NOT NULL DEFAULT '',
+  client_note TEXT NOT NULL DEFAULT '',
+  items_returned TEXT NOT NULL DEFAULT '',
+  item_condition TEXT NOT NULL DEFAULT '',
+  restock INTEGER NOT NULL DEFAULT 0,
+  pack_id INTEGER REFERENCES credit_packs(id),
+  pack_sessions INTEGER NOT NULL DEFAULT 0,
+  requested_by INTEGER REFERENCES users(id),
+  decided_by INTEGER REFERENCES users(id),
+  decided_at TEXT,
+  issue_date TEXT NOT NULL DEFAULT '',
+  refunded_at TEXT,
+  provider_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_refunds_invoice ON refunds(invoice_id, status);
 CREATE TABLE IF NOT EXISTS calendar_feeds (
   user_id INTEGER PRIMARY KEY REFERENCES users(id),
   token_hash TEXT NOT NULL UNIQUE,
@@ -473,6 +502,7 @@ class Database:
                 if column not in conn.columns(table):
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_invoice_number ON invoices(number) WHERE number<>''")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_number ON refunds(number) WHERE number<>''")
             for version in (1, 2, 3):
                 if not conn.execute("SELECT version FROM schema_migrations WHERE version=?", (version,)).fetchone():
                     conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)", (version, now_iso()))

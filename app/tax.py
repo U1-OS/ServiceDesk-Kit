@@ -70,6 +70,8 @@ def read_settings(stored: dict, country: str, tax_label: str) -> dict:
         "payment_terms_days": _int(stored.get("payment_terms_days"), 7, 0, 365),
         "bank_details": stored.get("bank_details", ""),
         "invoice_footer": stored.get("invoice_footer", ""),
+        "invoice_accent": stored.get("invoice_accent", ""),
+        "invoice_logo": stored.get("invoice_logo", ""),
         "noshow_fee_cents": _int(stored.get("noshow_fee_cents"), 0, 0, 10_000_000),
         "late_cancel_fee_cents": _int(stored.get("late_cancel_fee_cents"), 0, 0, 10_000_000),
         "overdue_reminders": _flag(stored.get("overdue_reminders"), False),

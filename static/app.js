@@ -1,5 +1,6 @@
 import { createI18n } from "./i18n.js";
-import { icon, emptyArt, sparkline, areaChart, skeleton, createPalette } from "./ui.js";
+import { icon, emptyArt, sparkline, areaChart, skeleton, createPalette, initials, avatarStack, confetti } from "./ui.js";
+import { createDemand } from "./demand.js";
 
 const state = {config: null, session: null, view: "home"};
 const i18n = createI18n();
@@ -88,21 +89,70 @@ function setTheme(theme) {
 }
 const isLight = () => document.documentElement.dataset.theme === "light";
 
-/** Top bar buttons: theme toggle, search trigger and sign out, in the current language. */
+/** Top bar: theme toggle, search trigger, notifications and the account menu, in the current language. */
 function paintChrome() {
+  const light = isLight();
+  const toggleLabel = light ? t("theme.toDark") : t("theme.toLight");
   const toggle = document.querySelector("#theme-toggle");
-  const toggleLabel = isLight() ? t("theme.toDark") : t("theme.toLight");
-  toggle.innerHTML = icon(isLight() ? "moon" : "sun");
+  toggle.innerHTML = icon(light ? "moon" : "sun");
   toggle.setAttribute("aria-label", toggleLabel);
   toggle.title = toggleLabel;
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const trigger = document.querySelector("#open-palette");
-  trigger.hidden = !state.session;
+  const signed = Boolean(state.session);
+  trigger.hidden = !signed;
   trigger.innerHTML = `${icon("search")}<span class="label-text">${esc(t("palette.open"))}</span><kbd>${mac ? "⌘K" : "Ctrl K"}</kbd>`;
   trigger.setAttribute("aria-label", t("palette.open"));
   const signOut = document.querySelector("#sign-out");
-  signOut.innerHTML = `${icon("logout")}<span class="label-text">${esc(t("auth.signOut"))}</span>`;
-  signOut.setAttribute("aria-label", t("auth.signOut"));
+  signOut.innerHTML = `${icon("logout")}<span>${esc(t("auth.signOut"))}</span>`;
+  document.querySelector("#account-theme").innerHTML = `${icon(light ? "moon" : "sun")}<span>${esc(toggleLabel)}</span>`;
+  document.querySelector("#account").hidden = !signed;
+  document.querySelector("#notify").hidden = !signed || Boolean(state.session?.mfa_setup_required);
+  if (!signed) { closeAccount(); return; }
+  const me = state.session.user;
+  const name = [me.first_name, me.last_name].filter(Boolean).join(" ") || me.email || "";
+  const avatar = (size = "") => `<span class="avatar ${size}" data-tone="${(Number(me.id) || 0) % 6}">${esc(initials(me.first_name || me.email, me.last_name))}</span>`;
+  const button = document.querySelector("#account-button");
+  button.innerHTML = avatar();
+  button.setAttribute("aria-label", `${t("nav.profile")}: ${name}`);
+  document.querySelector("#account-head").innerHTML = `${avatar("lg")}<span><b>${esc(name)}</b><small>${esc(me.email || "")}</small><em>${esc(me.role === "family" ? label("family") : t("role." + me.role))}</em></span>`;
+  paintNotify();
+}
+
+function paintNotify() {
+  const bell = document.querySelector("#notify");
+  const count = state.notify?.count || 0;
+  const text = count ? `${t("nav.notifications")}: ${t("nav.attention", {count})}` : t("nav.notifications");
+  bell.innerHTML = `${icon("bell")}${count ? `<span class="badge-dot">${count > 9 ? "9+" : esc(numberFormat(count))}</span>` : ""}`;
+  bell.setAttribute("aria-label", text);
+  bell.title = text;
+}
+
+/** Turn dashboard metrics into a bell count and the page that clears it. */
+function noteMetrics(metrics = []) {
+  const role = state.session?.user?.role;
+  const value = (index) => Number(metrics[index]?.value) || 0;
+  if (role === "owner" || role === "manager") {
+    const enquiries = value(7), held = value(6), overdue = value(1) > 0 ? 1 : 0, refunds = value(8);
+    state.notify = {count: enquiries + held + overdue + refunds, view: enquiries ? "enquiries" : held ? "notices" : refunds ? "refunds" : "finance", at: Date.now()};
+  } else if (role === "family") {
+    state.notify = {count: value(3) > 0 ? 1 : 0, view: "finance", at: Date.now()};
+  } else {
+    state.notify = {count: value(2), view: "attendance", at: Date.now()};
+  }
+  paintNotify();
+}
+async function refreshNotify() {
+  if (!state.session || state.session.mfa_setup_required) return;
+  if (state.notify && Date.now() - state.notify.at < 60000) return paintNotify();
+  try { noteMetrics((await api("/api/dashboard")).metrics); } catch (_) { /* the bell just stays quiet */ }
+}
+
+function closeAccount() {
+  const menu = document.querySelector("#account-menu");
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  document.querySelector("#account-button").setAttribute("aria-expanded", "false");
 }
 
 function navItems() {
@@ -113,10 +163,14 @@ function navItems() {
   items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
   if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
   if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")]);
-  if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["audit", t("nav.audit")]);
+  if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["refunds", t("nav.refunds")], ["settings", t("nav.settings")], ["audit", t("nav.audit")]);
+  items.push(...demand().nav(role));
   if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", t("nav.mfa")]);
   return items;
 }
+// Customer-demand views (billing, quotes, vouchers, reports, wallet) live in demand.js and borrow these helpers.
+let demandModule = null;
+const demand = () => demandModule ||= createDemand({api, shell, esc, t, money, cash, pill, empty, icon, formatDay, state, go, render: () => render(), app, numberFormat, areaChart, isManager, label, celebrate: () => document.body.insertAdjacentHTML("beforeend", `<div class="confetti-host" aria-hidden="true">${confetti()}</div>`)});
 // The four destinations that sit on the phone tab bar; everything else is one tap away under More.
 const TAB_BAR = {owner: ["home", "schedule", "enrolments", "finance"], manager: ["home", "schedule", "enrolments", "finance"], staff: ["home", "schedule", "roster", "attendance"], family: ["home", "enrolments", "finance", "messages"]};
 
@@ -138,46 +192,162 @@ function heroTitle(text) {
   const value = String(text || "").trim();
   const cut = value.search(/[.!?。！？]\s*\S/);
   if (cut < 0) return `<span class="gradient-text">${esc(value)}</span>`;
-  return `${esc(value.slice(0, cut + 1))} <span class="gradient-text">${esc(value.slice(cut + 1).trim())}</span>`;
+  return `<span class="h-line">${esc(value.slice(0, cut + 1))}</span> <span class="gradient-text">${esc(value.slice(cut + 1).trim())}</span>`;
+}
+
+let fieldId = 0;
+/** Floating-label field with an optional leading icon and trailing button. */
+function floatField({name, text, type = "text", art = "", auto = "", required = false, extra = "", area = false, trail = ""}) {
+  const id = `f-${name}-${fieldId += 1}`;
+  const control = area
+    ? `<textarea class="textarea" id="${id}" name="${name}" placeholder=" " ${required ? "required" : ""} ${extra}></textarea>`
+    : `<input class="input" id="${id}" name="${name}" type="${type}" placeholder=" " ${auto ? `autocomplete="${auto}"` : ""} ${required ? "required" : ""} ${extra}>`;
+  return `<div class="float ${art ? "" : "no-icon"} ${trail ? "has-trail" : ""}">${art ? `<span class="lead">${icon(art)}</span>` : ""}${control}<label for="${id}">${esc(text)}</label>${trail}</div>`;
+}
+
+/** Decorative, aria-hidden live mock of the owner dashboard for the landing page. */
+function productPreview() {
+  const weeks = [32, 41, 38, 52, 47, 58, 55, 69, 64, 78, 74, 91].map((value) => value * 1000);
+  const short = new Intl.DateTimeFormat(i18n.locale(), {day: "numeric", month: "short", timeZone: "UTC"});
+  const labels = weeks.map((_, index) => esc(short.format(new Date(Date.UTC(2026, 8, 7 + index * 7)))));
+  const side = [["home", t("nav.home")], ["people", label("participant_plural")], ["schedule", t("nav.schedule")], ["enrolments", t("nav.bookings")], ["finance", t("nav.invoices")], ["settings", t("nav.settings")]]
+    .map(([id, name], index) => `<span class="pv-nav ${index === 0 ? "on" : ""}">${icon(id)}<span>${esc(name)}</span></span>`).join("");
+  const kpi = (art, name, value, extra = "") => `<div class="pv-kpi"><span class="pv-kpi-top"><i>${icon(art)}</i>${esc(name)}</span><b>${esc(value)}</b>${extra}</div>`;
+  const people = [["AM", 0], ["JT", 1], ["RK", 2], ["LS", 3], ["NB", 4], ["CP", 5]];
+  const row = (time, width, count, hot) => `<div class="pv-row ${hot ? "hot" : ""}"><span class="pv-time">${time}</span><i class="pv-dot"></i><span class="pv-bars"><i style="width:${width}%"></i><i style="width:${Math.round(width * 0.55)}%"></i></span>${avatarStack(people.slice(0, count).map(([ini, tone]) => ({initials: ini, tone, name: ini})), esc)}</div>`;
+  return `<div class="preview-wrap" aria-hidden="true"><div class="preview">
+    <div class="pv-bar"><i></i><i></i><i></i><span class="pv-url">${icon("lock")}${esc(state.config.business_name)}</span><span class="pv-search">${icon("search")}<span>${esc(t("palette.open"))}</span><kbd>⌘K</kbd></span></div>
+    <div class="pv-body"><div class="pv-side">${side}</div>
+      <div class="pv-main">
+        <div class="pv-kpis">${kpi("wallet", t("home.outstanding"), money(184200))}${kpi("trend", t("home.receivedMonth"), money(612450), sparkline([3, 5, 4, 7, 6, 8, 7, 10], ""))}${kpi("enquiries", t("home.newEnquiries"), numberFormat(6))}</div>
+        <div class="pv-grid"><div class="pv-chart"><span class="pv-label">${esc(t("home.revenueTrend"))}</span><b class="pv-total">${esc(money(749000))}</b>${areaChart(weeks, labels, "")}</div>
+        <div class="pv-next"><span class="pv-label">${esc(t("home.upNext"))}</span>${row("9:00", 78, 4, true)}${row("11:30", 62, 3)}${row("14:00", 70, 5)}${row("16:15", 48, 2)}</div></div>
+      </div></div></div></div>`;
+}
+
+function demoDialog() {
+  const demo = state.demo;
+  if (!demo) return "";
+  const roles = [["owner", t("auth.openOwner"), "sparkle"], ["staff", t("auth.openStaff"), "roster"], ["family", t("auth.openClient"), "user"]];
+  const cards = roles.map(([role, title, art]) => {
+    const names = demo.accounts.filter((account) => account.role === role).map((account) => account.name).join(", ");
+    return `<button class="role-card" type="button" data-demo-role="${role}"><span class="role-icon">${icon(art)}</span><span class="role-text"><b>${esc(title)}</b><small>${esc(names || (role === "family" ? label("family") : t("role." + role)))}</small></span>${icon("arrow")}</button>`;
+  }).join("");
+  return `<dialog id="demo-dialog" class="demo-dialog" aria-labelledby="demo-title"><div class="demo-inner">
+    <button class="icon-button dialog-close" type="button" data-close aria-label="${esc(t("common.close"))}">${icon("close")}</button>
+    <p class="eyebrow">${esc(t("auth.demoPick"))}</p><h2 id="demo-title">${esc(t("auth.tryDemo"))}</h2><p class="micro">${esc(t("auth.demoBody"))}</p>
+    <div class="role-grid" role="group" aria-labelledby="demo-title">${cards}</div>
+    <p class="demo-pass">${icon("key")}<span>${esc(t("auth.sharedPassword"))}</span> <code>${esc(demo.password)}</code></p></div></dialog>`;
 }
 
 function loginView(error = "") {
   const demo = state.demo;
-  const demoCard = demo ? `<section class="panel demo-card" aria-label="${esc(t("auth.tryDemo"))}"><h2><span class="live-dot" aria-hidden="true"></span>${esc(t("auth.tryDemo"))}</h2><p>${esc(t("auth.demoBody"))}</p><div class="row-actions"><button class="button" type="button" data-demo-role="owner">${esc(t("auth.openOwner"))}</button><button class="button secondary" type="button" data-demo-role="staff">${esc(t("auth.openStaff"))}</button><button class="button secondary" type="button" data-demo-role="family">${esc(t("auth.openClient"))}</button></div><p class="micro">${esc(t("auth.sharedPassword"))} <strong>${esc(demo.password)}</strong></p><ul>${demo.accounts.map((account) => `<li>${esc(account.name)} · ${esc(account.role === "family" ? label("family") : t("role." + account.role))}</li>`).join("")}</ul></section>` : "";
-  app.innerHTML = `<section class="hero"><div class="hero-copy"><p class="eyebrow">${esc(label("family"))} · ${esc(label("staff"))} · ${esc(label("owner"))}</p><h1>${heroTitle(state.config.tagline || state.config.business_name)}</h1><p class="section-intro">${esc(t("home.clientBookBody"))}</p><div class="hero-cta"><a class="button" href="#public-booking">${esc(t("booking.title"))}${icon("arrow")}</a><a class="button secondary" href="#enquiry-form">${esc(t("enquiry.title"))}</a></div>${demoCard}</div>
-    <form id="login-form" class="panel login-card"><h2>${esc(t("auth.signIn"))}</h2>
-      <label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" autocomplete="username" required></label>
-      <label class="field">${esc(t("auth.password"))}<input class="input" name="password" type="password" autocomplete="current-password" required></label>
-      <label class="field">${esc(t("auth.code"))}<input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="code-hint"></label>
-      <p id="code-hint" class="micro">${esc(t("auth.codeHint"))}</p>
-      <p class="error" id="login-error" role="alert">${esc(error)}</p>
-      <div class="row-actions"><button class="button" type="submit">${esc(t("auth.signIn"))}</button>${state.config.needs_setup ? `<button class="button secondary" type="button" id="show-setup">${esc(t("auth.firstRun"))}</button>` : ""}</div>
-    </form></section>
-    <div class="public-grid"><section id="public-booking" class="panel booking-panel" aria-label="${esc(t("booking.title"))}"><h2>${esc(t("booking.title"))}</h2><p id="public-booking-copy">${esc(t("booking.loading"))}</p></section>
-    <form id="enquiry-form" class="panel"><h2>${esc(t("enquiry.title"))}</h2><p>${esc(t("enquiry.body"))}</p><label class="field">${esc(t("enquiry.name"))}<input class="input" name="name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" required></label><label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel"></label><label class="field">${esc(t("enquiry.message"))}<textarea class="textarea" name="message" required></textarea></label><p class="error" id="enquiry-error" role="alert"></p><div class="row-actions"><button class="button secondary" type="submit">${esc(t("enquiry.send"))}</button></div></form></div>`;
+  const audience = `${esc(label("family"))} · ${esc(label("staff"))} · ${esc(label("owner"))}`;
+  const eye = `<button class="trail" type="button" id="toggle-password" aria-pressed="false" aria-label="${esc(t("auth.showPassword"))}" title="${esc(t("auth.showPassword"))}">${icon("eye")}</button>`;
+  app.innerHTML = `<section class="landing" id="landing">
+    <div class="stage" aria-hidden="true"><div class="beam"></div><div class="orb"><i class="ring"></i><i class="core"></i></div><div class="floor"></div></div>
+    <div class="landing-grid">
+      <div class="hero-copy">
+        ${demo ? `<button class="news-pill" type="button" data-open-demo><span class="live-dot"></span><span class="news-tag">${esc(t("auth.tryDemo"))}</span><span class="news-text">${audience}</span>${icon("chevron")}</button>` : `<p class="news-pill static"><span class="live-dot"></span><span class="news-text">${audience}</span></p>`}
+        <h1 class="display">${heroTitle(state.config.tagline || state.config.business_name)}</h1>
+        <p class="lede">${esc(t("home.clientBookBody"))}</p>
+        <div class="hero-cta"><a class="button magic lg" href="#public-booking">${esc(t("booking.title"))}${icon("arrow")}</a>${demo ? `<button class="button rim lg" type="button" data-open-demo>${icon("play")}${esc(t("auth.tryDemo"))}</button>` : `<a class="button rim lg" href="#enquiry-form">${esc(t("enquiry.title"))}</a>`}</div>
+      </div>
+      <form id="login-form" class="signin-card">
+        <div class="signin-head"><span class="signin-mark"><img src="${esc(state.config.logo || "/static/logo.svg")}" alt="" width="40" height="40"></span><div><h2>${esc(t("auth.welcomeBack"))}</h2><p class="micro">${esc(state.config.business_name)}</p></div></div>
+        ${floatField({name: "email", text: t("auth.email"), type: "email", art: "mail", auto: "username", required: true})}
+        ${floatField({name: "password", text: t("auth.password"), type: "password", art: "lock", auto: "current-password", required: true, trail: eye})}
+        <div class="code-row" id="code-row" ${error ? "" : "hidden"}>${floatField({name: "code", text: t("auth.code"), art: "key", auto: "one-time-code", extra: 'inputmode="numeric" maxlength="6" aria-describedby="code-hint"'})}<p id="code-hint" class="micro">${esc(t("auth.codeHint"))}</p></div>
+        <button class="link-button" type="button" id="show-code" aria-controls="code-row" aria-expanded="${error ? "true" : "false"}" ${error ? "hidden" : ""}>${icon("key")}${esc(t("auth.useCode"))}</button>
+        <p class="error" id="login-error" role="alert">${esc(error)}</p>
+        <button class="button magic lg block" type="submit">${esc(t("auth.signIn"))}${icon("arrow")}</button>
+        ${state.config.needs_setup ? `<button class="button rim block" type="button" id="show-setup">${esc(t("auth.firstRun"))}</button>` : ""}
+        ${demo ? `<button class="card-foot" type="button" data-open-demo><span class="live-dot"></span>${esc(t("auth.tryDemo"))}${icon("chevron")}</button>` : ""}
+      </form>
+    </div>
+    ${productPreview()}
+  </section>
+  <section id="public-booking" class="book-section" aria-labelledby="book-title">
+    <div class="section-head"><p class="eyebrow">${esc(t("booking.openTimes"))}</p><h2 id="book-title" class="section-title">${esc(t("booking.title"))}</h2><p class="section-intro" id="public-booking-copy">${esc(t("booking.loading"))}</p></div>
+    <div id="booking-body"></div>
+  </section>
+  <section class="enquiry-section" aria-labelledby="enquiry-title">
+    <div class="section-head"><p class="eyebrow">${icon("messages")}${esc(t("nav.enquiries"))}</p><h2 id="enquiry-title" class="section-title">${esc(t("enquiry.title"))}</h2><p class="section-intro">${esc(t("enquiry.body"))}</p></div>
+    <form id="enquiry-form" class="enquiry-card">
+      <div class="float-grid">${floatField({name: "name", text: t("enquiry.name"), art: "user", auto: "name", required: true})}${floatField({name: "email", text: t("auth.email"), type: "email", art: "mail", auto: "email", required: true})}${floatField({name: "phone", text: t("enquiry.phone"), type: "tel", art: "phone", auto: "tel"})}</div>
+      ${floatField({name: "message", text: t("enquiry.message"), art: "messages", area: true, required: true})}
+      <p class="error" id="enquiry-error" role="alert"></p>
+      <div class="row-actions"><button class="button rim lg" type="submit">${esc(t("enquiry.send"))}${icon("arrow")}</button></div>
+    </form>
+  </section>
+  ${demoDialog()}`;
   document.querySelector("#sign-out").hidden = true;
   document.body.dataset.role = "public";
+  paintChrome();
+  const landing = document.querySelector("#landing");
+  if (window.matchMedia("(prefers-reduced-motion: no-preference) and (pointer: fine)").matches) {
+    let frame = 0;
+    landing.addEventListener("pointermove", (event) => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const box = landing.getBoundingClientRect();
+        landing.style.setProperty("--mx", ((event.clientX - box.left) / box.width - 0.5).toFixed(3));
+        landing.style.setProperty("--my", ((event.clientY - box.top) / box.height - 0.5).toFixed(3));
+      });
+    });
+  }
+  const password = document.querySelector('#login-form input[name="password"]');
+  document.querySelector("#toggle-password").addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    const show = password.type === "password";
+    password.type = show ? "text" : "password";
+    button.setAttribute("aria-pressed", String(show));
+    const text = show ? t("auth.hidePassword") : t("auth.showPassword");
+    button.setAttribute("aria-label", text);
+    button.title = text;
+    button.innerHTML = icon(show ? "eyeOff" : "eye");
+  });
+  const revealCode = () => {
+    document.querySelector("#code-row").hidden = false;
+    const link = document.querySelector("#show-code");
+    link.setAttribute("aria-expanded", "true");
+    link.hidden = true;
+  };
+  document.querySelector("#show-code").addEventListener("click", () => { revealCode(); document.querySelector('#login-form input[name="code"]').focus(); });
   document.querySelector("#login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
     if (!data.code) delete data.code;
+    const submit = event.target.querySelector('button[type="submit"]');
+    submit.disabled = true;
     try {
       state.session = await api("/api/login", {method:"POST", body: JSON.stringify(data)});
       if (state.session.user?.locale) await i18n.load(state.session.user.locale);
       state.view = state.session.mfa_setup_required ? "mfa" : "home";
-      render();
+      await render();
+      window.scrollTo({top: 0});
     } catch (err) {
-      loginView(err.message);
+      submit.disabled = false;
+      document.querySelector("#login-error").textContent = err.message;
+      revealCode();
     }
   });
+  const dialog = document.querySelector("#demo-dialog");
+  document.querySelectorAll("[data-open-demo]").forEach((button) => button.addEventListener("click", () => dialog?.showModal()));
+  dialog?.querySelector("[data-close]").addEventListener("click", () => dialog.close());
+  dialog?.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
   document.querySelectorAll("[data-demo-role]").forEach((button) => button.addEventListener("click", async () => {
     try {
       state.session = await api("/api/demo/enter", {method:"POST", body: JSON.stringify({role: button.dataset.demoRole})});
       if (state.session.user?.locale) await i18n.load(state.session.user.locale);
+      dialog?.close();
       state.view = "home";
-      render();
+      await render();
+      window.scrollTo({top: 0});
     } catch (err) {
-      loginView(err.message);
+      dialog?.close();
+      document.querySelector("#login-error").textContent = err.message;
     }
   }));
   document.querySelector("#show-setup")?.addEventListener("click", () => { state.view = "setup"; setupView(); });
@@ -195,45 +365,171 @@ function loginView(error = "") {
   loadPublicBooking();
 }
 
+/** Public booking: a three-step flow (time, details, confirm) over /api/public/open-times. */
 async function loadPublicBooking() {
   const box = document.querySelector("#public-booking");
   if (!box) return;
+  const copy = box.querySelector("#public-booking-copy");
+  const body = box.querySelector("#booking-body");
   try {
     const data = await api("/api/public/open-times");
     const policy = data.policy || {};
-    const deposit = policy.payments_enabled && policy.deposit_cents ? ` ${t("booking.deposit", {amount: money(policy.deposit_cents)})}` : "";
+    const deposit = policy.payments_enabled && policy.deposit_cents ? t("booking.deposit", {amount: money(policy.deposit_cents)}) : "";
     if (!policy.public_enabled) {
-      box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><p>${esc(t("booking.closed"))}</p>`;
+      copy.textContent = t("booking.closed");
+      body.innerHTML = "";
       return;
     }
+    copy.textContent = t("home.clientBookBody");
+    if (!data.times.length) { body.innerHTML = `<div class="booker">${empty("booking.none")}</div>`; return; }
     const zone = activeZone();
-    const part = (slot, opts) => {
+    const fmt = (slot, opts) => {
       const when = slot.starts_at ? new Date(slot.starts_at) : null;
       return when && !Number.isNaN(when.getTime()) ? new Intl.DateTimeFormat(i18n.locale(), {...opts, timeZone: zone}).format(when) : "";
     };
-    const options = data.times.map((slot, index) => `<label class="slot-option"><input type="radio" name="slot" value="${slot.class_id}|${esc(slot.occurrence_date)}" ${index === 0 ? "checked" : ""} required aria-label="${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}"><span class="slot-face"><span class="date-chip" aria-hidden="true"><small>${esc(part(slot, {weekday: "short"}) || formatDay(slot.occurrence_date))}</small><b>${esc(part(slot, {day: "numeric"}))}</b></span><span class="slot-time">${esc(part(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</span><span class="slot-title">${esc(slot.title)}</span><span class="slot-left">${esc(t("booking.openCount", {count: slot.remaining}))}</span></span></label>`).join("");
+    const times = [...data.times].sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+    const days = [];
+    times.forEach((slot) => {
+      let day = days.find((item) => item.date === slot.occurrence_date);
+      if (!day) days.push(day = {date: slot.occurrence_date, slots: []});
+      day.slots.push(slot);
+    });
     const policies = [
       policy.cancellation_policy ? `<p>${icon("shield")}<span>${esc(policy.cancellation_policy)}</span></p>` : "",
       `<p>${icon("clock")}<span>${esc(policy.noshow_policy || "")} ${esc(t("booking.cancelWindow", {hours: policy.cancel_window_hours}))}</span></p>`,
-      deposit ? `<p>${icon("card")}<span>${esc(deposit.trim())}</span></p>` : "",
+      deposit ? `<p>${icon("card")}<span>${esc(deposit)}</span></p>` : "",
     ].join("");
-    box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><div class="policy">${policies}</div>
-      ${options ? `<form id="public-book-form"><fieldset class="slot-picker"><legend>${esc(t("booking.openTime"))}</legend><div class="slot-grid">${options}</div></fieldset><div class="form-grid"><label class="field">${esc(t("enquiry.name"))}<input class="input" name="name" autocomplete="name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" autocomplete="email" required></label><label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel" autocomplete="tel"></label></div><div class="booking-submit"><button class="button" type="submit">${esc(t("booking.book"))}${icon("arrow")}</button><p id="booking-result" role="status"></p><p class="error" id="booking-error" role="alert"></p></div></form>` : empty("booking.none")}`;
-    box.querySelector("#public-book-form")?.addEventListener("submit", async (event) => {
+    const strip = days.map((day, index) => {
+      const slot = day.slots[0];
+      return `<button type="button" class="day" data-day="${esc(day.date)}" aria-pressed="${index === 0}"><small>${esc(fmt(slot, {weekday: "short"}))}</small><b>${esc(fmt(slot, {day: "numeric"}))}</b><span>${esc(fmt(slot, {month: "short"}))}</span><i class="day-dots" aria-hidden="true">${"<em></em>".repeat(Math.min(day.slots.length, 3))}</i></button>`;
+    }).join("");
+    const steps = [["1", t("booking.stepTime")], ["2", t("booking.stepDetails")], ["3", t("booking.confirm")]]
+      .map(([n, name]) => `<li data-n="${n}"><span class="step-dot"><span class="step-num">${n}</span>${icon("check", 2.5)}</span><span class="step-name">${esc(name)}</span></li>`).join("");
+    body.innerHTML = `<form id="public-book-form" class="booker" data-step="1" novalidate>
+      <input type="hidden" name="slot" id="slot-input" value="">
+      <ol class="stepper" aria-label="${esc(t("booking.steps"))}">${steps}</ol>
+      <div class="booker-grid">
+        <div class="booker-main">
+          <fieldset class="step" data-step="1"><legend class="visually-hidden">${esc(t("booking.openTime"))}</legend>
+            <p class="step-label">${esc(t("booking.pickDay"))}</p>
+            <div class="strip-wrap"><div class="day-strip" id="day-strip">${strip}</div></div>
+            <p class="step-label">${esc(t("booking.pickTime"))}</p>
+            <div class="time-grid" id="time-grid"></div>
+          </fieldset>
+          <fieldset class="step" data-step="2" hidden><legend class="visually-hidden">${esc(t("booking.stepDetails"))}</legend>
+            <div class="float-stack">${floatField({name: "name", text: t("enquiry.name"), art: "user", auto: "name", required: true})}${floatField({name: "email", text: t("auth.email"), type: "email", art: "mail", auto: "email", required: true})}${floatField({name: "phone", text: t("enquiry.phone"), type: "tel", art: "phone", auto: "tel"})}</div>
+          </fieldset>
+          <div class="step" data-step="3" hidden><p class="review-lead">${esc(t("booking.review"))}</p><dl class="review" id="review"></dl><div class="policy">${policies}</div></div>
+          <div class="booking-success" id="booking-success" hidden></div>
+          <p class="error" id="booking-error" role="alert"></p>
+          <p id="booking-result" class="visually-hidden" role="status"></p>
+        </div>
+        <aside class="booker-summary">
+          <p class="eyebrow">${esc(t("booking.summary"))}</p>
+          <div class="summary-body" id="summary-body" aria-live="polite"></div>
+          <div class="policy summary-policy">${policies}</div>
+          <div class="booker-actions"><button class="button rim" type="button" id="booker-back" hidden>${icon("back")}<span>${esc(t("booking.back"))}</span></button><button class="button magic" type="button" id="booker-next"><span>${esc(t("booking.next"))}</span>${icon("arrow")}</button></div>
+        </aside>
+      </div>
+    </form>`;
+    const form = body.querySelector("#public-book-form");
+    const grid = form.querySelector("#time-grid");
+    const errorBox = form.querySelector("#booking-error");
+    let step = 1;
+    let picked = null;
+    const pickedSlot = () => times.find((slot) => `${slot.class_id}|${slot.occurrence_date}` === picked);
+    const whenText = (slot) => `${fmt(slot, {weekday: "long", day: "numeric", month: "long"})} · ${fmt(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || ""}`;
+    const paintSummary = () => {
+      const slot = pickedSlot();
+      form.querySelector("#summary-body").innerHTML = slot
+        ? `<p class="summary-when">${esc(fmt(slot, {weekday: "short", day: "numeric", month: "short"}))}<b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</b></p><p class="summary-what">${esc(slot.title)}</p><p class="summary-left">${esc(t("booking.openCount", {count: slot.remaining}))}</p>`
+        : `<p class="summary-empty">${esc(t("booking.nothingPicked"))}</p>`;
+    };
+    const paintTimes = (date) => {
+      const day = days.find((item) => item.date === date) || days[0];
+      grid.innerHTML = day.slots.map((slot) => {
+        const key = `${slot.class_id}|${slot.occurrence_date}`;
+        const used = slot.capacity ? Math.max(0, Math.min(1, (slot.capacity - slot.remaining) / slot.capacity)) : 0;
+        return `<button type="button" class="time-chip" data-slot="${esc(key)}" aria-pressed="${key === picked}" aria-label="${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}"><b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</b><span class="chip-title">${esc(slot.title)}</span><span class="seats"><i style="--fill:${used.toFixed(2)}"></i>${esc(t("booking.openCount", {count: slot.remaining}))}</span></button>`;
+      }).join("");
+      grid.querySelectorAll(".time-chip").forEach((chip) => chip.addEventListener("click", () => {
+        picked = chip.dataset.slot;
+        form.querySelector("#slot-input").value = picked;
+        grid.querySelectorAll(".time-chip").forEach((other) => other.setAttribute("aria-pressed", String(other === chip)));
+        errorBox.textContent = "";
+        paintSummary();
+      }));
+    };
+    form.querySelectorAll(".day").forEach((button) => button.addEventListener("click", () => {
+      form.querySelectorAll(".day").forEach((other) => other.setAttribute("aria-pressed", String(other === button)));
+      paintTimes(button.dataset.day);
+      button.scrollIntoView({block: "nearest", inline: "nearest", behavior: "smooth"});
+    }));
+    const showStep = (next) => {
+      step = next;
+      form.dataset.step = String(step);
+      form.querySelectorAll(".step").forEach((panel) => { panel.hidden = Number(panel.dataset.step) !== step; });
+      form.querySelectorAll(".stepper li").forEach((item) => {
+        const n = Number(item.dataset.n);
+        item.dataset.state = n < step ? "done" : n === step ? "current" : "todo";
+        if (n === step) item.setAttribute("aria-current", "step"); else item.removeAttribute("aria-current");
+      });
+      form.querySelector("#booker-back").hidden = step === 1;
+      form.querySelector("#booker-next span").textContent = step === 3 ? t("booking.book") : t("booking.next");
+      if (step === 3) {
+        const slot = pickedSlot();
+        const fields = new FormData(form);
+        form.querySelector("#review").innerHTML = [[t("booking.openTime"), whenText(slot)], [label("session"), slot.title], [t("enquiry.name"), fields.get("name")], [t("auth.email"), fields.get("email")], [t("enquiry.phone"), fields.get("phone")]]
+          .filter(([, value]) => value).map(([name, value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join("");
+      }
+      if (step === 2) form.querySelector('input[name="name"]').focus({preventScroll: true});
+    };
+    form.querySelector("#booker-back").addEventListener("click", () => showStep(step - 1));
+    form.querySelector("#booker-next").addEventListener("click", () => {
+      errorBox.textContent = "";
+      if (step === 1) {
+        if (!pickedSlot()) { errorBox.textContent = t("booking.nothingPicked"); return; }
+        return showStep(2);
+      }
+      if (step === 2) {
+        const inputs = [...form.querySelectorAll('[data-step="2"] .input')];
+        const bad = inputs.find((input) => !input.checkValidity());
+        if (bad) { bad.reportValidity(); return; }
+        return showStep(3);
+      }
+      form.requestSubmit();
+    });
+    form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const form = new FormData(event.target);
-      const [classId, occurrence] = String(form.get("slot") || "").split("|");
+      const fields = new FormData(form);
+      const [classId, occurrence] = String(fields.get("slot") || "").split("|");
+      const next = form.querySelector("#booker-next");
+      next.disabled = true;
       try {
-        const result = await api("/api/public/bookings", {method:"POST", body: JSON.stringify({class_id: Number(classId), occurrence_date: occurrence, name: form.get("name"), email: form.get("email"), phone: form.get("phone") || ""})});
-        document.querySelector("#booking-error").textContent = "";
-        document.querySelector("#booking-result").textContent = t("booking.booked", {code: result.cancel_token, delivery: result.delivery || ""});
-        event.target.reset();
+        const result = await api("/api/public/bookings", {method:"POST", body: JSON.stringify({class_id: Number(classId), occurrence_date: occurrence, name: fields.get("name"), email: fields.get("email"), phone: fields.get("phone") || ""})});
+        const message = t("booking.booked", {code: result.cancel_token, delivery: result.delivery || ""});
+        form.querySelector("#booking-result").textContent = message;
+        form.dataset.step = "done";
+        form.querySelectorAll(".stepper li").forEach((item) => { item.dataset.state = "done"; item.removeAttribute("aria-current"); });
+        form.querySelectorAll(".step").forEach((panel) => { panel.hidden = true; });
+        const success = form.querySelector("#booking-success");
+        success.hidden = false;
+        success.innerHTML = `<div class="success-mark">${icon("check", 3)}${confetti()}</div><h3>${esc(t("booking.successTitle"))}</h3><p>${esc(message)}</p><button class="button rim" type="button" id="book-another">${esc(t("booking.another"))}</button>`;
+        success.querySelector("#book-another").addEventListener("click", () => loadPublicBooking());
+        success.scrollIntoView({block: "center", behavior: "smooth"});
       } catch (err) {
-        document.querySelector("#booking-error").textContent = err.message;
+        next.disabled = false;
+        errorBox.textContent = err.message;
       }
     });
+    picked = `${days[0].slots[0].class_id}|${days[0].slots[0].occurrence_date}`;
+    form.querySelector("#slot-input").value = picked;
+    paintTimes(days[0].date);
+    paintSummary();
+    showStep(1);
   } catch (err) {
-    box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><p class="error">${esc(err.message)}</p>`;
+    copy.textContent = "";
+    body.innerHTML = `<p class="error">${esc(err.message)}</p>`;
   }
 }
 
@@ -257,15 +553,131 @@ function setupView() {
   });
 }
 
+const NAV_SECTIONS = () => [
+  [t("nav.sectionDaily"), ["mfa", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
+  [t("nav.sectionTeam"), ["roster", "attendance", "notes", "log", "enquiries"]],
+  [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "settings", "audit"]],
+];
+const navCollapsed = () => document.body.classList.contains("nav-collapsed");
+function setNavCollapsed(value) {
+  document.body.classList.toggle("nav-collapsed", value);
+  try { localStorage.setItem("kit-nav", value ? "collapsed" : "open"); } catch (_) { /* private mode */ }
+  const button = app.querySelector("[data-collapse]");
+  if (button) {
+    const text = value ? t("nav.expand") : t("nav.collapse");
+    button.setAttribute("aria-label", text);
+    button.setAttribute("aria-expanded", String(!value));
+    button.dataset.tip = text;
+    button.querySelector(".menu-label").textContent = text;
+  }
+}
+try { if (localStorage.getItem("kit-nav") === "collapsed") document.body.classList.add("nav-collapsed"); } catch (_) { /* private mode */ }
+
 function shell(title, inner) {
   const role = state.session.user.role;
   document.body.dataset.role = role;
   const items = navItems();
   const tabs = TAB_BAR[role] || TAB_BAR.family;
   const today = new Intl.DateTimeFormat(i18n.locale(), {dateStyle: "full", timeZone: activeZone()}).format(new Date());
-  const buttons = items.map(([id, name]) => `<button type="button" data-view="${id}" ${tabs.includes(id) || items.length === 1 ? "data-primary" : ""} aria-current="${state.view===id ? "page" : "false"}">${icon(id)}<span class="menu-label">${esc(name)}</span></button>`).join("");
+  const button = ([id, name]) => `<button type="button" data-view="${id}" data-tip="${esc(name)}" ${tabs.includes(id) || items.length === 1 ? "data-primary" : ""} aria-current="${state.view===id ? "page" : "false"}">${icon(id)}<span class="menu-label">${esc(name)}</span></button>`;
+  const groups = NAV_SECTIONS().map(([heading, ids], index) => {
+    const found = items.filter(([id]) => ids.includes(id));
+    if (!found.length) return "";
+    const name = role === "family" && index === 2 ? t("nav.sectionAccount") : heading;
+    return `<div class="menu-group"><p class="menu-section">${esc(name)}</p>${found.map(button).join("")}</div>`;
+  }).join("");
   const more = items.length > 1 ? `<button type="button" data-more aria-haspopup="dialog">${icon("more")}<span class="menu-label">${esc(t("nav.more"))}</span></button>` : "";
-  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}">${buttons}${more}</nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1></div><p class="today">${esc(today)}</p></div><div class="view-body">${inner}</div></section></div>`;
+  const collapseText = navCollapsed() ? t("nav.expand") : t("nav.collapse");
+  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}"><div class="menu-scroll">${groups}</div>${more}<button type="button" class="menu-collapse" data-collapse data-tip="${esc(collapseText)}" aria-label="${esc(collapseText)}" aria-expanded="${!navCollapsed()}">${icon("panel")}<span class="menu-label">${esc(collapseText)}</span></button></nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1></div><p class="today">${icon("schedule")}<span>${esc(today)}</span></p></div><div class="view-body">${inner}</div></section></div>`;
+}
+
+
+/** Small status message that floats over the page; replaces window.alert. */
+function toast(text, tone = "") {
+  let host = document.querySelector("#toasts");
+  if (!host) { host = document.createElement("div"); host.id = "toasts"; host.setAttribute("role", "status"); host.setAttribute("aria-live", "polite"); document.body.appendChild(host); }
+  const item = document.createElement("div");
+  item.className = `toast ${tone}`;
+  item.innerHTML = `<i aria-hidden="true">${icon(tone === "bad" ? "alert" : tone === "good" ? "check" : "bell")}</i><span>${esc(text)}</span>`;
+  host.appendChild(item);
+  requestAnimationFrame(() => item.classList.add("show"));
+  setTimeout(() => { item.classList.remove("show"); setTimeout(() => item.remove(), 300); }, tone === "bad" ? 5200 : 3200);
+}
+
+/** Click a column header to sort. Uses data-sort when present, else the cell text; numbers sort as numbers. */
+function sortableTables() {
+  app.querySelectorAll("table.table").forEach((table) => {
+    const body = table.tBodies[0];
+    if (!body || body.rows.length < 2 || body.querySelector("td[colspan]")) return;
+    [...table.querySelectorAll("thead th")].forEach((th, index) => {
+      const text = th.textContent.trim();
+      if (!text || th.querySelector(".visually-hidden") || th.dataset.sortReady) return;
+      th.dataset.sortReady = "1";
+      th.setAttribute("aria-sort", "none");
+      th.innerHTML = `<button type="button" class="th-sort">${th.innerHTML}<span class="sort-mark" aria-hidden="true"></span></button>`;
+      th.querySelector("button").addEventListener("click", () => {
+        const dir = th.getAttribute("aria-sort") === "ascending" ? "descending" : "ascending";
+        table.querySelectorAll("thead th").forEach((other) => other.setAttribute("aria-sort", "none"));
+        th.setAttribute("aria-sort", dir);
+        const key = (row) => { const cell = row.cells[index]; const raw = cell?.dataset.sort ?? cell?.textContent.trim() ?? ""; const num = Number(raw); return raw !== "" && !Number.isNaN(num) ? num : raw.toLowerCase(); };
+        const rows = [...body.rows].sort((a, b) => { const x = key(a), y = key(b); const order = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), i18n.locale(), {numeric: true}); return dir === "ascending" ? order : -order; });
+        rows.forEach((row) => body.appendChild(row));
+      });
+    });
+  });
+}
+
+/** Show the browser's own (translated) validation message under a field once someone has tried to submit. */
+function enhanceForms() {
+  app.querySelectorAll("form").forEach((form) => {
+    if (form.dataset.enhanced) return;
+    form.dataset.enhanced = "1";
+    form.setAttribute("novalidate", "");
+    form.addEventListener("submit", (event) => {
+      form.classList.add("was-validated");
+      form.querySelectorAll(".field-error").forEach((node) => node.remove());
+      const bad = [...form.querySelectorAll("input, select, textarea")].filter((field) => !field.checkValidity());
+      if (!bad.length) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      bad.forEach((field) => { field.setAttribute("aria-invalid", "true"); const note = document.createElement("span"); note.className = "field-error"; note.textContent = field.validationMessage; (field.closest(".field, .float") || field).insertAdjacentElement("beforeend", note); });
+      bad[0].focus();
+    }, true);
+    form.addEventListener("input", (event) => { if (event.target.checkValidity?.()) { event.target.removeAttribute("aria-invalid"); event.target.closest(".field, .float")?.querySelector(".field-error")?.remove(); } });
+  });
+}
+
+/** Settings is long: give it a sticky section list (tabs on phones) that jumps to each panel. */
+function settingsTabs() {
+  const body = app.querySelector(".view-body");
+  if (!body || body.querySelector(".settings-tabs")) return;
+  const panels = [...body.querySelectorAll(":scope > .panel, :scope > section.panel, :scope > form.panel, :scope > .card")].filter((panel) => panel.querySelector("h2"));
+  if (panels.length < 3) return;
+  const links = panels.map((panel, index) => {
+    panel.id ||= `set-${index}`;
+    return `<button type="button" data-jump="${panel.id}" aria-current="${index === 0}">${esc(panel.querySelector("h2").textContent.trim())}</button>`;
+  }).join("");
+  const wrap = document.createElement("div");
+  wrap.className = "settings-panels";
+  panels[0].before(wrap);
+  [...body.children].filter((node) => node !== wrap && !node.matches(".settings-tabs")).forEach((node) => wrap.appendChild(node));
+  wrap.insertAdjacentHTML("beforebegin", `<nav class="settings-tabs" aria-label="${esc(t("settings.sections"))}">${links}</nav>`);
+  body.classList.add("settings-layout");
+  const tabs = body.querySelectorAll("[data-jump]");
+  tabs.forEach((tab) => tab.addEventListener("click", () => {
+    const target = document.getElementById(tab.dataset.jump);
+    window.scrollTo({top: target.getBoundingClientRect().top + window.scrollY - 88, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+    tabs.forEach((other) => other.setAttribute("aria-current", String(other === tab)));
+  }));
+  if ("IntersectionObserver" in window) {
+    const spy = new IntersectionObserver((entries) => entries.forEach((entry) => { if (entry.isIntersecting) tabs.forEach((tab) => tab.setAttribute("aria-current", String(tab.dataset.jump === entry.target.id))); }), {rootMargin: "-30% 0px -60% 0px"});
+    panels.forEach((panel) => spy.observe(panel));
+  }
+}
+
+/** Friendly failure card with a retry, used when a page cannot load. */
+function errorState(err) {
+  return `<section class="card state-card"><div class="state-art bad">${icon("alert")}</div><h2>${esc(t("state.errorTitle"))}</h2><p>${esc(err?.message || t("state.errorBody"))}</p><button class="button magic" type="button" data-retry>${esc(t("state.retry"))}</button></section>`;
 }
 
 /** Give every table cell its column name so phones can show rows as cards. */
@@ -294,27 +706,37 @@ async function render() {
     app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
     wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
   }
-  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, settings: settingsView, audit: auditView, enquiries: enquiryInbox};
+  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, ...demand().views};
   try {
     await (views[state.view] || homeView)();
+  } catch (err) {
+    if (!state.session) return render();
+    app.innerHTML = shell(t("state.errorTitle"), errorState(err));
+    app.querySelector("[data-retry]")?.addEventListener("click", () => render());
   } finally {
     clearTimeout(wait);
   }
   stackTables();
+  sortableTables();
+  enhanceForms();
+  if (state.view === "settings") settingsTabs();
   if (changed) app.querySelector(".view-body")?.classList.add("view-enter");
   state.lastView = state.view;
   app.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => go(button.dataset.view)));
   app.querySelector("[data-more]")?.addEventListener("click", () => palette.open());
+  app.querySelector("[data-collapse]")?.addEventListener("click", () => setNavCollapsed(!navCollapsed()));
+  if (state.view !== "home") refreshNotify();
 }
 
 const METRIC_ICONS = ["wallet", "alert", "trend", "people", "schedule", "finance", "notices", "enquiries"];
-function metricCard(item, index) {
+function metricCard(item, index, extra = "") {
+  if (!item) return "";
   const value = item.kind === "money" ? money(item.value) : numberFormat(item.value);
   const art = item.alert ? "alert" : (item.icon || METRIC_ICONS[index] || "sparkle");
-  return `<article class="metric ${item.kind === "money" ? "money" : ""} ${item.alert ? "alert" : ""}"><div class="metric-top"><span>${esc(item.label)}</span><i class="metric-icon">${icon(art)}</i></div><strong>${esc(value)}</strong>${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : ""}</article>`;
+  return `<article class="metric ${item.kind === "money" ? "money" : ""} ${item.alert ? "alert" : ""} ${extra}"><div class="metric-top"><i class="metric-icon">${icon(art)}</i><span>${esc(item.label)}</span></div><strong>${esc(value)}</strong>${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : ""}</article>`;
 }
 
-function revenuePanel(weeks) {
+function revenuePanel(weeks, month) {
   if (!weeks?.length) return "";
   const values = weeks.map((week) => week.cents);
   const total = values.reduce((sum, value) => sum + value, 0);
@@ -324,13 +746,38 @@ function revenuePanel(weeks) {
   const change = before ? Math.round(((recent - before) / before) * 100) : null;
   const short = new Intl.DateTimeFormat(i18n.locale(), {day: "numeric", month: "short", timeZone: "UTC"});
   const labels = weeks.map((week) => { const [y, m, d] = week.start.split("-").map(Number); return esc(short.format(new Date(Date.UTC(y, m - 1, d)))); });
-  const delta = change === null ? "" : `<span class="delta ${change < 0 ? "down" : ""}">${change < 0 ? "↓" : "↑"} ${esc(new Intl.NumberFormat(i18n.locale(), {maximumFractionDigits: 0}).format(Math.abs(change)))}%</span> <span class="micro">${esc(t("home.trendVs", {weeks: half}))}</span>`;
-  return `<section class="panel trend-card" aria-labelledby="trend-title"><div class="trend-head"><div><p class="eyebrow">${esc(t("home.revenueTrend"))}</p><h2 id="trend-title" class="visually-hidden">${esc(t("home.revenueTrend"))}</h2><p class="trend-total">${esc(money(total))}</p></div><div>${delta}</div></div>${areaChart(values, labels, esc(t("home.revenueTrend")))}</section>`;
+  const delta = change === null ? "" : `<span class="delta ${change < 0 ? "down" : ""}">${icon("trend", 2)}${change < 0 ? "−" : "+"}${esc(new Intl.NumberFormat(i18n.locale(), {maximumFractionDigits: 0}).format(Math.abs(change)))}%</span><span class="micro">${esc(t("home.trendVs", {weeks: half}))}</span>`;
+  const side = month ? `<div class="hero-side"><span>${esc(month.label)}</span><b>${esc(money(month.value))}</b></div>` : "";
+  return `<section class="card b-hero trend-card" aria-labelledby="trend-title"><div class="trend-head"><div><p class="eyebrow">${esc(t("home.revenueTrend"))}</p><h2 id="trend-title" class="visually-hidden">${esc(t("home.revenueTrend"))}</h2><p class="trend-total">${esc(money(total))}</p><p class="trend-delta">${delta}</p></div>${side}</div>${areaChart(values, labels, esc(t("home.revenueTrend")))}</section>`;
+}
+
+/** Up next: the coming open times with who is enrolled, as a timeline. */
+function upNextPanel(times, enrolments, cls = "") {
+  const zone = activeZone();
+  const fmt = (slot, opts) => new Intl.DateTimeFormat(i18n.locale(), {...opts, timeZone: zone}).format(new Date(slot.starts_at));
+  const byClass = {};
+  enrolments.filter((row) => row.status === "confirmed").forEach((row) => {
+    (byClass[row.class_id] ||= []).push({initials: initials(row.first_name, row.last_name), name: `${row.first_name || ""} ${row.last_name || ""}`.trim(), tone: (Number(row.participant_id) || 0) % 6});
+  });
+  const rows = [...times].filter((slot) => slot.starts_at).sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at))).slice(0, 5).map((slot, index) => {
+    const booked = Math.max(0, (Number(slot.capacity) || 0) - (Number(slot.remaining) || 0));
+    return `<li class="tl-item ${index === 0 ? "next" : ""}"><time datetime="${esc(slot.starts_at)}"><b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}))}</b><small>${esc(fmt(slot, {weekday: "short", day: "numeric"}))}</small></time><span class="tl-dot" aria-hidden="true"></span><div class="tl-body"><b>${esc(slot.title)}</b><span class="micro">${esc(t("home.booked", {count: booked}))} · ${esc(t("booking.openCount", {count: slot.remaining}))}</span></div>${avatarStack(byClass[slot.class_id] || [], esc)}</li>`;
+  }).join("");
+  return `<section class="card b-next ${cls}" aria-labelledby="next-title"><div class="card-head"><h2 id="next-title"><span class="card-icon">${icon("clock")}</span>${esc(t("home.upNext"))}</h2><button class="button ghost" type="button" data-view="schedule">${esc(t("nav.schedule"))}${icon("arrow")}</button></div>${rows ? `<ol class="timeline">${rows}</ol>` : empty("booking.none")}</section>`;
+}
+
+function shortcutsPanel(items, cls = "") {
+  return `<section class="card b-actions ${cls}" aria-labelledby="shortcut-title"><div class="card-head"><h2 id="shortcut-title"><span class="card-icon">${icon("bolt")}</span>${esc(t("home.shortcuts"))}</h2></div><div class="shortcut-grid">${items.map(([view, name]) => `<button class="shortcut" type="button" data-view="${view}"><span class="shortcut-icon">${icon(view)}</span><span>${esc(name)}</span></button>`).join("")}</div></section>`;
 }
 
 async function homeView() {
   const me = state.session.user;
-  const data = await api("/api/dashboard");
+  const [data, open, enrolled] = await Promise.all([
+    api("/api/dashboard"),
+    api("/api/open-times").catch(() => ({times: []})),
+    api("/api/enrolments").catch(() => ({enrolments: []})),
+  ]);
+  noteMetrics(data.metrics);
   let alerts = "";
   if (me.role === "family") {
     try {
@@ -340,13 +787,20 @@ async function homeView() {
       if (intake.required && !intake.submitted) alerts += `<p class="warn">${esc(t("home.intakeRequired"))}</p>`;
     } catch (_) { /* home still renders when a side panel is unavailable */ }
   }
-  const icons = me.role === "family" ? ["people", "enrolments", "clock", "wallet"] : me.role === "staff" ? ["schedule", "roster", "clock"] : METRIC_ICONS;
-  const metrics = data.metrics.map((item, index) => metricCard({...item, icon: icons[index]}, index)).join("");
-  const card = (art, title, body, action = "") => `<article class="card"><h3><span class="card-icon">${icon(art)}</span>${esc(title)}</h3><p>${esc(body)}</p>${action}</article>`;
-  const cards = me.role === "family"
-    ? `<div class="grid grid-2">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button" type="button" data-view="enrolments">${esc(t("booking.book"))}${icon("arrow")}</button>`)}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button secondary" type="button" data-view="finance">${esc(t("nav.invoices"))}</button>`)}</div>`
-    : `<div class="grid">${card("enrolments", t("home.bookingsTitle"), t("home.bookingsBody"))}${card("credits", t("home.creditsTitle"), t("home.creditsBody"))}${card("finance", t("home.invoicesTitle"), t("home.invoicesBody"))}</div>`;
-  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}<div class="metric-row">${metrics}</div>${revenuePanel(data.revenue_weeks)}${cards}`);
+  const m = data.metrics;
+  const card = (art, title, body, action = "", cls = "") => `<article class="card ${cls}"><h3><span class="card-icon">${icon(art)}</span>${esc(title)}</h3><p>${esc(body)}</p>${action}</article>`;
+  let bento;
+  if (me.role === "owner" || me.role === "manager") {
+    const stats = [[m[4], "schedule"], [m[5], "finance"], [m[6], "notices"], [m[8], "refunds"]].map(([item, art]) => item ? `<div class="mini-stat"><i>${icon(art)}</i><span>${esc(item.label)}</span><b>${esc(numberFormat(item.value))}</b></div>` : "").join("");
+    bento = `<div class="bento owner">${revenuePanel(data.revenue_weeks, m[2])}${metricCard(m[0], 0, "b-k1")}${metricCard(m[1], 1, "b-k2")}${metricCard(m[7], 7, "b-k3")}${metricCard(m[3], 3, "b-k4")}${upNextPanel(open.times, enrolled.enrolments)}<section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}">${stats}</section>${shortcutsPanel([["finance", t("nav.invoices")], ["enrolments", t("nav.bookings")], ["people", label("participant_plural")], ["refunds", t("nav.refunds")], ["enquiries", t("nav.enquiries")], ["settings", t("nav.settings")]])}</div>`;
+  } else if (me.role === "staff") {
+    const icons = ["schedule", "roster", "clock"];
+    bento = `<div class="bento staff">${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`)).join("")}${upNextPanel(open.times, enrolled.enrolments, "wide")}${shortcutsPanel([["schedule", t("nav.schedule")], ["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")]], "wide")}</div>`;
+  } else {
+    const icons = ["people", "enrolments", "clock", "wallet"];
+    bento = `<div class="bento family">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button magic" type="button" data-view="enrolments">${esc(t("booking.title"))}${icon("arrow")}</button>`, "b-feature")}${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`)).join("")}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button rim" type="button" data-view="finance">${esc(t("nav.invoices"))}${icon("arrow")}</button>`, "b-pay")}${upNextPanel(open.times, enrolled.enrolments, "wide")}</div>`;
+  }
+  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}${bento}`);
 }
 
 function mfaView() {
@@ -359,14 +813,23 @@ function mfaView() {
       state.session.mfa_setup_required = false;
       state.session.user.mfa_enabled = true;
       state.view = "home";
-      render();
+      await render();
+      window.scrollTo({top: 0});
     } catch (err) { document.querySelector("#mfa-error").textContent = err.message; }
   });
 }
 
 async function peopleView() {
   const data = await api("/api/participants");
-  app.innerHTML = shell(label("participant_plural"), `<div class="panel"><table class="table"><caption>${esc(label("participant_plural"))}</caption><thead><tr><th>${esc(t("people.name"))}</th><th>${esc(label("level"))}</th></tr></thead><tbody>${data.participants.map((person) => `<tr><td>${esc(person.first_name)} ${esc(person.last_name)}</td><td>${esc(person.level)}</td></tr>`).join("") || `<tr><td colspan="2">${empty("people.none")}</td></tr>`}</tbody></table></div>`);
+  const rows = data.participants.map((person) => `<tr data-row-text="${esc(`${person.first_name} ${person.last_name} ${person.level || ""}`.toLowerCase())}"><td data-sort="${esc(`${person.first_name} ${person.last_name}`)}"><span class="who"><span class="avatar sm" data-tone="${(Number(person.id) || 0) % 6}">${esc(initials(person.first_name, person.last_name))}</span><strong>${esc(person.first_name)} ${esc(person.last_name)}</strong></span></td><td>${person.level ? `<span class="tag">${esc(person.level)}</span>` : "—"}</td></tr>`).join("");
+  app.innerHTML = shell(label("participant_plural"), `<section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("people")}</span>${esc(label("participant_plural"))} <span class="count">${esc(numberFormat(data.participants.length))}</span></h2><div class="head-tools"><label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("people.search"))}" aria-label="${esc(t("people.search"))}"></label></div></div><table class="table sortable"><thead><tr><th>${esc(t("people.name"))}</th><th>${esc(label("level"))}</th></tr></thead><tbody>${rows || `<tr><td colspan="2">${empty("people.none")}</td></tr>`}</tbody></table></section>`);
+  bindRowFilter();
+}
+
+/** Live filter for any table rows that carry data-row-text. */
+function bindRowFilter() {
+  const box = app.querySelector("[data-filter-rows]");
+  box?.addEventListener("input", () => { const q = box.value.trim().toLowerCase(); app.querySelectorAll("tr[data-row-text]").forEach((row) => { row.hidden = Boolean(q) && !row.dataset.rowText.includes(q); }); });
 }
 
 async function scheduleView() {
@@ -425,16 +888,17 @@ async function enrolmentView() {
   }));
   app.querySelectorAll("[data-fee]").forEach((button) => button.addEventListener("click", async () => {
     const [fee, id] = button.dataset.fee.split("|");
-    try { await api(`/api/bookings/${id}/fee`, {method: "POST", body: JSON.stringify({fee})}); window.alert(t("fees.drafted")); state.view = "finance"; render(); }
-    catch (err) { window.alert(err.message); }
+    try { await api(`/api/bookings/${id}/fee`, {method: "POST", body: JSON.stringify({fee})}); toast(t("fees.drafted"), "good"); state.view = "finance"; render(); }
+    catch (err) { toast(err.message, "bad"); }
   }));
 }
 
 async function creditsView() {
-  const data = await api("/api/credit-packs");
   const manage = state.session.user.role === "owner" || state.session.user.role === "manager";
-  app.innerHTML = shell(t("nav.credits"), `<div class="panel"><table class="table"><caption>${esc(t("credits.packs"))}</caption><thead><tr><th>${esc(t("credits.name"))}</th><th>${esc(t("credits.kind"))}</th><th>${esc(t("credits.left"))}</th><th>${esc(t("common.status"))}</th></tr></thead><tbody>${data.packs.map((pack) => `<tr><td>${esc(pack.name)}</td><td>${pill(pack.kind)}</td><td class="money">${esc(numberFormat(pack.sessions_remaining))} / ${esc(numberFormat(pack.sessions_total))} ${pack.low ? pill("low") : ""}</td><td>${pill(pack.status)}</td></tr>`).join("") || `<tr><td colspan="4">${empty("credits.none")}</td></tr>`}</tbody></table>
-    ${manage ? `<form id="pack-form"><label class="field">${esc(t("credits.familyId"))}<input class="input" name="family_id" type="number" required></label><label class="field">${esc(t("credits.name"))}<input class="input" name="name" required></label><label class="field">${esc(t("credits.kind"))}<select class="input" name="kind"><option value="pack">${esc(t("status.pack"))}</option><option value="membership">${esc(t("status.membership"))}</option></select></label><label class="field">${esc(t("credits.sessions"))}<input class="input" name="sessions" type="number" min="1" value="8" required></label><label class="field">${esc(t("credits.warnAt"))}<input class="input" name="low_balance_at" type="number" min="0" value="2" required></label><label class="field">${esc(t("credits.amount"))}<input class="input" name="amount_cents" type="number" min="0"></label><button class="button" type="submit">${esc(t("credits.record"))}</button><p class="error" id="pack-error" role="alert"></p></form>` : ""}</div>`);
+  const [data, clientList] = await Promise.all([api("/api/credit-packs"), manage ? api("/api/clients").catch(() => ({clients: []})) : Promise.resolve({clients: []})]);
+  const clientOptions = clientList.clients.map((c) => `<option value="${c.id}">${esc(`${c.first_name} ${c.last_name}`.trim())} · ${esc(c.email)}</option>`).join("");
+  app.innerHTML = shell(t("nav.credits"), `<div class="panel"><table class="table"><caption>${esc(t("credits.packs"))}</caption><thead><tr><th>${esc(t("credits.name"))}</th><th>${esc(t("credits.kind"))}</th><th>${esc(t("credits.left"))}</th><th>${esc(t("common.status"))}</th></tr></thead><tbody>${data.packs.map((pack) => `<tr><td>${esc(pack.name)}</td><td>${pill(pack.kind)}</td><td class="money" data-sort="${pack.sessions_remaining}"><span class="meter-row"><span class="meter ${pack.low ? "low" : ""}" style="--fill:${Math.round(100 * (Number(pack.sessions_remaining) || 0) / Math.max(1, Number(pack.sessions_total) || 1))}%" aria-hidden="true"></span>${esc(numberFormat(pack.sessions_remaining))} / ${esc(numberFormat(pack.sessions_total))} ${pack.low ? pill("low") : ""}</span></td><td>${pill(pack.status)}</td></tr>`).join("") || `<tr><td colspan="4">${empty("credits.none")}</td></tr>`}</tbody></table>
+    ${manage ? `<form id="pack-form"><label class="field">${esc(t("credits.familyId"))}${clientOptions ? `<select class="input" name="family_id" required>${clientOptions}</select>` : `<input class="input" name="family_id" type="number" required>`}</label><label class="field">${esc(t("credits.name"))}<input class="input" name="name" required></label><label class="field">${esc(t("credits.kind"))}<select class="input" name="kind"><option value="pack">${esc(t("status.pack"))}</option><option value="membership">${esc(t("status.membership"))}</option></select></label><label class="field">${esc(t("credits.sessions"))}<input class="input" name="sessions" type="number" min="1" value="8" required></label><label class="field">${esc(t("credits.warnAt"))}<input class="input" name="low_balance_at" type="number" min="0" value="2" required></label><label class="field">${esc(t("credits.amount"))}<input class="input" name="amount_cents" type="number" min="0"></label><button class="button" type="submit">${esc(t("credits.record"))}</button><p class="error" id="pack-error" role="alert"></p></form>` : ""}</div>`);
   app.querySelector("#pack-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
@@ -629,28 +1093,29 @@ async function financeView() {
   const rows = data.invoices.map((invoice) => {
     const status = invoice.payment_status;
     const actions = [
-      `<a class="button ghost" href="/invoices/${invoice.id}/print" target="_blank" rel="noopener">${esc(t("invoice.view"))}</a>`,
+      `<a class="button sm ghost" href="/invoices/${invoice.id}/print" target="_blank" rel="noopener">${icon("eye")}${esc(t("invoice.view"))}</a>`,
+      ["paid", "partial", "part_refunded", "overdue", "unpaid"].includes(status) && (invoice.paid_cents || 0) > 0 ? `<button class="button sm ghost" type="button" data-refund-invoice="${invoice.id}">${icon("refunds")}${esc(t("refunds.refund"))}</button>` : "",
       status === "draft" ? `<button class="button" type="button" data-approve-invoice="${invoice.id}">${esc(t("finance.approve"))}</button>` : "",
       invoice.status === "approved" && status !== "void" ? `<button class="button" type="button" data-send-invoice="${invoice.id}">${esc(t("finance.send"))}</button>` : "",
       ["unpaid", "partial", "overdue"].includes(status) ? `<button class="button secondary" type="button" data-pay="${invoice.id}">${esc(t("payments.record"))}</button>` : "",
       data.payments_enabled && status !== "void" ? `<button class="button ghost" type="button" data-pay-link="${invoice.id}">${esc(t("finance.attach"))}</button>` : "",
       status !== "void" && !invoice.paid_cents ? `<button class="button ghost danger" type="button" data-void="${invoice.id}">${esc(t("invoice.void"))}</button>` : "",
     ].join("");
-    return `<tr><td><strong>${esc(invoice.number || t("invoice.noNumber"))}</strong><br><span class="micro">${esc(invoice.description)}</span></td><td>${esc(clientName(invoice))}</td><td>${cash(invoice.amount_cents)}</td><td>${cash(invoice.balance_cents)}</td><td>${pill(status)}</td><td>${esc(invoice.due_date ? formatDay(invoice.due_date) : "—")}</td><td class="row-actions">${actions}</td></tr>`;
+    return `<tr data-row-text="${esc(`${invoice.number || ""} ${clientName(invoice)} ${invoice.description}`.toLowerCase())}"><td data-sort="${esc(invoice.number || "")}"><strong class="mono">${esc(invoice.number || t("invoice.noNumber"))}</strong><span class="micro">${esc(invoice.description)}</span></td><td><span class="who"><span class="avatar sm" data-tone="${(Number(invoice.family_id) || 0) % 6}">${esc(initials(invoice.client_first_name, invoice.client_last_name))}</span>${esc(clientName(invoice))}</span></td><td class="num" data-sort="${invoice.amount_cents}">${cash(invoice.amount_cents)}</td><td class="num" data-sort="${invoice.balance_cents}">${cash(invoice.balance_cents)}</td><td>${pill(status)}</td><td data-sort="${esc(invoice.due_date || "")}">${esc(invoice.due_date ? formatDay(invoice.due_date) : "—")}</td><td class="row-actions">${actions}</td></tr>`;
   }).join("");
   const options = clients.clients.map((c) => `<option value="${c.id}">${esc(`${c.first_name} ${c.last_name}`.trim())} · ${esc(c.email)}</option>`).join("");
-  const paymentRows = payments.payments.slice(0, 20).map((p) => `<tr><td>${esc(formatDay(p.received_on))}</td><td>${esc(`${p.first_name || ""} ${p.last_name || ""}`.trim())}</td><td>${pill(p.kind)} ${esc(t(`status.${p.method}`))}</td><td>${cash(p.kind === "refund" ? -p.amount_cents : p.amount_cents)}</td><td>${esc(p.invoice_number || "")}</td><td class="row-actions"><a class="button ghost" href="/receipts/${p.id}/print" target="_blank" rel="noopener">${esc(t("invoice.receipt"))}</a>${p.voided_at ? pill("void") : `<button class="button ghost danger" type="button" data-void-payment="${p.id}">${esc(t("invoice.void"))}</button>`}</td></tr>`).join("");
-  app.innerHTML = shell(t("nav.invoices"), `<div class="metric-row"><article class="metric money"><span>${esc(t("home.outstanding"))}</span><strong>${esc(money(summary.outstanding_cents))}</strong></article><article class="metric money ${summary.overdue_cents ? "alert" : ""}"><span>${esc(t("home.overdue"))}</span><strong>${esc(money(summary.overdue_cents))}</strong></article><article class="metric money"><span>${esc(t("home.receivedMonth"))}</span><strong>${esc(money(summary.received_month_cents))}</strong></article></div>
-    <div class="panel"><p>${esc(taxOn ? t("finance.taxOn", {tax: taxCfg.tax_label, number: taxCfg.business_number ? `${taxCfg.business_number_label || ""} ${taxCfg.business_number}`.trim() : "—"}) : t("finance.taxOff"))} ${esc(state.config.xero_enabled ? t("finance.on") : t("finance.off"))}</p>
-    <table class="table"><thead><tr><th>${esc(t("invoice.number"))}</th><th>${esc(label("family"))}</th><th>${esc(t("invoice.total"))}</th><th>${esc(t("invoice.balance"))}</th><th>${esc(t("common.status"))}</th><th>${esc(t("invoice.due"))}</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="7">${empty("finance.none")}</td></tr>`}</tbody></table></div>
-    <form id="invoice-form" class="panel"><h2>${esc(t("finance.newInvoice"))}</h2>
+  const paymentRows = payments.payments.slice(0, 20).map((p) => `<tr><td>${esc(formatDay(p.received_on))}</td><td>${esc(`${p.first_name || ""} ${p.last_name || ""}`.trim())}</td><td>${pill(p.kind)} ${esc(t(`status.${p.method}`))}</td><td class="num" data-sort="${p.kind === "refund" ? -p.amount_cents : p.amount_cents}">${cash(p.kind === "refund" ? -p.amount_cents : p.amount_cents)}</td><td><span class="mono">${esc(p.invoice_number || "")}</span></td><td class="row-actions"><a class="button sm ghost" href="/receipts/${p.id}/print" target="_blank" rel="noopener">${esc(t("invoice.receipt"))}</a>${p.voided_at ? pill("void") : `<button class="button sm ghost danger" type="button" data-void-payment="${p.id}">${esc(t("invoice.void"))}</button>`}</td></tr>`).join("");
+  app.innerHTML = shell(t("nav.invoices"), `<div class="kpi-row">${metricCard({label: t("home.outstanding"), value: summary.outstanding_cents, kind: "money", icon: "wallet"}, 0)}${metricCard({label: t("home.overdue"), value: summary.overdue_cents, kind: "money", alert: summary.overdue_cents > 0}, 1)}${metricCard({label: t("home.receivedMonth"), value: summary.received_month_cents, kind: "money", icon: "trend"}, 2)}${metricCard({label: t("finance.drafts"), value: data.invoices.filter((row) => row.payment_status === "draft").length, icon: "finance"}, 3)}</div>
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("nav.invoices"))}</h2><div class="head-tools"><label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("finance.search"))}" aria-label="${esc(t("finance.search"))}"></label><a class="button magic" href="#invoice-form">${icon("plus")}${esc(t("finance.newInvoice"))}</a></div></div><p class="micro status-line">${esc(taxOn ? t("finance.taxOn", {tax: taxCfg.tax_label, number: taxCfg.business_number ? `${taxCfg.business_number_label || ""} ${taxCfg.business_number}`.trim() : "—"}) : t("finance.taxOff"))} ${esc(state.config.xero_enabled ? t("finance.on") : t("finance.off"))}</p>
+    <table class="table sortable"><thead><tr><th>${esc(t("invoice.number"))}</th><th>${esc(label("family"))}</th><th class="num">${esc(t("invoice.total"))}</th><th class="num">${esc(t("invoice.balance"))}</th><th>${esc(t("common.status"))}</th><th>${esc(t("invoice.due"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="7">${empty("finance.none")}</td></tr>`}</tbody></table></section>
+    <form id="invoice-form" class="card form-card"><div class="card-head"><h2><span class="card-icon">${icon("plus")}</span>${esc(t("finance.newInvoice"))}</h2></div>
       <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${options}</select></label>
       <div class="line-grid" id="lines">${lineRow(0, taxOn, taxCfg.tax_label)}</div>
       <div class="row-actions"><button class="button ghost" type="button" id="add-line">${esc(t("invoice.addLine"))}</button></div>
       <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="notes" maxlength="1000"></textarea></label>
       <p class="preview-total" id="invoice-preview" aria-live="polite"></p>
       <p class="error" id="invoice-error" role="alert"></p><button class="button" type="submit">${esc(t("finance.draft"))}</button></form>
-    <div class="panel"><h2>${esc(t("payments.recent"))}</h2><table class="table"><tbody>${paymentRows || `<tr><td>${empty("payments.none")}</td></tr>`}</tbody></table></div>`);
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("wallet")}</span>${esc(t("payments.recent"))}</h2></div><table class="table sortable"><thead><tr><th>${esc(t("payments.date"))}</th><th>${esc(label("family"))}</th><th>${esc(t("invoice.method"))}</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("invoice.number"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${paymentRows || `<tr><td colspan="6">${empty("payments.none")}</td></tr>`}</tbody></table></section>`);
   const form = app.querySelector("#invoice-form");
   const lines = form.querySelector("#lines");
   const rate = taxOn ? taxCfg.tax_rate_bp / 10000 : 0;
@@ -679,25 +1144,20 @@ async function financeView() {
   });
   const byId = Object.fromEntries(data.invoices.map((row) => [String(row.id), row]));
   const act = (selector, handler) => app.querySelectorAll(selector).forEach((button) => button.addEventListener("click", async () => {
-    try { await handler(button); } catch (err) { window.alert(err.message); }
+    try { await handler(button); } catch (err) { toast(err.message, "bad"); }
   }));
   act("[data-approve-invoice]", async (b) => { await api(`/api/invoices/${b.dataset.approveInvoice}/approve`, {method: "POST", body: "{}"}); render(); });
-  act("[data-send-invoice]", async (b) => { const r = await api(`/api/invoices/${b.dataset.sendInvoice}/send`, {method: "POST", body: "{}"}); if (r.delivery) window.alert(r.delivery); render(); });
+  act("[data-send-invoice]", async (b) => { const r = await api(`/api/invoices/${b.dataset.sendInvoice}/send`, {method: "POST", body: "{}"}); toast(r.delivery || t("invoice.done"), "good"); render(); });
   act("[data-void]", async (b) => { if (!window.confirm(t("invoice.voidConfirm"))) return; await api(`/api/invoices/${b.dataset.void}/void`, {method: "POST", body: "{}"}); render(); });
   act("[data-void-payment]", async (b) => { if (!window.confirm(t("payments.voidConfirm"))) return; await api(`/api/payments/${b.dataset.voidPayment}/void`, {method: "POST", body: "{}"}); render(); });
   act("[data-pay]", async (b) => paymentDialog(byId[b.dataset.pay]));
+  act("[data-refund-invoice]", async (b) => { const packs = await api("/api/credit-packs").catch(() => ({packs: []})); refundDialog({invoices: data.invoices, packs: packs.packs, invoiceId: b.dataset.refundInvoice}); });
+  bindRowFilter();
   act("[data-pay-link]", async (b) => {
     const note = window.prompt(t("finance.prompt"));
     if (note === null) return;
     await api(`/api/invoices/${b.dataset.payLink}/payment-link`, {method: "POST", body: JSON.stringify({note})}); render();
   });
-}
-
-async function clientInvoicesView() {
-  const data = await api("/api/invoices");
-  const owing = data.invoices.filter((row) => ["unpaid", "partial", "overdue"].includes(row.payment_status)).reduce((sum, row) => sum + row.balance_cents, 0);
-  const cards = data.invoices.map((invoice) => `<article class="slot"><div><strong>${esc(invoice.number || "")}</strong> ${pill(invoice.payment_status)}<p>${esc(invoice.description)}</p><p>${esc(t("invoice.total"))} ${cash(invoice.amount_cents)} · ${esc(t("invoice.balance"))} ${cash(invoice.balance_cents)}${invoice.due_date ? ` · ${esc(t("invoice.due"))} ${esc(formatDay(invoice.due_date))}` : ""}</p>${invoice.payment_note ? `<p class="micro">${esc(invoice.payment_note)}</p>` : ""}</div><div class="row-actions"><a class="button secondary" href="/invoices/${invoice.id}/print" target="_blank" rel="noopener">${esc(t("invoice.view"))}</a>${invoice.payment_url && invoice.balance_cents ? `<a class="button" href="${esc(invoice.payment_url)}" rel="noopener">${esc(t("booking.pay"))}</a>` : ""}</div></article>`).join("");
-  app.innerHTML = shell(t("nav.invoices"), `<div class="metric-row"><article class="metric money ${owing ? "alert" : ""}"><span>${esc(t("home.owing"))}</span><strong>${esc(money(owing))}</strong></article></div><div class="panel"><div class="slot-list">${cards || empty("finance.none")}</div></div>`);
 }
 
 function calendarPanel() {
@@ -734,6 +1194,7 @@ async function businessPanels() {
     <label class="field">${esc(t("tax.terms"))}<input class="input" name="payment_terms_days" type="number" min="0" max="365" value="${esc(cfg.payment_terms_days)}"></label>
     <label class="field">${esc(t("tax.bank"))}<textarea class="textarea" name="bank_details">${esc(cfg.bank_details)}</textarea></label>
     <label class="field">${esc(t("tax.footer"))}<input class="input" name="invoice_footer" value="${esc(cfg.invoice_footer)}"></label>
+    <div class="grid-2 brand-row"><label class="field">${esc(t("tax.accent"))}<span class="colour-field"><input type="color" name="invoice_accent" value="${esc(cfg.invoice_accent || "#6d4aff")}"><code>${esc(cfg.invoice_accent || "#6d4aff")}</code></span></label><label class="field">${esc(t("tax.logo"))}<input class="input" name="invoice_logo" type="url" placeholder="https://" value="${esc(cfg.invoice_logo || "")}"></label></div><p class="micro">${esc(t("tax.brandHint"))}</p>
     <h3>${esc(t("tax.feesTitle"))}</h3>
     <label class="field">${esc(t("tax.noShowFee"))}<input class="input" name="noshow_fee" inputmode="decimal" value="${esc(centsToInput(cfg.noshow_fee_cents))}"></label>
     <label class="field">${esc(t("tax.lateFee"))}<input class="input" name="late_fee" inputmode="decimal" value="${esc(centsToInput(cfg.late_cancel_fee_cents))}"></label>
@@ -752,7 +1213,7 @@ async function businessPanels() {
     <div class="row-actions">${xero.enabled && xero.credentials && !xero.connected && isOwner() ? `<button class="button" type="button" id="xero-connect">${esc(t("xero.connect"))}</button>` : ""}${xero.connected ? `<button class="button" type="button" id="xero-sync">${esc(t("xero.sync"))}</button><button class="button ghost" type="button" id="xero-disconnect">${esc(t("xero.disconnect"))}</button>` : ""}</div><p id="xero-result" role="status"></p></section>
   ${isOwner() ? `<section class="panel" id="export-panel"><h2>${esc(t("export.title"))}</h2><p>${esc(t("export.body"))}</p><div class="row-actions"><a class="button" href="/api/export/csv" download>${esc(t("export.csv"))}</a><a class="button secondary" href="/api/export/database" download>${esc(t("export.database"))}</a></div><p class="micro">${esc(t("export.note"))}</p></section>` : ""}
   ${calendarPanel()}`;
-  section.insertAdjacentHTML("beforeend", html);
+  (section.querySelector(".view-body") || section).insertAdjacentHTML("beforeend", html);
   bindCalendarPanel();
   app.querySelector("#tax-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -764,6 +1225,7 @@ async function businessPanels() {
         business_number_label: cfg.business_number_label, legal_name: f.get("legal_name") || "", business_address: f.get("business_address") || "",
         invoice_prefix: f.get("invoice_prefix") || "INV-", receipt_prefix: cfg.receipt_prefix, payment_terms_days: Number(f.get("payment_terms_days")) || 0,
         bank_details: f.get("bank_details") || "", invoice_footer: f.get("invoice_footer") || "",
+        invoice_accent: f.get("invoice_accent") || "", invoice_logo: f.get("invoice_logo") || "",
         noshow_fee_cents: toCents(f.get("noshow_fee")), late_cancel_fee_cents: toCents(f.get("late_fee")),
         overdue_reminders: f.get("overdue_reminders") === "on", review_link: f.get("review_link") || "",
         review_delay_hours: Number(f.get("review_delay_hours")) || 0})});
@@ -883,10 +1345,22 @@ function fillLocales() {
 async function signOut() {
   try { await api("/api/logout", {method:"POST", body:"{}"}); } catch (_) {}
   state.session = null;
+  state.notify = null;
   state.view = "home";
   render();
 }
-document.querySelector("#sign-out").addEventListener("click", signOut);
+document.querySelector("#sign-out").addEventListener("click", () => { closeAccount(); signOut(); });
+document.querySelector("#account-theme").addEventListener("click", () => setTheme(isLight() ? "dark" : "light"));
+document.querySelector("#account-button").addEventListener("click", (event) => {
+  const menu = document.querySelector("#account-menu");
+  const open = menu.hidden;
+  menu.hidden = !open;
+  event.currentTarget.setAttribute("aria-expanded", String(open));
+  if (open) menu.querySelector("button")?.focus();
+});
+document.addEventListener("click", (event) => { if (!event.target.closest("#account")) closeAccount(); });
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !document.querySelector("#account-menu").hidden) { closeAccount(); document.querySelector("#account-button").focus(); } });
+document.querySelector("#notify").addEventListener("click", () => go(state.notify?.view || "messages"));
 document.querySelector("#theme-toggle").addEventListener("click", () => setTheme(isLight() ? "dark" : "light"));
 document.querySelector("#open-palette").addEventListener("click", () => palette.open());
 document.querySelector("#locale-select").addEventListener("change", (event) => {
@@ -902,3 +1376,171 @@ fillLocales();
 if (config.demo) state.demo = await api("/api/demo");
 if (config.needs_setup) state.view = "setup";
 render();
+
+/* ---------- Refunds & returns ---------- */
+const REFUND_REASONS = () => [["cancellation", t("status.cancellation")], ["no_show_waiver", t("status.no_show_waiver")], ["service_issue", t("status.service_issue")], ["goodwill", t("status.goodwill")], ["product_return", t("status.product_return")], ["other", t("status.other")]];
+const REFUND_METHODS = () => [["bank", t("status.bank")], ["cash", t("status.cash")], ["card", t("status.card")], ["link", t("status.link")], ["store_credit", t("status.store_credit")], ["pack_credit", t("status.pack_credit")]];
+const CONDITIONS = () => [["", "—"], ["unopened", t("status.unopened")], ["as_new", t("status.as_new")], ["used", t("status.used")], ["damaged", t("status.damaged")]];
+const opts = (pairs, chosen = "") => pairs.map(([value, name]) => `<option value="${esc(value)}" ${value === chosen ? "selected" : ""}>${esc(name)}</option>`).join("");
+const personName = (row) => `${row.first_name || row.client_first_name || ""} ${row.last_name || row.client_last_name || ""}`.trim();
+
+function refundDialog({invoices, packs, invoiceId = ""}) {
+  const refundable = invoices.filter((row) => !["draft", "void", "refunded"].includes(row.payment_status));
+  const choices = refundable.map((row) => [String(row.id), `${row.number || ""} · ${personName(row)} · ${money(row.amount_cents - (row.credited_cents || 0))}`]);
+  openDialog(`<div class="dialog-head"><span class="card-icon">${icon("refunds")}</span><div><h2>${esc(t("refunds.new"))}</h2><p class="micro">${esc(t("refunds.newHint"))}</p></div></div>
+    <label class="field">${esc(t("refunds.invoice"))}<select class="input" name="invoice_id" required>${opts([["", "—"], ...choices], String(invoiceId))}</select></label>
+    <div class="segmented" role="radiogroup" aria-label="${esc(t("refunds.type"))}"><label><input type="radio" name="kind" value="refund" checked><span>${esc(t("status.refund"))}</span></label><label><input type="radio" name="kind" value="return"><span>${esc(t("status.return"))}</span></label></div>
+    <div class="segmented" role="radiogroup" aria-label="${esc(t("refunds.by"))}"><label><input type="radio" name="mode" value="amount" checked><span>${esc(t("refunds.byAmount"))}</span></label><label><input type="radio" name="mode" value="lines"><span>${esc(t("refunds.byLines"))}</span></label></div>
+    <div data-mode="amount"><label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" placeholder="0.00"></label><p class="micro" data-max></p></div>
+    <div data-mode="lines" hidden><div class="pick-lines" data-lines><p class="micro">${esc(t("refunds.pickInvoice"))}</p></div></div>
+    <div class="grid-2"><label class="field">${esc(t("refunds.reason"))}<select class="input" name="reason" required>${opts(REFUND_REASONS(), "cancellation")}</select></label>
+    <label class="field">${esc(t("refunds.method"))}<select class="input" name="method" required>${opts(REFUND_METHODS())}</select></label></div>
+    <div class="grid-2" data-pack hidden><label class="field">${esc(t("refunds.pack"))}<select class="input" name="pack_id"></select></label><label class="field">${esc(t("refunds.sessions"))}<input class="input" name="pack_sessions" type="number" min="0" max="500" value="1"></label></div>
+    <fieldset class="return-box" data-return hidden><legend>${esc(t("refunds.returnDetails"))}</legend><label class="field">${esc(t("credit.returned"))}<input class="input" name="items_returned" maxlength="500"></label>
+    <div class="grid-2"><label class="field">${esc(t("credit.condition"))}<select class="input" name="item_condition">${opts(CONDITIONS())}</select></label><label class="check"><input type="checkbox" name="restock"><span>${esc(t("refunds.restock"))}</span></label></div></fieldset>
+    <label class="field">${esc(t("refunds.notes"))}<textarea class="textarea" name="notes" maxlength="1000" rows="2"></textarea></label>
+    <label class="check"><input type="checkbox" name="issue" checked><span>${esc(t("refunds.issueNow"))}</span></label>`,
+  async (data) => {
+    const mode = data.get("mode");
+    const body = {invoice_id: Number(data.get("invoice_id")), kind: data.get("kind"), reason: data.get("reason"), method: data.get("method"), notes: data.get("notes") || "",
+      items_returned: data.get("items_returned") || "", item_condition: data.get("item_condition") || "", restock: data.get("restock") === "on", issue: data.get("issue") === "on"};
+    if (mode === "lines") {
+      body.lines = [...document.querySelectorAll(".sheet-dialog [data-line-pick]")].filter((box) => box.checked).map((box) => ({line_id: Number(box.value), quantity: Number(box.closest(".pick-line").querySelector("input[type=number]").value) || 1}));
+      if (!body.lines.length) throw new Error(t("refunds.pickLine"));
+    } else {
+      body.amount_cents = toCents(data.get("amount"));
+      if (!(body.amount_cents > 0)) throw new Error(t("error.lineAmount"));
+    }
+    if (body.method === "pack_credit") { body.pack_id = Number(data.get("pack_id")) || null; body.pack_sessions = Number(data.get("pack_sessions")) || 0; }
+    const result = await api("/api/refunds", {method: "POST", body: JSON.stringify(body)});
+    toast(result.number ? t("refunds.issued", {number: result.number}) : t("refunds.saved"), "good");
+  });
+  const dialog = document.querySelector(".sheet-dialog:last-of-type");
+  const form = dialog.querySelector("form");
+  const sync = async () => {
+    const kind = form.querySelector("[name=kind]:checked").value;
+    const mode = form.querySelector("[name=mode]:checked").value;
+    dialog.querySelector("[data-return]").hidden = kind !== "return";
+    if (kind === "return" && form.reason.value === "cancellation") form.reason.value = "product_return";
+    dialog.querySelector("[data-mode=amount]").hidden = mode !== "amount";
+    dialog.querySelector("[data-mode=lines]").hidden = mode !== "lines";
+    const invoice = refundable.find((row) => String(row.id) === form.invoice_id.value);
+    const packBox = dialog.querySelector("[data-pack]");
+    packBox.hidden = form.method.value !== "pack_credit";
+    if (invoice) {
+      const left = invoice.amount_cents - (invoice.credited_cents || 0);
+      dialog.querySelector("[data-max]").textContent = t("refunds.maxHint", {amount: money(left), paid: money(invoice.paid_cents || 0)});
+      if (!form.amount.value) form.amount.placeholder = centsToInput(Math.min(left, invoice.paid_cents || left));
+      const mine = packs.filter((pack) => pack.family_id === invoice.family_id && pack.status !== "void");
+      form.pack_id.innerHTML = opts(mine.map((pack) => [String(pack.pack_id), `${pack.name} · ${pack.sessions_remaining}/${pack.sessions_total}`])) || `<option value="">—</option>`;
+    }
+  };
+  form.addEventListener("change", (event) => {
+    if (event.target.name === "invoice_id") loadLines();
+    sync();
+  });
+  async function loadLines() {
+    const box = dialog.querySelector("[data-lines]");
+    if (!form.invoice_id.value) return;
+    box.innerHTML = skeletonLine();
+    try {
+      const detail = await api(`/api/invoices/${form.invoice_id.value}`);
+      box.innerHTML = detail.lines.map((line) => `<label class="pick-line"><input type="checkbox" data-line-pick value="${line.id ?? 0}"><span><b>${esc(line.description)}</b><small>${esc(money(line.unit_cents))} × ${esc(String(line.quantity_x100 / 100))}</small></span><input class="input" type="number" min="0.01" step="0.01" max="${line.quantity_x100 / 100}" value="${line.quantity_x100 / 100}" aria-label="${esc(t("invoice.qty"))}"></label>`).join("");
+    } catch (err) { box.textContent = err.message; }
+  }
+  if (invoiceId) loadLines();
+  sync();
+}
+const skeletonLine = () => `<span class="skeleton-line" aria-hidden="true"></span>`;
+
+function decisionDialog(item, packs) {
+  const mine = packs.filter((pack) => pack.family_id === item.family_id && pack.status !== "void");
+  openDialog(`<div class="dialog-head"><span class="card-icon">${icon("check")}</span><div><h2>${esc(t("refunds.approveTitle"))}</h2><p class="micro">${esc(item.invoice_number)} · ${esc(personName(item))}</p></div></div>
+    ${item.client_note ? `<blockquote class="quote">${esc(item.client_note)}</blockquote>` : ""}
+    <div class="grid-2"><label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" value="${esc(centsToInput(item.amount_cents))}" required></label>
+    <label class="field">${esc(t("refunds.method"))}<select class="input" name="method">${opts(REFUND_METHODS())}</select></label></div>
+    <div class="grid-2" data-pack hidden><label class="field">${esc(t("refunds.pack"))}<select class="input" name="pack_id">${opts(mine.map((pack) => [String(pack.pack_id), pack.name])) || `<option value="">—</option>`}</select></label><label class="field">${esc(t("refunds.sessions"))}<input class="input" name="pack_sessions" type="number" min="0" value="1"></label></div>
+    ${item.kind === "return" ? `<div class="grid-2"><label class="field">${esc(t("credit.condition"))}<select class="input" name="item_condition">${opts(CONDITIONS())}</select></label><label class="check"><input type="checkbox" name="restock"><span>${esc(t("refunds.restock"))}</span></label></div>` : ""}
+    <label class="field">${esc(t("refunds.notes"))}<textarea class="textarea" name="notes" rows="2" maxlength="1000"></textarea></label>
+    <label class="check"><input type="checkbox" name="issue" checked><span>${esc(t("refunds.issueNow"))}</span></label>`,
+  async (data) => {
+    const body = {amount_cents: toCents(data.get("amount")), method: data.get("method"), notes: data.get("notes") || "", issue: data.get("issue") === "on",
+      item_condition: data.get("item_condition") || "", restock: data.get("restock") === "on"};
+    if (body.method === "pack_credit") { body.pack_id = Number(data.get("pack_id")) || null; body.pack_sessions = Number(data.get("pack_sessions")) || 0; }
+    const result = await api(`/api/refunds/${item.id}/approve`, {method: "POST", body: JSON.stringify(body)});
+    toast(result.number ? t("refunds.issued", {number: result.number}) : t("refunds.saved"), "good");
+  });
+  const dialog = document.querySelector(".sheet-dialog:last-of-type");
+  const form = dialog.querySelector("form");
+  form.method.addEventListener("change", () => { dialog.querySelector("[data-pack]").hidden = form.method.value !== "pack_credit"; });
+}
+
+async function refundsView() {
+  const [data, invoices, packs] = await Promise.all([api("/api/refunds"), api("/api/invoices"), api("/api/credit-packs").catch(() => ({packs: []}))]);
+  const s = data.summary || {};
+  const filter = state.refundFilter || "";
+  const rows = data.refunds.filter((row) => !filter || row.status === filter);
+  const count = (status) => data.refunds.filter((row) => row.status === status).length;
+  const chips = [["", t("refunds.all"), data.refunds.length], ["requested", t("status.requested"), count("requested")], ["approved", t("status.approved"), count("approved")], ["refunded", t("status.refunded"), count("refunded")], ["declined", t("status.declined"), count("declined")]]
+    .map(([value, name, n]) => `<button type="button" class="chip" data-filter="${value}" aria-pressed="${filter === value}">${esc(name)}<b>${esc(numberFormat(n))}</b></button>`).join("");
+  const reasonName = Object.fromEntries(REFUND_REASONS());
+  const body = rows.map((row) => {
+    const actions = [
+      row.status === "requested" ? `<button class="button sm" type="button" data-approve-refund="${row.id}">${esc(t("refunds.approve"))}</button>` : "",
+      row.status === "approved" ? `<button class="button sm" type="button" data-issue-refund="${row.id}">${esc(t("refunds.issue"))}</button>` : "",
+      ["requested", "approved"].includes(row.status) ? `<button class="button sm ghost danger" type="button" data-decline-refund="${row.id}">${esc(t("refunds.decline"))}</button>` : "",
+      row.status === "refunded" ? `<a class="button sm ghost" href="/credit-notes/${row.id}/print" target="_blank" rel="noopener">${icon("finance")}${esc(t("refunds.creditNote"))}</a>` : "",
+    ].join("");
+    return `<tr><td data-sort="${esc(row.number || "")}"><strong class="mono">${esc(row.number || "—")}</strong><span class="micro">${esc(formatDay(String(row.created_at).slice(0, 10)))}</span></td><td><span class="mono">${esc(row.invoice_number)}</span></td><td><span class="who"><span class="avatar sm" data-tone="${(Number(row.family_id) || 0) % 6}">${esc(initials(row.first_name, row.last_name))}</span>${esc(personName(row))}</span></td><td>${pill(row.kind)} <span class="micro">${esc(reasonName[row.reason] || row.reason)}</span></td><td>${row.method ? esc(t(`status.${row.method}`)) : "—"}</td><td class="num" data-sort="${row.amount_cents}">${cash(row.amount_cents)}${row.tax_cents ? `<span class="micro">${esc(t("refunds.gstIn", {amount: money(row.tax_cents)}))}</span>` : ""}</td><td>${pill(row.status)}</td><td class="row-actions">${actions}</td></tr>`;
+  }).join("");
+  app.innerHTML = shell(t("nav.refunds"), `<div class="kpi-row">
+      ${metricCard({label: t("refunds.refundedMonth"), value: s.refunded_month_cents || 0, kind: "money", icon: "refunds"}, 0)}
+      ${metricCard({label: t("refunds.pending"), value: s.pending || 0, icon: "bell", alert: (s.pending || 0) > 0}, 1)}
+      ${metricCard({label: t("refunds.notesMonth"), value: s.refunded_month_count || 0, icon: "finance"}, 2)}
+      ${metricCard({label: t("refunds.returnsMonth"), value: s.returns_month || 0, icon: "credits"}, 3)}</div>
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("refunds")}</span>${esc(t("refunds.title"))}</h2><button class="button magic" type="button" data-new-refund>${icon("plus")}${esc(t("refunds.new"))}</button></div>
+      <div class="chip-row" role="group" aria-label="${esc(t("refunds.filter"))}">${chips}</div>
+      <table class="table sortable"><thead><tr><th>${esc(t("refunds.number"))}</th><th>${esc(t("refunds.invoice"))}</th><th>${esc(label("family"))}</th><th>${esc(t("refunds.reason"))}</th><th>${esc(t("refunds.method"))}</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead>
+      <tbody>${body || `<tr><td colspan="8">${filter ? empty("refunds.noneFiltered") : empty("refunds.none")}</td></tr>`}</tbody></table>
+      <p class="micro footnote">${esc(t("refunds.footnote"))}</p></section>`);
+  const byId = Object.fromEntries(data.refunds.map((row) => [String(row.id), row]));
+  app.querySelectorAll("[data-filter]").forEach((chip) => chip.addEventListener("click", () => { state.refundFilter = chip.dataset.filter; render(); }));
+  app.querySelector("[data-new-refund]").addEventListener("click", () => refundDialog({invoices: invoices.invoices, packs: packs.packs}));
+  const act = (selector, handler) => app.querySelectorAll(selector).forEach((button) => button.addEventListener("click", async () => { try { await handler(button); } catch (err) { toast(err.message, "bad"); } }));
+  act("[data-approve-refund]", async (b) => decisionDialog(byId[b.dataset.approveRefund], packs.packs));
+  act("[data-issue-refund]", async (b) => { const r = await api(`/api/refunds/${b.dataset.issueRefund}/issue`, {method: "POST", body: "{}"}); toast(t("refunds.issued", {number: r.number}), "good"); render(); });
+  act("[data-decline-refund]", async (b) => { if (!window.confirm(t("refunds.declineConfirm"))) return; await api(`/api/refunds/${b.dataset.declineRefund}/decline`, {method: "POST", body: "{}"}); toast(t("refunds.declined"), ""); render(); });
+}
+
+function requestRefundDialog(invoice) {
+  openDialog(`<div class="dialog-head"><span class="card-icon">${icon("refunds")}</span><div><h2>${esc(t("refunds.requestTitle"))}</h2><p class="micro">${esc(invoice.number || "")} · ${esc(money(invoice.amount_cents))}</p></div></div>
+    <div class="segmented" role="radiogroup" aria-label="${esc(t("refunds.type"))}"><label><input type="radio" name="kind" value="refund" checked><span>${esc(t("status.refund"))}</span></label><label><input type="radio" name="kind" value="return"><span>${esc(t("status.return"))}</span></label></div>
+    <label class="field">${esc(t("refunds.reason"))}<select class="input" name="reason" required>${opts(REFUND_REASONS(), "cancellation")}</select></label>
+    <label class="field">${esc(t("refunds.amountOptional"))}<input class="input" name="amount" inputmode="decimal" placeholder="${esc(centsToInput(invoice.amount_cents - (invoice.credited_cents || 0)))}"></label>
+    <label class="field">${esc(t("credit.returned"))}<input class="input" name="items_returned" maxlength="500"></label>
+    <label class="field">${esc(t("refunds.tellUs"))}<textarea class="textarea" name="note" rows="3" maxlength="1000"></textarea></label>`,
+  async (data) => {
+    const body = {invoice_id: invoice.id, kind: data.get("kind"), reason: data.get("reason"), note: data.get("note") || "", items_returned: data.get("items_returned") || ""};
+    const cents = toCents(data.get("amount"));
+    if (cents > 0) body.amount_cents = cents;
+    await api("/api/refunds/request", {method: "POST", body: JSON.stringify(body)});
+    toast(t("refunds.requested"), "good");
+  });
+}
+
+async function clientInvoicesView() {
+  const [data, refunds] = await Promise.all([api("/api/invoices"), api("/api/refunds").catch(() => ({refunds: []}))]);
+  const owing = data.invoices.filter((row) => ["unpaid", "partial", "overdue"].includes(row.payment_status)).reduce((sum, row) => sum + row.balance_cents, 0);
+  const paid = data.invoices.reduce((sum, row) => sum + (row.paid_cents || 0), 0);
+  const open = new Set(refunds.refunds.filter((row) => ["requested", "approved"].includes(row.status)).map((row) => row.invoice_id));
+  const cards = data.invoices.map((invoice) => {
+    const canAsk = !["draft", "void", "refunded"].includes(invoice.payment_status) && !open.has(invoice.id);
+    return `<article class="doc-card" data-status="${esc(invoice.payment_status)}"><div class="doc-icon">${icon("finance")}</div><div class="doc-main"><div class="doc-top"><strong class="mono">${esc(invoice.number || "")}</strong>${pill(invoice.payment_status)}</div><p>${esc(invoice.description)}</p><p class="micro">${invoice.due_date ? `${esc(t("invoice.due"))} ${esc(formatDay(invoice.due_date))}` : ""}${invoice.payment_note ? ` · ${esc(invoice.payment_note)}` : ""}</p></div><div class="doc-amount"><span class="micro">${esc(invoice.balance_cents ? t("invoice.balance") : t("invoice.total"))}</span><b>${esc(money(invoice.balance_cents || invoice.amount_cents))}</b></div><div class="row-actions"><a class="button sm secondary" href="/invoices/${invoice.id}/print" target="_blank" rel="noopener">${esc(t("invoice.view"))}</a>${invoice.payment_url && invoice.balance_cents ? `<a class="button sm magic" href="${esc(invoice.payment_url)}" rel="noopener">${esc(t("booking.pay"))}</a>` : ""}${canAsk ? `<button class="button sm ghost" type="button" data-ask-refund="${invoice.id}">${esc(t("refunds.request"))}</button>` : ""}</div></article>`;
+  }).join("");
+  const asks = refunds.refunds.map((row) => `<li class="tl-item"><span class="tl-dot" aria-hidden="true"></span><div class="tl-body"><b>${esc(row.invoice_number)} · ${esc(money(row.amount_cents))}</b><span class="micro">${esc(formatDay(String(row.created_at).slice(0, 10)))} · ${esc(t(`status.${row.reason}`))}</span></div>${pill(row.status)}${row.status === "refunded" ? `<a class="button sm ghost" href="/credit-notes/${row.id}/print" target="_blank" rel="noopener">${esc(t("refunds.creditNote"))}</a>` : ""}</li>`).join("");
+  app.innerHTML = shell(t("nav.invoices"), `<div class="kpi-row two">${metricCard({label: t("home.owing"), value: owing, kind: "money", icon: "wallet", alert: owing > 0}, 0)}${metricCard({label: t("invoice.paid"), value: paid, kind: "money", icon: "check"}, 1)}</div>
+    <section class="card"><div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("nav.invoices"))}</h2></div><div class="doc-list">${cards || empty("finance.none")}</div></section>
+    ${asks ? `<section class="card"><div class="card-head"><h2><span class="card-icon">${icon("refunds")}</span>${esc(t("refunds.yours"))}</h2></div><ol class="timeline">${asks}</ol></section>` : ""}`);
+  const byId = Object.fromEntries(data.invoices.map((row) => [String(row.id), row]));
+  app.querySelectorAll("[data-ask-refund]").forEach((button) => button.addEventListener("click", () => requestRefundDialog(byId[button.dataset.askRefund])));
+}
