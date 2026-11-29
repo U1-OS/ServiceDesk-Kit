@@ -72,6 +72,67 @@ CREATE TABLE IF NOT EXISTS owner_transactions (
   voided_by INTEGER REFERENCES users(id)
 );
 CREATE INDEX IF NOT EXISTS idx_owner_tx_date ON owner_transactions(occurred_on DESC, id DESC);
+CREATE TABLE IF NOT EXISTS safety_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  report_number TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN ('incident','first_aid')),
+  occurred_on TEXT NOT NULL,
+  occurred_time TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '',
+  severity TEXT NOT NULL DEFAULT 'low' CHECK (severity IN ('low','medium','high','critical')),
+  person_name TEXT NOT NULL DEFAULT '',
+  person_role TEXT NOT NULL DEFAULT 'client',
+  person_contact TEXT NOT NULL DEFAULT '',
+  emergency_contact TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  body_part TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  action_taken TEXT NOT NULL DEFAULT '',
+  supplies_used TEXT NOT NULL DEFAULT '',
+  first_aider TEXT NOT NULL DEFAULT '',
+  witnesses TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL DEFAULT 'resolved',
+  notified_party TEXT NOT NULL DEFAULT '',
+  preventive_action TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','reviewed','closed')),
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_safety_reports_date ON safety_reports(occurred_on DESC, id DESC);
+CREATE TABLE IF NOT EXISTS catalog_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  sku TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  unit_cents INTEGER NOT NULL CHECK (unit_cents >= 0),
+  taxable INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_catalog_active ON catalog_items(active, name);
+CREATE TABLE IF NOT EXISTS staff_profiles (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id),
+  employee_code TEXT NOT NULL UNIQUE,
+  date_of_birth TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  job_title TEXT NOT NULL DEFAULT '',
+  emergency_contact TEXT NOT NULL DEFAULT '',
+  hourly_rate_cents INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS staff_leave (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  staff_id INTEGER NOT NULL REFERENCES users(id),
+  leave_type TEXT NOT NULL CHECK (leave_type IN ('annual','sick','personal','unpaid')),
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','declined')),
+  reviewed_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_staff_leave_dates ON staff_leave(start_date, end_date, staff_id);
 """
 
 

@@ -146,6 +146,25 @@ function paintChrome() {
   const signOut = document.querySelector("#sign-out");
   signOut.innerHTML = `${icon("logout")}<span>${esc(t("auth.signOut"))}</span>`;
   document.querySelector("#account-theme").innerHTML = `${icon(light ? "moon" : "sun")}<span>${esc(toggleLabel)}</span>`;
+  const palHost = document.querySelector("#palette-picker");
+  if (palHost) {
+    const curPal = document.documentElement.dataset.palette || "indigo";
+    const swatches = [
+      ["indigo", "#4f46e5", "Indigo"],
+      ["obsidian", "#0f172a", "Obsidian"],
+      ["emerald", "#047857", "Emerald"],
+      ["sapphire", "#1d4ed8", "Sapphire"],
+      ["amber", "#b45309", "Amber"],
+    ];
+    palHost.innerHTML = `<span>${esc(t("theme.accent"))}</span><div class="palette-dots">${swatches.map(([id, hex, name]) => `<button type="button" class="palette-dot" data-set-palette="${id}" style="--dot:${hex}" title="${name}" aria-label="${name}" aria-pressed="${curPal === id}"></button>`).join("")}</div>`;
+    palHost.querySelectorAll("[data-set-palette]").forEach((btn) => btn.addEventListener("click", () => {
+      const id = btn.dataset.setPalette;
+      document.documentElement.dataset.palette = id;
+      try { localStorage.setItem("kit-palette", id); } catch (_) { /* private mode */ }
+      playSound("tap");
+      paintChrome();
+    }));
+  }
   document.querySelector("#account").hidden = !signed;
   document.querySelector("#notify").hidden = !signed || Boolean(state.session?.mfa_setup_required);
   if (!signed) { closeAccount(); return; }
@@ -201,7 +220,7 @@ function navItems() {
   const items = [["home", t("nav.home")], ["people", label("participant_plural")], ["schedule", t("nav.schedule")], ["enrolments", t("nav.bookings")]];
   if (role !== "staff") items.push(["credits", t("nav.credits")]);
   items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
-  if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
+  if (role !== "family") items.push(["staff", t("nav.staff")], ["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["safety", t("nav.safety")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
   if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["security", t("nav.security")]);
   if (role === "staff") items.push(["security", t("nav.security")]);
   if ((role === "owner" || role === "manager") && state.onboarding && !state.onboarding.finished) items.unshift(["guide", t("nav.guide")]);
@@ -699,7 +718,7 @@ function setupView() {
 
 const NAV_SECTIONS = () => [
   [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
-  [t("nav.sectionTeam"), ["roster", "attendance", "notes", "log", "enquiries"]],
+  [t("nav.sectionTeam"), ["staff", "roster", "attendance", "notes", "safety", "log", "enquiries"]],
   [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "statement", "settings", "security", "brand", "audit"]],
   [t("nav.sectionBooks"), ["treasury", "chasing", "expenses", "bank", "tax"]],
 ];
@@ -864,7 +883,7 @@ async function render() {
     app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
     wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
   }
-  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
+  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, staff: staffView, roster: rosterView, attendance: attendanceView, notes: notesView, safety: safetyView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
   try {
     await (views[state.view] || homeView)();
   } catch (err) {
@@ -1211,19 +1230,195 @@ function shiftHours(start, end) {
   return `${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)}h`;
 }
 
+async function staffView() {
+  const data = await api("/api/staff");
+  const workers = data.workers || [];
+  const manage = Boolean(data.can_manage);
+
+  const openWorkerModal = (w = null) => {
+    playSound("tap");
+    const isEdit = Boolean(w);
+    openDialog(`<h2>${esc(isEdit ? `${t("staff.editWorker")} (${w.employee_code})` : t("staff.addWorker"))}</h2>
+      <div class="grid-2">
+        <label class="field">${esc(t("staff.firstName"))}<input class="input" name="first_name" value="${esc(w?.first_name || "")}" maxlength="80" required></label>
+        <label class="field">${esc(t("staff.lastName"))}<input class="input" name="last_name" value="${esc(w?.last_name || "")}" maxlength="80"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" value="${esc(w?.email || "")}" required></label>
+        <label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel" value="${esc(w?.phone || "")}" maxlength="40"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("staff.dob"))}<input class="input" name="date_of_birth" type="date" value="${esc(w?.date_of_birth || "")}"></label>
+        <label class="field">${esc(t("staff.jobTitle"))}<input class="input" name="job_title" value="${esc(w?.job_title || "")}" maxlength="80" placeholder="e.g. Senior Coach, Reception"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("safety.emergencyContact"))}<input class="input" name="emergency_contact" value="${esc(w?.emergency_contact || "")}" maxlength="160"></label>
+        ${!isEdit ? `<label class="field">${esc(t("safety.personRole"))}<select class="input" name="role"><option value="staff">Staff</option><option value="manager">Manager</option></select></label>` : `<label class="field">${esc(t("staff.hourlyRate"))}<input class="input" name="hourly_rate" inputmode="decimal" value="${esc(centsToInput(w?.hourly_rate_cents || 0))}"></label>`}
+      </div>`,
+    async (f) => {
+      const payload = {
+        first_name: f.get("first_name"),
+        last_name: f.get("last_name") || "",
+        email: f.get("email"),
+        phone: f.get("phone") || "",
+        date_of_birth: f.get("date_of_birth") || "",
+        job_title: f.get("job_title") || "",
+        emergency_contact: f.get("emergency_contact") || "",
+        hourly_rate_cents: f.get("hourly_rate") ? toCents(f.get("hourly_rate")) : (w?.hourly_rate_cents || 0),
+      };
+      if (isEdit) {
+        await api(`/api/staff/${w.id}`, {method: "PUT", body: JSON.stringify(payload)});
+        toast(t("staff.updated"), "good");
+      } else {
+        payload.role = f.get("role") || "staff";
+        const created = await api("/api/staff", {method: "POST", body: JSON.stringify(payload)});
+        toast(`${t("staff.created")} (${created.employee_code})`, "good");
+      }
+      playSound("success");
+    });
+  };
+
+  const headActions = manage ? `<button class="button magic" type="button" id="add-worker-btn">${icon("plus")}<span>${esc(t("staff.addWorker"))}</span></button>` : "";
+  const cards = workers.map((w) => {
+    const fullName = `${w.first_name || ""} ${w.last_name || ""}`.trim();
+    const face = brandKit().face(w.id) || `<span class="avatar lg" data-tone="${(Number(w.id) || 0) % 6}">${esc(initials(w.first_name, w.last_name))}</span>`;
+    const canEdit = manage || w.id === state.session.user.id;
+    return `<article class="worker-card" data-worker-text="${esc(`${fullName} ${w.employee_code} ${w.email} ${w.phone} ${w.job_title}`.toLowerCase())}">
+      <div class="worker-head">
+        <div class="worker-avatar-wrap">${face}${canEdit ? `<label class="worker-photo-btn" title="${esc(t("staff.uploadPhoto"))}">${icon("plus")}<input type="file" accept="image/png,image/jpeg,image/webp" data-worker-photo="${w.id}"></label>` : ""}</div>
+        <div class="worker-title">
+          <h3><span>${esc(fullName)}</span><span class="emp-code">${esc(w.employee_code)}</span></h3>
+          <p class="worker-sub">${esc(w.job_title || (i18n.has(`role.${w.role}`) ? t(`role.${w.role}`) : w.role))}</p>
+        </div>
+      </div>
+      <div class="worker-meta">
+        <div><span>${esc(t("auth.email"))}</span><strong>${esc(w.email)}</strong></div>
+        <div><span>${esc(t("enquiry.phone"))}</span><strong>${esc(w.phone || "—")}</strong></div>
+        <div><span>${esc(t("staff.dob"))}</span><strong>${esc(w.date_of_birth ? formatDay(w.date_of_birth) : "—")}</strong></div>
+        <div><span>${esc(t("safety.emergencyContact"))}</span><strong>${esc(w.emergency_contact || "—")}</strong></div>
+      </div>
+      <div class="worker-actions">
+        ${canEdit ? `<button class="button sm secondary" type="button" data-edit-worker="${w.id}">${esc(t("staff.editWorker"))}</button>` : ""}
+        <button class="button sm ghost" type="button" data-view="roster">${icon("roster")}<span>${esc(t("nav.roster"))}</span></button>
+      </div>
+    </article>`;
+  }).join("");
+
+  app.innerHTML = shell(t("nav.staff"), `<div class="finance-bar">
+      <p class="micro">${esc(t("staff.intro"))}</p>
+      <label class="search-box">${icon("search")}<input type="search" id="worker-search" placeholder="${esc(t("staff.search"))}" aria-label="${esc(t("staff.search"))}"></label>
+    </div>
+    <div class="worker-grid">${cards || empty("staff.none")}</div>`, headActions);
+
+  app.querySelector("#add-worker-btn")?.addEventListener("click", () => openWorkerModal(null));
+  const byId = Object.fromEntries(workers.map((w) => [String(w.id), w]));
+  app.querySelectorAll("[data-edit-worker]").forEach((b) => b.addEventListener("click", () => openWorkerModal(byId[b.dataset.editWorker])));
+  app.querySelectorAll("[data-worker-photo]").forEach((inp) => inp.addEventListener("change", async () => {
+    const file = inp.files?.[0];
+    if (!file) return;
+    try {
+      const res = await fetch(`/api/users/${inp.dataset.workerPhoto}/avatar`, {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: {"Content-Type": file.type || "image/jpeg", "X-CSRF-Token": state.session?.csrf_token || ""},
+        body: file,
+      });
+      if (!res.ok) throw new Error(t("state.errorBody"));
+      playSound("success");
+      toast(t("staff.photoSaved"), "good");
+      await brandKit().ready(true);
+      render();
+    } catch (err) { playSound("error"); toast(err.message, "bad"); }
+  }));
+  app.querySelector("#worker-search")?.addEventListener("input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    app.querySelectorAll(".worker-card").forEach((card) => {
+      card.hidden = Boolean(q) && !(card.dataset.workerText || "").includes(q);
+    });
+  });
+}
+
+function startOfWeekIso(offsetWeeks = 0) {
+  const now = new Date();
+  const day = (now.getDay() + 6) % 7; // Monday = 0
+  const mon = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - day + offsetWeeks * 7));
+  return mon;
+}
+
 async function rosterView() {
   const data = await api("/api/roster");
   const manage = state.session.user.role !== "staff";
   const shifts = data.shifts || [];
   const staff = data.staff || [];
+  const leave = data.leave || [];
   const clocked = data.clocked_in || null;
   const publishedCount = shifts.filter((s) => s.status === "published").length;
   const draftCount = shifts.filter((s) => s.status === "draft").length;
-  const staffCount = staff.length || new Set(shifts.map((s) => s.staff_id).filter(Boolean)).size;
+  const pendingLeave = leave.filter((l) => l.status === "pending").length;
+  const weekOffset = state.rosterWeekOffset || 0;
+  const mon = startOfWeekIso(weekOffset);
+  const weekDays = Array.from({length: 7}, (_, idx) => {
+    const d = new Date(mon.getTime() + idx * 86400000);
+    return {
+      iso: d.toISOString().slice(0, 10),
+      day: new Intl.DateTimeFormat(i18n.locale(), {weekday: "short", timeZone: "UTC"}).format(d),
+      num: new Intl.DateTimeFormat(i18n.locale(), {day: "numeric", month: "short", timeZone: "UTC"}).format(d),
+    };
+  });
+  const todayIso = new Date().toISOString().slice(0, 10);
 
-  const headActions = manage
-    ? `${draftCount ? `<button class="button secondary" type="button" id="publish-all-shifts">${icon("check")}<span>${esc(t("roster.publishAll"))} (${draftCount})</span></button>` : ""}<button class="button magic" type="button" id="add-shift-btn">${icon("plus")}<span>${esc(t("roster.addShift"))}</span></button>`
-    : "";
+  const openShiftModal = (presetStaffId = "", presetDate = todayIso) => {
+    playSound("tap");
+    const staffOpts = staff.map((u) => `<option value="${u.id}" ${String(u.id) === String(presetStaffId) ? "selected" : ""}>${esc(u.employee_code || "")} · ${esc(`${u.first_name} ${u.last_name}`.trim())}</option>`).join("");
+    openDialog(`<h2>${esc(t("roster.addShift"))}</h2>
+      <label class="field">${esc(t("roster.staffMember"))}<select class="input" name="staff_id" required>${staffOpts}</select></label>
+      <label class="field">${esc(t("roster.date"))}<input class="input" name="shift_date" type="date" value="${esc(presetDate)}" required></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("roster.startTime"))}<input class="input" name="start_time" type="time" value="09:00" required></label>
+        <label class="field">${esc(t("roster.endTime"))}<input class="input" name="end_time" type="time" value="17:00" required></label>
+      </div>`,
+    async (f) => {
+      await api("/api/roster", {method: "POST", body: JSON.stringify({
+        staff_id: Number(f.get("staff_id")),
+        shift_date: f.get("shift_date"),
+        start_time: f.get("start_time"),
+        end_time: f.get("end_time"),
+      })});
+      playSound("success");
+      toast(t("roster.shiftAdded"), "good");
+    });
+  };
+
+  const openLeaveModal = () => {
+    playSound("tap");
+    const staffField = manage
+      ? `<label class="field">${esc(t("roster.staffMember"))}<select class="input" name="staff_id">${staff.map((u) => `<option value="${u.id}">${esc(u.employee_code || "")} · ${esc(`${u.first_name} ${u.last_name}`.trim())}</option>`).join("")}</select></label>`
+      : "";
+    openDialog(`<h2>${esc(t("leave.requestTitle"))}</h2>
+      ${staffField}
+      <label class="field">${esc(t("leave.type"))}<select class="input" name="leave_type"><option value="annual">${esc(t("leave.annual"))}</option><option value="sick">${esc(t("leave.sick"))}</option><option value="personal">${esc(t("leave.personal"))}</option><option value="unpaid">${esc(t("leave.unpaid"))}</option></select></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("leave.start"))}<input class="input" name="start_date" type="date" value="${todayIso}" required></label>
+        <label class="field">${esc(t("leave.end"))}<input class="input" name="end_date" type="date" value="${todayIso}" required></label>
+      </div>
+      <label class="field">${esc(t("leave.reason"))}<textarea class="textarea" name="reason" maxlength="400"></textarea></label>`,
+    async (f) => {
+      const body = {
+        leave_type: f.get("leave_type"),
+        start_date: f.get("start_date"),
+        end_date: f.get("end_date"),
+        reason: f.get("reason") || "",
+      };
+      if (manage && f.get("staff_id")) body.staff_id = Number(f.get("staff_id"));
+      await api("/api/leave", {method: "POST", body: JSON.stringify(body)});
+      playSound("success");
+      toast(t("leave.submitted"), "good");
+    });
+  };
+
+  const headActions = `<button class="button secondary" type="button" id="request-leave-btn">${icon("clock")}<span>${esc(t("leave.requestBtn"))}</span></button>
+    ${manage && draftCount ? `<button class="button secondary" type="button" id="publish-all-shifts">${icon("check")}<span>${esc(t("roster.publishAll"))} (${draftCount})</span></button>` : ""}
+    ${manage ? `<button class="button magic" type="button" id="add-shift-btn">${icon("plus")}<span>${esc(t("roster.addShift"))}</span></button>` : ""}`;
 
   const clockedTime = clocked?.clock_in ? new Intl.DateTimeFormat(i18n.locale(), {timeStyle: "short", timeZone: activeZone()}).format(new Date(clocked.clock_in)) : "";
   const clockBanner = `<section class="clock-banner ${clocked ? "is-in" : ""}">
@@ -1239,67 +1434,72 @@ async function rosterView() {
     ${metricCard({label: t("roster.totalShifts"), value: shifts.length, icon: "schedule"}, 0)}
     ${metricCard({label: t("status.published"), value: publishedCount, icon: "check"}, 1)}
     ${metricCard({label: t("finance.drafts"), value: draftCount, icon: "notes", alert: draftCount > 0}, 2)}
-    ${metricCard({label: t("roster.teamCount"), value: staffCount, icon: "people"}, 3)}
+    ${metricCard({label: t("leave.pendingCount"), value: pendingLeave, icon: "alert", alert: pendingLeave > 0}, 3)}
   </div>`;
 
-  const byDate = new Map();
-  shifts.forEach((s) => {
-    const key = s.shift_date || "";
-    if (!byDate.has(key)) byDate.set(key, []);
-    byDate.get(key).push(s);
-  });
-
-  const dayCards = [...byDate.entries()].map(([date, list]) => {
-    const rows = list.map((shift) => {
-      const fullName = `${shift.staff_first_name || ""} ${shift.staff_last_name || ""}`.trim() || `#${shift.staff_id || ""}`;
-      const dur = shiftHours(shift.start_time, shift.end_time);
-      const roleTag = shift.staff_role ? (i18n.has(`role.${shift.staff_role}`) ? t(`role.${shift.staff_role}`) : shift.staff_role) : "";
-      const avatar = manage && shift.staff_id
-        ? (brandKit().face(shift.staff_id) || `<span class="avatar sm" data-tone="${(Number(shift.staff_id) || 0) % 6}">${esc(initials(shift.staff_first_name, shift.staff_last_name))}</span>`)
-        : `<span class="avatar sm" data-tone="${(Number(shift.staff_id) || 0) % 6}">${esc(initials(shift.staff_first_name || state.session.user.first_name, shift.staff_last_name || state.session.user.last_name))}</span>`;
-      return `<div class="shift-row" data-shift-status="${esc(shift.status)}" data-row-text="${esc(`${fullName} ${date} ${shift.status} ${shift.start_time}`.toLowerCase())}">
-        <div class="shift-staff">${avatar}<div class="shift-staff-info"><b>${esc(fullName)}</b>${roleTag ? `<small>${esc(roleTag)}</small>` : ""}</div></div>
-        <div class="shift-time"><span>${esc(shift.start_time)} – ${esc(shift.end_time)}</span>${dur ? `<span class="shift-dur">${esc(dur)}</span>` : ""}</div>
-        <div>${pill(shift.status)}</div>
-        <div class="shift-actions">${shift.status === "draft" && manage ? `<button class="button sm" type="button" data-publish="${shift.id}">${esc(t("roster.publish"))}</button>` : ""}</div>
-      </div>`;
+  const leaveLabels = {annual: t("leave.annual"), sick: t("leave.sick"), personal: t("leave.personal"), unpaid: t("leave.unpaid")};
+  const calRows = staff.map((w) => {
+    const fullName = `${w.first_name || ""} ${w.last_name || ""}`.trim();
+    const face = brandKit().face(w.id) || `<span class="avatar sm" data-tone="${(Number(w.id) || 0) % 6}">${esc(initials(w.first_name, w.last_name))}</span>`;
+    const cells = weekDays.map((d) => {
+      const dayShifts = shifts.filter((s) => Number(s.staff_id) === Number(w.id) && s.shift_date === d.iso);
+      const dayLeave = leave.filter((l) => Number(l.staff_id) === Number(w.id) && l.status !== "declined" && l.start_date <= d.iso && d.iso <= l.end_date);
+      const shiftHtml = dayShifts.map((s) => {
+        const dur = shiftHours(s.start_time, s.end_time);
+        return `<div class="cal-shift ${s.status === "draft" ? "is-draft" : ""}"><b>${esc(s.start_time)}–${esc(s.end_time)}</b><small><span>${esc(dur)}</span>${s.status === "draft" && manage ? `<button type="button" class="cal-shift-pub" data-publish="${s.id}">${esc(t("roster.publish"))}</button>` : ""}</small></div>`;
+      }).join("");
+      const leaveHtml = dayLeave.map((l) => `<span class="cal-leave ${l.status === "pending" ? "is-pending" : (l.leave_type === "annual" ? "is-annual" : "")}">${esc(leaveLabels[l.leave_type] || l.leave_type)}${l.status === "pending" ? " ?" : ""}</span>`).join("");
+      const addBtn = manage ? `<button type="button" class="cal-add" data-quick-shift="${w.id}|${d.iso}" aria-label="${esc(t("roster.addShift"))}">+</button>` : "";
+      return `<td><div class="cal-cell">${leaveHtml}${shiftHtml}${addBtn}</div></td>`;
     }).join("");
-    return `<article class="roster-day" data-day-card><div class="roster-day-head"><span class="roster-day-title">${icon("schedule")}<span>${esc(formatDay(date))}</span></span><span class="roster-day-count">${esc(numberFormat(list.length))}</span></div><div class="roster-shifts">${rows}</div></article>`;
+    return `<tr><td class="cal-worker"><div class="cal-worker-box">${face}<div><b>${esc(fullName)}</b><span class="emp-code">${esc(w.employee_code || "")}</span></div></div></td>${cells}</tr>`;
   }).join("");
 
-  const filterBar = `<div class="finance-bar">
-    <div class="chip-row" role="group" aria-label="${esc(t("common.status"))}">
-      <button type="button" class="chip" data-roster-filter="all" aria-pressed="true">${esc(t("common.all"))} <b>${shifts.length}</b></button>
-      <button type="button" class="chip" data-roster-filter="published" aria-pressed="false">${esc(t("status.published"))} <b>${publishedCount}</b></button>
-      <button type="button" class="chip" data-roster-filter="draft" aria-pressed="false">${esc(t("status.draft"))} <b>${draftCount}</b></button>
-    </div>
-    <label class="search-box">${icon("search")}<input type="search" id="roster-search" placeholder="${esc(t("roster.search"))}" aria-label="${esc(t("roster.search"))}"></label>
-  </div>`;
+  const leaveRows = leave.map((l) => {
+    const fullName = `${l.first_name || ""} ${l.last_name || ""}`.trim();
+    return `<tr>
+      <td><span class="who"><span class="emp-code">${esc(l.employee_code || "")}</span><strong>${esc(fullName)}</strong></span></td>
+      <td><span class="cal-leave ${l.leave_type === "annual" ? "is-annual" : ""}">${esc(leaveLabels[l.leave_type] || l.leave_type)}</span></td>
+      <td>${esc(formatDay(l.start_date))}${l.end_date !== l.start_date ? ` – ${esc(formatDay(l.end_date))}` : ""}</td>
+      <td>${esc(l.reason || "—")}</td>
+      <td>${pill(l.status)}</td>
+      <td class="row-actions">${manage && l.status === "pending" ? `<button class="button sm" type="button" data-leave-dec="${l.id}|approved">${esc(t("finance.approve"))}</button><button class="button sm ghost danger" type="button" data-leave-dec="${l.id}|declined">${esc(t("leave.decline"))}</button>` : ""}</td>
+    </tr>`;
+  }).join("");
 
-  app.innerHTML = shell(t("nav.roster"), `${kpis}${clockBanner}<section class="card">${filterBar}<div class="roster-board">${dayCards || empty("roster.none")}</div></section>`, headActions);
+  const weekRangeLabel = `${weekDays[0].num} – ${weekDays[6].num}`;
+  app.innerHTML = shell(t("nav.roster"), `${kpis}${clockBanner}
+    <section class="card">
+      <div class="roster-cal-bar">
+        <div class="roster-week-nav">
+          <button class="button sm secondary" type="button" id="week-prev">←</button>
+          <button class="button sm secondary" type="button" id="week-now">${esc(t("roster.thisWeek"))}</button>
+          <button class="button sm secondary" type="button" id="week-next">→</button>
+          <span class="roster-week-label">${esc(weekRangeLabel)}</span>
+        </div>
+        <button class="button sm ghost" type="button" data-view="staff">${icon("staff")}<span>${esc(t("nav.staff"))}</span></button>
+      </div>
+      <div class="roster-cal-wrap">
+        <table class="roster-cal">
+          <thead><tr><th>${esc(t("roster.staffMember"))}</th>${weekDays.map((d) => `<th class="${d.iso === todayIso ? "is-today" : ""}">${esc(d.day)}<br><small>${esc(d.num)}</small></th>`).join("")}</tr></thead>
+          <tbody>${calRows || `<tr><td colspan="8">${empty("roster.none")}</td></tr>`}</tbody>
+        </table>
+      </div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("clock")}</span>${esc(t("leave.sectionTitle"))} <span class="count">${leave.length}</span></h2></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th>${esc(t("leave.type"))}</th><th>${esc(t("roster.date"))}</th><th>${esc(t("leave.reason"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${leaveRows || `<tr><td colspan="6">${empty("leave.none")}</td></tr>`}</tbody></table></div>
+    </section>`, headActions);
 
-  let statusFilter = "all";
-  const applyRosterFilter = () => {
-    const q = (app.querySelector("#roster-search")?.value || "").trim().toLowerCase();
-    app.querySelectorAll("[data-day-card]").forEach((card) => {
-      let visible = 0;
-      card.querySelectorAll(".shift-row").forEach((row) => {
-        const okStatus = statusFilter === "all" || row.dataset.shiftStatus === statusFilter;
-        const okText = !q || (row.dataset.rowText || "").includes(q);
-        row.hidden = !(okStatus && okText);
-        if (!row.hidden) visible += 1;
-      });
-      card.hidden = visible === 0;
-    });
-  };
-  app.querySelectorAll("[data-roster-filter]").forEach((chip) => chip.addEventListener("click", () => {
-    playSound("tap");
-    statusFilter = chip.dataset.rosterFilter;
-    app.querySelectorAll("[data-roster-filter]").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
-    applyRosterFilter();
+  app.querySelector("#week-prev")?.addEventListener("click", () => { playSound("tap"); state.rosterWeekOffset = weekOffset - 1; render(); });
+  app.querySelector("#week-now")?.addEventListener("click", () => { playSound("tap"); state.rosterWeekOffset = 0; render(); });
+  app.querySelector("#week-next")?.addEventListener("click", () => { playSound("tap"); state.rosterWeekOffset = weekOffset + 1; render(); });
+  app.querySelector("#add-shift-btn")?.addEventListener("click", () => openShiftModal("", todayIso));
+  app.querySelector("#request-leave-btn")?.addEventListener("click", openLeaveModal);
+  app.querySelectorAll("[data-quick-shift]").forEach((btn) => btn.addEventListener("click", () => {
+    const [sid, iso] = btn.dataset.quickShift.split("|");
+    openShiftModal(sid, iso);
   }));
-  app.querySelector("#roster-search")?.addEventListener("input", applyRosterFilter);
-
   app.querySelector("#clock-form").addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button || button.disabled) return;
@@ -1309,10 +1509,7 @@ async function rosterView() {
       playSound(button.value === "in" ? "clockIn" : "clockOut");
       toast(button.value === "in" ? t("roster.clockedIn") : t("roster.clockedOut"), "good");
       render();
-    } catch (err) {
-      playSound("error");
-      toast(err.message, "bad");
-    }
+    } catch (err) { playSound("error"); toast(err.message, "bad"); }
   });
   app.querySelectorAll("[data-publish]").forEach((button) => button.addEventListener("click", async () => {
     await api(`/api/roster/${button.dataset.publish}/publish`, {method:"POST", body:"{}"});
@@ -1321,34 +1518,18 @@ async function rosterView() {
     render();
   }));
   app.querySelector("#publish-all-shifts")?.addEventListener("click", async () => {
-    const drafts = shifts.filter((s) => s.status === "draft");
-    for (const s of drafts) await api(`/api/roster/${s.id}/publish`, {method:"POST", body:"{}"});
+    for (const s of shifts.filter((x) => x.status === "draft")) await api(`/api/roster/${s.id}/publish`, {method:"POST", body:"{}"});
     playSound("success");
     toast(t("roster.publishedToast"), "good");
     render();
   });
-  app.querySelector("#add-shift-btn")?.addEventListener("click", () => {
-    playSound("tap");
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const staffOpts = staff.map((u) => `<option value="${u.id}">${esc(`${u.first_name} ${u.last_name}`.trim())} (${esc(u.role)})</option>`).join("");
-    openDialog(`<h2>${esc(t("roster.addShift"))}</h2>
-      <label class="field">${esc(t("roster.staffMember"))}<select class="input" name="staff_id" required>${staffOpts}</select></label>
-      <label class="field">${esc(t("roster.date"))}<input class="input" name="shift_date" type="date" value="${todayIso}" required></label>
-      <div class="grid-2">
-        <label class="field">${esc(t("roster.startTime"))}<input class="input" name="start_time" type="time" value="09:00" required></label>
-        <label class="field">${esc(t("roster.endTime"))}<input class="input" name="end_time" type="time" value="17:00" required></label>
-      </div>`,
-    async (f) => {
-      await api("/api/roster", {method: "POST", body: JSON.stringify({
-        staff_id: Number(f.get("staff_id")),
-        shift_date: f.get("shift_date"),
-        start_time: f.get("start_time"),
-        end_time: f.get("end_time"),
-      })});
-      playSound("success");
-      toast(t("roster.shiftAdded"), "good");
-    });
-  });
+  app.querySelectorAll("[data-leave-dec]").forEach((btn) => btn.addEventListener("click", async () => {
+    const [lid, decision] = btn.dataset.leaveDec.split("|");
+    await api(`/api/leave/${lid}/decision`, {method: "POST", body: JSON.stringify({decision})});
+    playSound("success");
+    toast(t("leave.updated"), "good");
+    render();
+  }));
 }
 
 async function attendanceView() {
@@ -1442,7 +1623,11 @@ function lineRow(index, taxOn, taxLabel) {
 async function financeView() {
   const manage = isManager();
   if (!manage) return clientInvoicesView();
-  const [data, clients, taxCfg, payments] = await Promise.all([api("/api/invoices"), api("/api/clients"), api("/api/tax-settings"), api("/api/payments")]);
+  const [data, clients, taxCfg, payments, catalog] = await Promise.all([
+    api("/api/invoices"), api("/api/clients"), api("/api/tax-settings"), api("/api/payments"),
+    api("/api/catalog").catch(() => ({items: []})),
+  ]);
+  const catItems = catalog.items || [];
   const summary = data.summary || {};
   const taxOn = taxCfg.tax_registered && taxCfg.tax_rate_bp > 0;
   const clientName = (row) => `${row.client_first_name || ""} ${row.client_last_name || ""}`.trim();
@@ -1480,6 +1665,14 @@ async function financeView() {
     <div class="table-wrap"><table class="table sortable" id="invoices-table"><thead><tr><th>${esc(t("invoice.number"))}</th><th>${esc(label("family"))}</th><th class="num">${esc(t("invoice.total"))}</th><th class="num">${esc(t("invoice.balance"))}</th><th>${esc(t("common.status"))}</th><th>${esc(t("invoice.due"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="7">${empty("finance.none")}</td></tr>`}</tbody></table></div></section>
     <form id="invoice-form" class="card form-card"><div class="card-head"><h2><span class="card-icon">${icon("plus")}</span>${esc(t("finance.newInvoice"))}</h2></div>
       <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${options}</select></label>
+      <div class="catalog-bar">
+        <select class="input" id="catalog-pick" aria-label="${esc(t("catalog.pick"))}">
+          <option value="">${esc(t("catalog.pick"))}</option>
+          ${catItems.map((it) => `<option value="${it.id}">${esc(it.name)} — ${esc(money(it.unit_cents))}</option>`).join("")}
+        </select>
+        <button class="button secondary sm" type="button" id="catalog-insert">${icon("plus")}<span>${esc(t("catalog.insert"))}</span></button>
+        <button class="button ghost sm" type="button" id="catalog-save">${esc(t("catalog.saveNew"))}</button>
+      </div>
       <div class="line-grid" id="lines">${lineRow(0, taxOn, taxCfg.tax_label)}</div>
       <div class="row-actions"><button class="button secondary sm" type="button" id="add-line">${icon("plus")}${esc(t("invoice.addLine"))}</button></div>
       <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="notes" maxlength="1000"></textarea></label>
@@ -1513,6 +1706,41 @@ async function financeView() {
   };
   form.addEventListener("input", preview);
   form.querySelector("#add-line").addEventListener("click", () => { lines.insertAdjacentHTML("beforeend", lineRow(lines.children.length, taxOn, taxCfg.tax_label)); });
+  form.querySelector("#catalog-insert")?.addEventListener("click", () => {
+    const id = form.querySelector("#catalog-pick")?.value;
+    const item = catItems.find((c) => String(c.id) === String(id));
+    if (!item) return;
+    playSound("tap");
+    let target = [...lines.querySelectorAll(".line-row")].find((r) => !r.querySelector("[name=desc]").value.trim());
+    if (!target) {
+      lines.insertAdjacentHTML("beforeend", lineRow(lines.children.length, taxOn, taxCfg.tax_label));
+      target = lines.lastElementChild;
+    }
+    target.querySelector("[name=desc]").value = item.description ? `${item.name} — ${item.description}` : item.name;
+    target.querySelector("[name=unit]").value = centsToInput(item.unit_cents);
+    const taxBox = target.querySelector("[name=taxable]");
+    if (taxBox) taxBox.checked = Boolean(item.taxable);
+    preview();
+  });
+  form.querySelector("#catalog-save")?.addEventListener("click", () => {
+    playSound("tap");
+    openDialog(`<h2>${esc(t("catalog.saveNew"))}</h2>
+      <label class="field">${esc(t("catalog.name"))}<input class="input" name="name" maxlength="120" required></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("invoice.unit"))}<input class="input" name="unit" inputmode="decimal" placeholder="0.00" required></label>
+        <label class="field">${esc(t("catalog.sku"))}<input class="input" name="sku" maxlength="40"></label>
+      </div>
+      <label class="field">${esc(t("finance.description"))}<input class="input" name="description" maxlength="300"></label>
+      <label class="check"><input type="checkbox" name="taxable" checked> ${esc(taxCfg.tax_label || "Tax")}</label>`,
+    async (f) => {
+      await api("/api/catalog", {method: "POST", body: JSON.stringify({
+        name: f.get("name"), sku: f.get("sku") || "", description: f.get("description") || "",
+        unit_cents: toCents(f.get("unit")), taxable: f.get("taxable") === "on",
+      })});
+      playSound("success");
+      toast(t("catalog.saved"), "good");
+    });
+  });
   lines.addEventListener("click", (event) => { if (event.target.matches("[data-remove-line]") && lines.children.length > 1) { event.target.closest(".line-row").remove(); preview(); } });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1721,6 +1949,129 @@ async function securityView() {
   });
 }
 
+async function safetyView() {
+  const data = await api("/api/safety-reports");
+  const reports = data.reports || [];
+  const manage = isManager();
+  const incCount = reports.filter((r) => r.kind === "incident").length;
+  const faCount = reports.filter((r) => r.kind === "first_aid").length;
+  const openCount = reports.filter((r) => r.status === "open").length;
+
+  const openSafetyModal = (kind = "incident") => {
+    playSound("tap");
+    const isFa = kind === "first_aid";
+    const todayIso = new Date().toISOString().slice(0, 10);
+    openDialog(`<h2>${esc(isFa ? t("safety.newFirstAid") : t("safety.newIncident"))}</h2>
+      <input type="hidden" name="kind" value="${kind}">
+      <div class="grid-2">
+        <label class="field">${esc(t("roster.date"))}<input class="input" name="occurred_on" type="date" value="${todayIso}" required></label>
+        <label class="field">${esc(t("safety.time"))}<input class="input" name="occurred_time" type="time"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("safety.location"))}<input class="input" name="location" maxlength="160" required></label>
+        <label class="field">${esc(t("safety.severity"))}<select class="input" name="severity"><option value="low">${esc(t("safety.sevLow"))}</option><option value="medium">${esc(t("safety.sevMed"))}</option><option value="high">${esc(t("safety.sevHigh"))}</option><option value="critical">${esc(t("safety.sevCrit"))}</option></select></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("safety.personName"))}<input class="input" name="person_name" maxlength="120" required></label>
+        <label class="field">${esc(t("safety.personRole"))}<select class="input" name="person_role"><option value="client">Client</option><option value="staff">Staff</option><option value="visitor">Visitor</option></select></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("safety.contact"))}<input class="input" name="person_contact" maxlength="160"></label>
+        <label class="field">${esc(isFa ? t("safety.emergencyContact") : t("safety.witnesses"))}<input class="input" name="${isFa ? "emergency_contact" : "witnesses"}" maxlength="160"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(isFa ? t("safety.injuryType") : t("safety.category"))}<input class="input" name="category" maxlength="80" placeholder="${isFa ? "Cut, Sprain, Bruise, Burn..." : "Safety Hazard, Near Miss, Property..."}"></label>
+        ${isFa ? `<label class="field">${esc(t("safety.bodyPart"))}<input class="input" name="body_part" maxlength="120"></label>` : `<label class="field">${esc(t("safety.notified"))}<input class="input" name="notified_party" maxlength="200"></label>`}
+      </div>
+      <label class="field">${esc(t("safety.description"))}<textarea class="textarea" name="description" maxlength="2000" required></textarea></label>
+      <label class="field">${esc(isFa ? t("safety.treatment") : t("safety.actionTaken"))}<textarea class="textarea" name="action_taken" maxlength="2000"></textarea></label>
+      ${isFa ? `<div class="grid-2"><label class="field">${esc(t("safety.supplies"))}<input class="input" name="supplies_used" maxlength="400"></label><label class="field">${esc(t("safety.firstAider"))}<input class="input" name="first_aider" maxlength="120"></label></div>` : ""}
+      <label class="field">${esc(t("safety.preventive"))}<input class="input" name="preventive_action" maxlength="1000"></label>`,
+    async (f) => {
+      await api("/api/safety-reports", {method: "POST", body: JSON.stringify({
+        kind,
+        occurred_on: f.get("occurred_on"),
+        occurred_time: f.get("occurred_time") || "",
+        location: f.get("location") || "",
+        severity: f.get("severity") || "low",
+        person_name: f.get("person_name") || "",
+        person_role: f.get("person_role") || "client",
+        person_contact: f.get("person_contact") || "",
+        emergency_contact: f.get("emergency_contact") || "",
+        category: f.get("category") || "",
+        body_part: f.get("body_part") || "",
+        description: f.get("description") || "",
+        action_taken: f.get("action_taken") || "",
+        supplies_used: f.get("supplies_used") || "",
+        first_aider: f.get("first_aider") || "",
+        witnesses: f.get("witnesses") || "",
+        notified_party: f.get("notified_party") || "",
+        preventive_action: f.get("preventive_action") || "",
+      })});
+      playSound("success");
+      toast(t("safety.saved"), "good");
+    });
+  };
+
+  const headActions = `<button class="button secondary" type="button" id="new-first-aid">${icon("safety")}<span>${esc(t("safety.newFirstAid"))}</span></button>
+    <button class="button magic" type="button" id="new-incident">${icon("plus")}<span>${esc(t("safety.newIncident"))}</span></button>`;
+
+  const kpis = `<div class="kpi-row">
+    ${metricCard({label: t("safety.total"), value: reports.length, icon: "safety"}, 0)}
+    ${metricCard({label: t("safety.incidents"), value: incCount, icon: "alert"}, 1)}
+    ${metricCard({label: t("safety.firstAid"), value: faCount, icon: "shield"}, 2)}
+    ${metricCard({label: t("safety.openCount"), value: openCount, icon: "clock", alert: openCount > 0}, 3)}
+  </div>`;
+
+  const templatesBar = `<section class="safety-templates">
+    <a class="treasury-act" href="/api/safety-reports/blank/incident/print" target="_blank" rel="noopener"><span class="ta-icon info">${icon("finance")}</span><span><b>${esc(t("safety.blankIncident"))}</b><small>${esc(t("safety.blankSub"))}</small></span></a>
+    <a class="treasury-act" href="/api/safety-reports/blank/first_aid/print" target="_blank" rel="noopener"><span class="ta-icon good">${icon("safety")}</span><span><b>${esc(t("safety.blankFirstAid"))}</b><small>${esc(t("safety.blankSub"))}</small></span></a>
+  </section>`;
+
+  const rows = reports.map((r) => `<tr data-sf-kind="${esc(r.kind)}" data-row-text="${esc(`${r.report_number} ${r.person_name} ${r.location} ${r.category} ${r.description}`.toLowerCase())}">
+    <td><strong class="inv-num">${esc(r.report_number)}</strong><span class="micro">${esc(formatDay(r.occurred_on))}</span></td>
+    <td><span class="pill" data-status="${r.kind === "first_aid" ? "confirmed" : "held"}">${esc(r.kind === "first_aid" ? t("safety.firstAid") : t("safety.incident"))}</span></td>
+    <td><strong>${esc(r.person_name || "—")}</strong><span class="micro">${esc(r.location || "")}</span></td>
+    <td><span class="pill" data-status="${r.severity === "high" || r.severity === "critical" ? "overdue" : (r.severity === "medium" ? "held" : "paid")}">${esc(r.severity)}</span></td>
+    <td>${pill(r.status)}</td>
+    <td class="row-actions">
+      <a class="button sm ghost" href="/api/safety-reports/${r.id}/print" target="_blank" rel="noopener">${icon("eye")}${esc(t("invoice.view"))}</a>
+      ${manage && r.status !== "closed" ? `<button class="button sm secondary" type="button" data-close-report="${r.id}">${esc(t("safety.markClosed"))}</button>` : ""}
+    </td>
+  </tr>`).join("");
+
+  const filterBar = `<div class="finance-bar">
+    <div class="chip-row" role="group">
+      <button type="button" class="chip" data-sf-filter="all" aria-pressed="true">${esc(t("common.all"))} <b>${reports.length}</b></button>
+      <button type="button" class="chip" data-sf-filter="incident" aria-pressed="false">${esc(t("safety.incidents"))} <b>${incCount}</b></button>
+      <button type="button" class="chip" data-sf-filter="first_aid" aria-pressed="false">${esc(t("safety.firstAid"))} <b>${faCount}</b></button>
+    </div>
+    <label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("safety.search"))}" aria-label="${esc(t("safety.search"))}"></label>
+  </div>`;
+
+  app.innerHTML = shell(t("nav.safety"), `${kpis}${templatesBar}
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("safety")}</span>${esc(t("safety.logTitle"))} <span class="count">${reports.length}</span></h2></div>${filterBar}
+    <div class="table-wrap"><table class="table sortable" id="safety-table"><thead><tr><th>#</th><th>${esc(t("treasury.type"))}</th><th>${esc(t("safety.personName"))}</th><th>${esc(t("safety.severity"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="6">${empty("safety.none")}</td></tr>`}</tbody></table></div></section>`, headActions);
+
+  app.querySelector("#new-incident")?.addEventListener("click", () => openSafetyModal("incident"));
+  app.querySelector("#new-first-aid")?.addEventListener("click", () => openSafetyModal("first_aid"));
+  app.querySelectorAll("[data-sf-filter]").forEach((chip) => chip.addEventListener("click", () => {
+    playSound("tap");
+    const want = chip.dataset.sfFilter;
+    app.querySelectorAll("[data-sf-filter]").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+    app.querySelectorAll("#safety-table tbody tr[data-sf-kind]").forEach((row) => {
+      row.hidden = want !== "all" && row.dataset.sfKind !== want;
+    });
+  }));
+  app.querySelectorAll("[data-close-report]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/safety-reports/${btn.dataset.closeReport}/status`, {method: "POST", body: JSON.stringify({status: "closed"})});
+    playSound("success");
+    toast(t("safety.closedToast"), "good");
+    render();
+  }));
+  bindRowFilter();
+}
+
 function calendarPanel() {
   return `<section class="panel" id="calendar-panel"><h2>${esc(t("calendar.title"))}</h2><p>${esc(t("calendar.body"))}</p><div class="copy-field"><input class="input" id="calendar-url" readonly placeholder="${esc(t("calendar.none"))}"><button class="button" type="button" id="calendar-make">${esc(t("calendar.make"))}</button></div><p class="micro">${esc(t("calendar.private"))}</p></section>`;
 }
@@ -1739,7 +2090,7 @@ function bindCalendarPanel() {
 async function businessPanels() {
   const section = app.querySelector('section[aria-labelledby="view-title"]');
   if (!section) return;
-  const [cfg, messages, xero] = await Promise.all([api("/api/tax-settings"), api("/api/messaging"), api("/api/xero/status")]);
+  const [cfg, messages] = await Promise.all([api("/api/tax-settings"), api("/api/messaging")]);
   const on = (value) => value ? `<span class="ok">${esc(t("settings.ready"))}</span>` : `<span class="off">${esc(t("settings.notSet"))}</span>`;
   const check = (name, value) => `<input type="checkbox" name="${name}" ${value ? "checked" : ""}>`;
   const html = `
@@ -1769,9 +2120,6 @@ async function businessPanels() {
     ${messages.last_failed ? `<p class="warn">${esc(t("messages.lastFailed", {to: messages.last_failed.to_address, detail: messages.last_failed.detail}))}</p>` : ""}
     ${!messages.email.configured ? `<p class="micro">${esc(t("messages.setupHint"))}</p>` : ""}
     <div class="row-actions"><button class="button secondary" type="button" data-test-message="email">${esc(t("messages.testEmail"))}</button><button class="button secondary" type="button" data-test-message="sms">${esc(t("messages.testSms"))}</button><button class="button ghost" type="button" id="send-due">${esc(t("messages.sendDue"))}</button></div><p id="messaging-result" role="status"></p></section>
-  <section class="panel" id="xero-panel"><h2>Xero</h2><p>${esc(xero.enabled ? (xero.connected ? t("xero.connected", {org: xero.tenant_name}) : (xero.credentials ? t("xero.ready") : t("xero.needsKeys"))) : t("xero.off"))}</p>
-    ${xero.enabled ? `<p class="micro">${esc(t("xero.pending", {count: xero.pending}))} ${esc(t("xero.drafts"))}</p>` : `<p class="micro">${esc(t("xero.howTo"))}</p>`}
-    <div class="row-actions">${xero.enabled && xero.credentials && !xero.connected && isOwner() ? `<button class="button" type="button" id="xero-connect">${esc(t("xero.connect"))}</button>` : ""}${xero.connected ? `<button class="button" type="button" id="xero-sync">${esc(t("xero.sync"))}</button><button class="button ghost" type="button" id="xero-disconnect">${esc(t("xero.disconnect"))}</button>` : ""}</div><p id="xero-result" role="status"></p></section>
   ${isOwner() ? `<section class="panel" id="export-panel"><h2>${esc(t("export.title"))}</h2><p>${esc(t("export.body"))}</p><div class="row-actions"><a class="button" href="/api/export/csv" download>${esc(t("export.csv"))}</a><a class="button secondary" href="/api/export/database" download>${esc(t("export.database"))}</a></div><p class="micro">${esc(t("export.note"))}</p><p class="micro backup-status" id="backup-status" role="status"></p></section>` : ""}
   ${calendarPanel()}`;
   (section.querySelector(".view-body") || section).insertAdjacentHTML("beforeend", html);
