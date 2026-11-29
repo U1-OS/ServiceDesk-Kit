@@ -1383,18 +1383,24 @@ def create_app():
             ).fetchall()
         return {"payments": rows}
 
+    def _doc_brand(conn, layout: str = "") -> dict:
+        kit = dict(brand(conn))
+        if layout and layout in documents.VALID_LAYOUTS:
+            kit["layout"] = layout
+        return kit
+
     @app.get("/invoices/{invoice_id}/print", response_class=HTMLResponse)
-    def print_invoice(invoice_id: int, user: dict = Depends(session_user)):
+    def print_invoice(invoice_id: int, layout: str = "", user: dict = Depends(session_user)):
         def run():
             with database.session() as conn:
                 item = own_invoice(conn, user, invoice_id)
                 manage = user["role"] in MANAGEMENT
-                return documents.invoice_html(item, currency=currency_for(conn), brand=brand(conn), cfg=tax_cfg(conn),
+                return documents.invoice_html(item, currency=currency_for(conn), brand=_doc_brand(conn, layout), cfg=tax_cfg(conn),
                                               manage=manage, csrf=user["csrf_token"] if manage else "")
         return HTMLResponse(http_call(run), headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
     @app.get("/receipts/{payment_id}/print", response_class=HTMLResponse)
-    def print_receipt(payment_id: int, user: dict = Depends(session_user)):
+    def print_receipt(payment_id: int, layout: str = "", user: dict = Depends(session_user)):
         def run():
             with database.session() as conn:
                 payment = conn.execute("SELECT * FROM payments WHERE id=?", (payment_id,)).fetchone()
@@ -1402,7 +1408,7 @@ def create_app():
                     raise PortalError(404, t("error.paymentMissing"))
                 invoice = own_invoice(conn, user, payment["invoice_id"]) if payment["invoice_id"] else None
                 buyer = conn.execute("SELECT first_name, last_name, email FROM users WHERE id=?", (payment["family_id"],)).fetchone() if payment["family_id"] else None
-                return documents.receipt_html(payment, invoice, currency=currency_for(conn), brand=brand(conn), cfg=tax_cfg(conn), buyer=buyer or {})
+                return documents.receipt_html(payment, invoice, currency=currency_for(conn), brand=_doc_brand(conn, layout), cfg=tax_cfg(conn), buyer=buyer or {})
         return HTMLResponse(http_call(run), headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
     def refund_followups(conn, user: dict, refund_id: int) -> dict:
@@ -1525,14 +1531,25 @@ def create_app():
         return http_call(run)
 
     @app.get("/credit-notes/{refund_id}/print", response_class=HTMLResponse)
-    def print_credit_note(refund_id: int, user: dict = Depends(session_user)):
+    def print_credit_note(refund_id: int, layout: str = "", user: dict = Depends(session_user)):
         def run():
             with database.session() as conn:
                 item = refund_service.get(conn, refund_id)
                 if user["role"] == "staff" or (user["role"] == "family" and item["family_id"] != user["id"]) or item["status"] != "refunded":
                     raise PortalError(404, t("error.refundMissing"))
                 invoice = own_invoice(conn, {**user, "role": "owner"} if user["role"] != "family" else user, item["invoice_id"])
-                return documents.credit_note_html(item, invoice, currency=currency_for(conn), brand=brand(conn), cfg=tax_cfg(conn))
+                return documents.credit_note_html(item, invoice, currency=currency_for(conn), brand=_doc_brand(conn, layout), cfg=tax_cfg(conn))
+        return HTMLResponse(http_call(run), headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
+
+    @app.get("/returns/{refund_id}/print", response_class=HTMLResponse)
+    def print_return_slip(refund_id: int, layout: str = "", user: dict = Depends(session_user)):
+        def run():
+            with database.session() as conn:
+                item = refund_service.get(conn, refund_id)
+                if user["role"] == "staff" or (user["role"] == "family" and item["family_id"] != user["id"]):
+                    raise PortalError(404, t("error.refundMissing"))
+                invoice = own_invoice(conn, {**user, "role": "owner"} if user["role"] != "family" else user, item["invoice_id"])
+                return documents.return_slip_html(item, invoice, currency=currency_for(conn), brand=_doc_brand(conn, layout), cfg=tax_cfg(conn))
         return HTMLResponse(http_call(run), headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
     @app.get("/api/clients")

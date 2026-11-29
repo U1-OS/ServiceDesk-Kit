@@ -45,7 +45,7 @@ class BrandIn(BaseModel):
     signature: str = Field(default="", max_length=600)
     primary: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
     secondary: str = Field(default="", pattern=r"^(#[0-9a-fA-F]{6})?$")
-    layout: str = Field(default="modern", pattern=r"^(modern|classic|bold)$")
+    layout: str = Field(default="modern", pattern=r"^(modern|classic|bold|minimal|editorial|compact)$")
 
 
 async def read_body(request: Request, limit: int) -> bytes:
