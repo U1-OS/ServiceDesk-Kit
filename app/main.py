@@ -21,6 +21,7 @@ from . import credits as credit_service
 from . import intake as intake_service
 from . import mailer as mailer_service
 from . import calendar_feed
+from . import demand
 from . import documents
 from . import pages
 from . import exporter
@@ -1210,8 +1211,9 @@ def create_app():
         if user["role"] == "family" and (item["family_id"] != user["id"] or item["status"] == "draft"):
             raise HTTPException(404, t("error.invoiceMissing"))
         pay = conn.execute("SELECT payment_url, payment_note FROM invoice_payments WHERE invoice_id=?", (invoice_id,)).fetchone()
-        item["payment_url"] = pay["payment_url"] if pay and settings.payments_enabled else ""
-        item["payment_note"] = pay["payment_note"] if pay and settings.payments_enabled else ""
+        show_pay = settings.payments_enabled or bool(getattr(getattr(app.state, "stripe", None), "enabled", False))
+        item["payment_url"] = pay["payment_url"] if pay and show_pay else ""
+        item["payment_note"] = pay["payment_note"] if pay and show_pay else ""
         return item
 
     @app.get("/api/invoices")
@@ -1264,6 +1266,8 @@ def create_app():
             with database.session() as conn:
                 result = invoicing.approve(conn, invoice_id, actor_id=user["id"], cfg=tax_cfg(conn),
                                            seller={"business_name": brand(conn)["business_name"]}, today=business_today(conn))
+                for hook in getattr(app.state, "invoice_approved_hooks", []):
+                    hook(conn, invoice_id)
                 audit(conn, user["id"], "approve_invoice", "invoice", invoice_id, result["number"])
                 return result
         return http_call(run)
@@ -2207,8 +2211,12 @@ def create_app():
     def background_tick() -> dict:
         with database.session() as conn:
             chased = queue_overdue(conn)
+            extra = {}
+            for hook in getattr(app.state, "tick_hooks", []):
+                extra.update(hook(conn) or {})
             summary = deliver_due(conn)
         summary["chased"] = chased
+        summary.update(extra)
         return summary
 
     app.state.background_tick = background_tick
@@ -2355,6 +2363,13 @@ def create_app():
         if wants_page and exc.status_code in (401, 403, 404):
             return HTMLResponse(pages.error_page(exc.status_code), status_code=exc.status_code, headers={"Cache-Control": "no-store"})
         return await http_exception_handler(request, exc)
+
+    demand.register(
+        app, settings=settings, database=database, session_user=session_user, management=management,
+        staff_or_management=staff_or_management, http_call=http_call, tax_cfg=tax_cfg, business_today=business_today,
+        brand=brand, currency_for=currency_for, own_invoice=own_invoice, invoice_email=invoice_email, deliver_due=deliver_due,
+        visible_participant=visible_participant, region_settings=region_settings,
+    )
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 

@@ -225,3 +225,4 @@ export function createPalette({t, esc, getItems}) {
   });
   return {open, close};
 }
+export function addIcons(map) { Object.assign(PATHS, map); }

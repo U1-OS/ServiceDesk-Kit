@@ -1,5 +1,6 @@
 import { createI18n } from "./i18n.js";
 import { icon, emptyArt, sparkline, areaChart, skeleton, createPalette, initials, avatarStack, confetti } from "./ui.js";
+import { createDemand } from "./demand.js";
 
 const state = {config: null, session: null, view: "home"};
 const i18n = createI18n();
@@ -163,9 +164,13 @@ function navItems() {
   if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
   if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")]);
   if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["refunds", t("nav.refunds")], ["settings", t("nav.settings")], ["audit", t("nav.audit")]);
+  items.push(...demand().nav(role));
   if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", t("nav.mfa")]);
   return items;
 }
+// Customer-demand views (billing, quotes, vouchers, reports, wallet) live in demand.js and borrow these helpers.
+let demandModule = null;
+const demand = () => demandModule ||= createDemand({api, shell, esc, t, money, cash, pill, empty, icon, formatDay, state, go, render: () => render(), app, numberFormat, areaChart, isManager, label, celebrate: () => document.body.insertAdjacentHTML("beforeend", `<div class="confetti-host" aria-hidden="true">${confetti()}</div>`)});
 // The four destinations that sit on the phone tab bar; everything else is one tap away under More.
 const TAB_BAR = {owner: ["home", "schedule", "enrolments", "finance"], manager: ["home", "schedule", "enrolments", "finance"], staff: ["home", "schedule", "roster", "attendance"], family: ["home", "enrolments", "finance", "messages"]};
 
@@ -551,7 +556,7 @@ function setupView() {
 const NAV_SECTIONS = () => [
   [t("nav.sectionDaily"), ["mfa", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
   [t("nav.sectionTeam"), ["roster", "attendance", "notes", "log", "enquiries"]],
-  [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "settings", "audit"]],
+  [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "settings", "audit"]],
 ];
 const navCollapsed = () => document.body.classList.contains("nav-collapsed");
 function setNavCollapsed(value) {
@@ -701,7 +706,7 @@ async function render() {
     app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
     wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
   }
-  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, settings: settingsView, audit: auditView, enquiries: enquiryInbox};
+  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, ...demand().views};
   try {
     await (views[state.view] || homeView)();
   } catch (err) {
