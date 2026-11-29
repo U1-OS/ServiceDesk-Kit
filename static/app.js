@@ -1,4 +1,5 @@
 import { createI18n } from "./i18n.js";
+import { icon, emptyArt, sparkline, areaChart, skeleton, createPalette } from "./ui.js";
 
 const state = {config: null, session: null, view: "home"};
 const i18n = createI18n();
@@ -19,7 +20,7 @@ const pill = (value) => {
   const name = i18n.has(`status.${code}`) ? t(`status.${code}`) : value;
   return `<span class="pill" data-status="${esc(code)}">${esc(name)}</span>`;
 };
-const empty = (key) => `<p class="empty">${esc(t(key))}</p>`;
+const empty = (key) => `<div class="empty">${emptyArt()}<p>${esc(t(key))}</p></div>`;
 const activeZone = () => state.session?.user?.time_zone || state.config?.time_zone || "UTC";
 function formatWhen(row) {
   if (row?.starts_at) {
@@ -56,11 +57,11 @@ function applyBrand() {
   const config = state.config;
   const colours = config.colours || {};
   const root = document.documentElement;
-  const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const dark = document.documentElement.dataset.theme !== "light";
   document.title = config.business_name;
-  const header = colours.navy || "#102033";
-  const primary = colours.blue || "#0f5f78";
-  const accent = colours.gold || "#b8882d";
+  const header = colours.navy || "#07080f";
+  const primary = colours.blue || "#6d4aff";
+  const accent = colours.gold || "#22d3ee";
   root.style.setProperty("--navy", header);
   root.style.setProperty("--blue", primary);
   root.style.setProperty("--gold", accent);
@@ -76,23 +77,84 @@ function applyBrand() {
   document.querySelector("#brand-logo").src = config.logo || "/static/logo.svg";
   const contact = config.contact || {};
   document.querySelector("#footer-contact").textContent = [config.business_name, contact.address, contact.phone, contact.email].filter(Boolean).join(" · ");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#06070c" : "#f5f6fb");
+  paintChrome();
+}
+
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
+  try { localStorage.setItem("kit-theme", document.documentElement.dataset.theme); } catch (_) { /* private mode */ }
+  if (state.config) applyBrand();
+}
+const isLight = () => document.documentElement.dataset.theme === "light";
+
+/** Top bar buttons: theme toggle, search trigger and sign out, in the current language. */
+function paintChrome() {
+  const toggle = document.querySelector("#theme-toggle");
+  const toggleLabel = isLight() ? t("theme.toDark") : t("theme.toLight");
+  toggle.innerHTML = icon(isLight() ? "moon" : "sun");
+  toggle.setAttribute("aria-label", toggleLabel);
+  toggle.title = toggleLabel;
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const trigger = document.querySelector("#open-palette");
+  trigger.hidden = !state.session;
+  trigger.innerHTML = `${icon("search")}<span class="label-text">${esc(t("palette.open"))}</span><kbd>${mac ? "⌘K" : "Ctrl K"}</kbd>`;
+  trigger.setAttribute("aria-label", t("palette.open"));
+  const signOut = document.querySelector("#sign-out");
+  signOut.innerHTML = `${icon("logout")}<span class="label-text">${esc(t("auth.signOut"))}</span>`;
+  signOut.setAttribute("aria-label", t("auth.signOut"));
+}
+
+function navItems() {
+  if (!state.session) return [];
+  const role = state.session.user.role;
+  const items = [["home", t("nav.home")], ["people", label("participant_plural")], ["schedule", t("nav.schedule")], ["enrolments", t("nav.bookings")]];
+  if (role !== "staff") items.push(["credits", t("nav.credits")]);
+  items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
+  if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
+  if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")]);
+  if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["audit", t("nav.audit")]);
+  if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", t("nav.mfa")]);
+  return items;
+}
+// The four destinations that sit on the phone tab bar; everything else is one tap away under More.
+const TAB_BAR = {owner: ["home", "schedule", "enrolments", "finance"], manager: ["home", "schedule", "enrolments", "finance"], staff: ["home", "schedule", "roster", "attendance"], family: ["home", "enrolments", "finance", "messages"]};
+
+function go(view) {
+  state.view = view;
+  render();
+  window.scrollTo({top: 0});
+}
+
+const palette = createPalette({t, esc, getItems: () => {
+  const pages = navItems().map(([id, name]) => ({group: t("palette.pages"), label: name, icon: id, run: () => go(id)}));
+  const actions = [{group: t("palette.actions"), label: isLight() ? t("theme.toDark") : t("theme.toLight"), icon: isLight() ? "moon" : "sun", run: () => setTheme(isLight() ? "dark" : "light")}];
+  (state.config?.locales || []).forEach((item) => actions.push({group: t("common.language"), label: item.name, hint: item.id, icon: "globe", run: () => chooseLocale(item.id, state.session?.user?.time_zone || "")}));
+  if (state.session) actions.push({group: t("palette.actions"), label: t("auth.signOut"), icon: "logout", run: signOut});
+  return [...pages, ...actions.filter((item) => item.group === t("palette.actions")), ...actions.filter((item) => item.group !== t("palette.actions"))];
+}});
+
+function heroTitle(text) {
+  const value = String(text || "").trim();
+  const cut = value.search(/[.!?。！？]\s*\S/);
+  if (cut < 0) return `<span class="gradient-text">${esc(value)}</span>`;
+  return `${esc(value.slice(0, cut + 1))} <span class="gradient-text">${esc(value.slice(cut + 1).trim())}</span>`;
 }
 
 function loginView(error = "") {
   const demo = state.demo;
-  const demoCard = demo ? `<section class="panel demo-card" aria-label="${esc(t("auth.tryDemo"))}"><h2>${esc(t("auth.tryDemo"))}</h2><p>${esc(t("auth.demoBody"))}</p><div class="row-actions"><button class="button" type="button" data-demo-role="owner">${esc(t("auth.openOwner"))}</button><button class="button secondary" type="button" data-demo-role="staff">${esc(t("auth.openStaff"))}</button><button class="button secondary" type="button" data-demo-role="family">${esc(t("auth.openClient"))}</button></div><p>${esc(t("auth.sharedPassword"))} <strong>${esc(demo.password)}</strong></p><ul>${demo.accounts.map((account) => `<li>${esc(account.name)} · ${esc(account.role === "family" ? label("family") : t("role." + account.role))}</li>`).join("")}</ul></section>` : "";
-  app.innerHTML = `<section class="portal-head"><div><p class="eyebrow">${esc(label("family"))} · ${esc(label("staff"))} · ${esc(label("owner"))}</p><h1>${esc(t("auth.signIn"))}</h1><p class="section-intro">${esc(state.config.tagline || "")}</p></div></section>
-    <div class="login-layout">${demoCard}
-    <form id="login-form" class="panel">
+  const demoCard = demo ? `<section class="panel demo-card" aria-label="${esc(t("auth.tryDemo"))}"><h2><span class="live-dot" aria-hidden="true"></span>${esc(t("auth.tryDemo"))}</h2><p>${esc(t("auth.demoBody"))}</p><div class="row-actions"><button class="button" type="button" data-demo-role="owner">${esc(t("auth.openOwner"))}</button><button class="button secondary" type="button" data-demo-role="staff">${esc(t("auth.openStaff"))}</button><button class="button secondary" type="button" data-demo-role="family">${esc(t("auth.openClient"))}</button></div><p class="micro">${esc(t("auth.sharedPassword"))} <strong>${esc(demo.password)}</strong></p><ul>${demo.accounts.map((account) => `<li>${esc(account.name)} · ${esc(account.role === "family" ? label("family") : t("role." + account.role))}</li>`).join("")}</ul></section>` : "";
+  app.innerHTML = `<section class="hero"><div class="hero-copy"><p class="eyebrow">${esc(label("family"))} · ${esc(label("staff"))} · ${esc(label("owner"))}</p><h1>${heroTitle(state.config.tagline || state.config.business_name)}</h1><p class="section-intro">${esc(t("home.clientBookBody"))}</p><div class="hero-cta"><a class="button" href="#public-booking">${esc(t("booking.title"))}${icon("arrow")}</a><a class="button secondary" href="#enquiry-form">${esc(t("enquiry.title"))}</a></div>${demoCard}</div>
+    <form id="login-form" class="panel login-card"><h2>${esc(t("auth.signIn"))}</h2>
       <label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" autocomplete="username" required></label>
       <label class="field">${esc(t("auth.password"))}<input class="input" name="password" type="password" autocomplete="current-password" required></label>
       <label class="field">${esc(t("auth.code"))}<input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="code-hint"></label>
       <p id="code-hint" class="micro">${esc(t("auth.codeHint"))}</p>
       <p class="error" id="login-error" role="alert">${esc(error)}</p>
       <div class="row-actions"><button class="button" type="submit">${esc(t("auth.signIn"))}</button>${state.config.needs_setup ? `<button class="button secondary" type="button" id="show-setup">${esc(t("auth.firstRun"))}</button>` : ""}</div>
-    </form></div>
-    <form id="enquiry-form" class="panel"><h2>${esc(t("enquiry.title"))}</h2><p>${esc(t("enquiry.body"))}</p><label class="field">${esc(t("enquiry.name"))}<input class="input" name="name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" required></label><label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel"></label><label class="field">${esc(t("enquiry.message"))}<textarea class="textarea" name="message" required></textarea></label><p class="error" id="enquiry-error" role="alert"></p><button class="button" type="submit">${esc(t("enquiry.send"))}</button></form>
-    <section id="public-booking" class="panel" aria-label="${esc(t("booking.title"))}"><h2>${esc(t("booking.title"))}</h2><p id="public-booking-copy">${esc(t("booking.loading"))}</p></section>`;
+    </form></section>
+    <div class="public-grid"><section id="public-booking" class="panel booking-panel" aria-label="${esc(t("booking.title"))}"><h2>${esc(t("booking.title"))}</h2><p id="public-booking-copy">${esc(t("booking.loading"))}</p></section>
+    <form id="enquiry-form" class="panel"><h2>${esc(t("enquiry.title"))}</h2><p>${esc(t("enquiry.body"))}</p><label class="field">${esc(t("enquiry.name"))}<input class="input" name="name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" required></label><label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel"></label><label class="field">${esc(t("enquiry.message"))}<textarea class="textarea" name="message" required></textarea></label><p class="error" id="enquiry-error" role="alert"></p><div class="row-actions"><button class="button secondary" type="submit">${esc(t("enquiry.send"))}</button></div></form></div>`;
   document.querySelector("#sign-out").hidden = true;
   document.body.dataset.role = "public";
   document.querySelector("#login-form").addEventListener("submit", async (event) => {
@@ -144,9 +206,19 @@ async function loadPublicBooking() {
       box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><p>${esc(t("booking.closed"))}</p>`;
       return;
     }
-    const options = data.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}">${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}</option>`).join("");
-    box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><p>${esc(policy.cancellation_policy || "")}</p><p>${esc(policy.noshow_policy || "")} ${esc(t("booking.cancelWindow", {hours: policy.cancel_window_hours}))}${esc(deposit)}</p>
-      ${options ? `<form id="public-book-form" class="stack"><label class="field">${esc(t("booking.openTime"))}<select class="input" name="slot" required>${options}</select></label><label class="field">${esc(t("enquiry.name"))}<input class="input" name="name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" required></label><label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel"></label><button class="button" type="submit">${esc(t("booking.book"))}</button><p id="booking-result" role="status"></p><p class="error" id="booking-error" role="alert"></p></form>` : empty("booking.none")}`;
+    const zone = activeZone();
+    const part = (slot, opts) => {
+      const when = slot.starts_at ? new Date(slot.starts_at) : null;
+      return when && !Number.isNaN(when.getTime()) ? new Intl.DateTimeFormat(i18n.locale(), {...opts, timeZone: zone}).format(when) : "";
+    };
+    const options = data.times.map((slot, index) => `<label class="slot-option"><input type="radio" name="slot" value="${slot.class_id}|${esc(slot.occurrence_date)}" ${index === 0 ? "checked" : ""} required aria-label="${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}"><span class="slot-face"><span class="date-chip" aria-hidden="true"><small>${esc(part(slot, {weekday: "short"}) || formatDay(slot.occurrence_date))}</small><b>${esc(part(slot, {day: "numeric"}))}</b></span><span class="slot-time">${esc(part(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</span><span class="slot-title">${esc(slot.title)}</span><span class="slot-left">${esc(t("booking.openCount", {count: slot.remaining}))}</span></span></label>`).join("");
+    const policies = [
+      policy.cancellation_policy ? `<p>${icon("shield")}<span>${esc(policy.cancellation_policy)}</span></p>` : "",
+      `<p>${icon("clock")}<span>${esc(policy.noshow_policy || "")} ${esc(t("booking.cancelWindow", {hours: policy.cancel_window_hours}))}</span></p>`,
+      deposit ? `<p>${icon("card")}<span>${esc(deposit.trim())}</span></p>` : "",
+    ].join("");
+    box.innerHTML = `<h2>${esc(t("booking.title"))}</h2><div class="policy">${policies}</div>
+      ${options ? `<form id="public-book-form"><fieldset class="slot-picker"><legend>${esc(t("booking.openTime"))}</legend><div class="slot-grid">${options}</div></fieldset><div class="form-grid"><label class="field">${esc(t("enquiry.name"))}<input class="input" name="name" autocomplete="name" required></label><label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" autocomplete="email" required></label><label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel" autocomplete="tel"></label></div><div class="booking-submit"><button class="button" type="submit">${esc(t("booking.book"))}${icon("arrow")}</button><p id="booking-result" role="status"></p><p class="error" id="booking-error" role="alert"></p></div></form>` : empty("booking.none")}`;
     box.querySelector("#public-book-form")?.addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = new FormData(event.target);
@@ -188,27 +260,72 @@ function setupView() {
 function shell(title, inner) {
   const role = state.session.user.role;
   document.body.dataset.role = role;
-  const items = [["home", t("nav.home")], ["people", label("participant_plural")], ["schedule", t("nav.schedule")], ["enrolments", t("nav.bookings")]];
-  if (role !== "staff") items.push(["credits", t("nav.credits")]);
-  items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
-  if (role !== "family") items.push(["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
-  if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")]);
-  if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["audit", t("nav.audit")]);
-  if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", t("nav.mfa")]);
-  return `<div class="workspace"><nav class="menu" aria-label="Portal">${items.map(([id, name]) => `<button type="button" data-view="${id}" aria-current="${state.view===id ? "page" : "false"}">${esc(name)}</button>`).join("")}</nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1></div></div>${inner}</section></div>`;
+  const items = navItems();
+  const tabs = TAB_BAR[role] || TAB_BAR.family;
+  const today = new Intl.DateTimeFormat(i18n.locale(), {dateStyle: "full", timeZone: activeZone()}).format(new Date());
+  const buttons = items.map(([id, name]) => `<button type="button" data-view="${id}" ${tabs.includes(id) || items.length === 1 ? "data-primary" : ""} aria-current="${state.view===id ? "page" : "false"}">${icon(id)}<span class="menu-label">${esc(name)}</span></button>`).join("");
+  const more = items.length > 1 ? `<button type="button" data-more aria-haspopup="dialog">${icon("more")}<span class="menu-label">${esc(t("nav.more"))}</span></button>` : "";
+  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}">${buttons}${more}</nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1></div><p class="today">${esc(today)}</p></div><div class="view-body">${inner}</div></section></div>`;
+}
+
+/** Give every table cell its column name so phones can show rows as cards. */
+function stackTables() {
+  app.querySelectorAll("table.table").forEach((table) => {
+    const heads = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+    table.classList.add("stacked");
+    if (!heads.length) { table.classList.add("plain"); return; }
+    table.querySelectorAll("tbody tr").forEach((row) => [...row.children].forEach((cell, index) => { if (heads[index] && !cell.hasAttribute("colspan")) cell.dataset.label = heads[index]; }));
+  });
 }
 
 async function render() {
   fillLocales();
   document.querySelector("#sign-out").hidden = !state.session;
+  if (!state.session) state.lastView = null;
   if (!state.session) {
     if (state.config.needs_setup && state.view === "setup") return setupView();
     return loginView();
   }
   if (state.session.mfa_setup_required || state.view === "mfa") return mfaView();
+  const section = app.querySelector('section[aria-labelledby="view-title"] .view-body');
+  const changed = state.lastView !== state.view;
+  let wait = null;
+  if (section && changed) {
+    app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
+    wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
+  }
   const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, roster: rosterView, attendance: attendanceView, notes: notesView, log: logView, notices: noticeView, finance: financeView, settings: settingsView, audit: auditView, enquiries: enquiryInbox};
-  await (views[state.view] || homeView)();
-  app.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => { state.view = button.dataset.view; render(); }));
+  try {
+    await (views[state.view] || homeView)();
+  } finally {
+    clearTimeout(wait);
+  }
+  stackTables();
+  if (changed) app.querySelector(".view-body")?.classList.add("view-enter");
+  state.lastView = state.view;
+  app.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => go(button.dataset.view)));
+  app.querySelector("[data-more]")?.addEventListener("click", () => palette.open());
+}
+
+const METRIC_ICONS = ["wallet", "alert", "trend", "people", "schedule", "finance", "notices", "enquiries"];
+function metricCard(item, index) {
+  const value = item.kind === "money" ? money(item.value) : numberFormat(item.value);
+  const art = item.alert ? "alert" : (item.icon || METRIC_ICONS[index] || "sparkle");
+  return `<article class="metric ${item.kind === "money" ? "money" : ""} ${item.alert ? "alert" : ""}"><div class="metric-top"><span>${esc(item.label)}</span><i class="metric-icon">${icon(art)}</i></div><strong>${esc(value)}</strong>${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : ""}</article>`;
+}
+
+function revenuePanel(weeks) {
+  if (!weeks?.length) return "";
+  const values = weeks.map((week) => week.cents);
+  const total = values.reduce((sum, value) => sum + value, 0);
+  const half = Math.floor(values.length / 3);
+  const recent = values.slice(-half).reduce((sum, value) => sum + value, 0);
+  const before = values.slice(-half * 2, -half).reduce((sum, value) => sum + value, 0);
+  const change = before ? Math.round(((recent - before) / before) * 100) : null;
+  const short = new Intl.DateTimeFormat(i18n.locale(), {day: "numeric", month: "short", timeZone: "UTC"});
+  const labels = weeks.map((week) => { const [y, m, d] = week.start.split("-").map(Number); return esc(short.format(new Date(Date.UTC(y, m - 1, d)))); });
+  const delta = change === null ? "" : `<span class="delta ${change < 0 ? "down" : ""}">${change < 0 ? "↓" : "↑"} ${esc(new Intl.NumberFormat(i18n.locale(), {maximumFractionDigits: 0}).format(Math.abs(change)))}%</span> <span class="micro">${esc(t("home.trendVs", {weeks: half}))}</span>`;
+  return `<section class="panel trend-card" aria-labelledby="trend-title"><div class="trend-head"><div><p class="eyebrow">${esc(t("home.revenueTrend"))}</p><h2 id="trend-title" class="visually-hidden">${esc(t("home.revenueTrend"))}</h2><p class="trend-total">${esc(money(total))}</p></div><div>${delta}</div></div>${areaChart(values, labels, esc(t("home.revenueTrend")))}</section>`;
 }
 
 async function homeView() {
@@ -223,7 +340,13 @@ async function homeView() {
       if (intake.required && !intake.submitted) alerts += `<p class="warn">${esc(t("home.intakeRequired"))}</p>`;
     } catch (_) { /* home still renders when a side panel is unavailable */ }
   }
-  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}<div class="metric-row">${data.metrics.map((item) => `<article class="metric ${item.kind === "money" ? "money" : ""} ${item.alert ? "alert" : ""}"><span>${esc(item.label)}</span><strong>${esc(item.kind === "money" ? money(item.value) : numberFormat(item.value))}</strong></article>`).join("")}</div>${me.role === "family" ? `<div class="grid"><article class="card"><h3>${esc(t("home.clientBookTitle"))}</h3><p>${esc(t("home.clientBookBody"))}</p><button class="button" type="button" data-view="enrolments">${esc(t("booking.book"))}</button></article><article class="card"><h3>${esc(t("home.clientPayTitle"))}</h3><p>${esc(t("home.clientPayBody"))}</p><button class="button secondary" type="button" data-view="finance">${esc(t("nav.invoices"))}</button></article></div>` : `<div class="grid"><article class="card"><h3>${esc(t("home.bookingsTitle"))}</h3><p>${esc(t("home.bookingsBody"))}</p></article><article class="card"><h3>${esc(t("home.creditsTitle"))}</h3><p>${esc(t("home.creditsBody"))}</p></article><article class="card"><h3>${esc(t("home.invoicesTitle"))}</h3><p>${esc(t("home.invoicesBody"))}</p></article></div>`}`);
+  const icons = me.role === "family" ? ["people", "enrolments", "clock", "wallet"] : me.role === "staff" ? ["schedule", "roster", "clock"] : METRIC_ICONS;
+  const metrics = data.metrics.map((item, index) => metricCard({...item, icon: icons[index]}, index)).join("");
+  const card = (art, title, body, action = "") => `<article class="card"><h3><span class="card-icon">${icon(art)}</span>${esc(title)}</h3><p>${esc(body)}</p>${action}</article>`;
+  const cards = me.role === "family"
+    ? `<div class="grid grid-2">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button" type="button" data-view="enrolments">${esc(t("booking.book"))}${icon("arrow")}</button>`)}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button secondary" type="button" data-view="finance">${esc(t("nav.invoices"))}</button>`)}</div>`
+    : `<div class="grid">${card("enrolments", t("home.bookingsTitle"), t("home.bookingsBody"))}${card("credits", t("home.creditsTitle"), t("home.creditsBody"))}${card("finance", t("home.invoicesTitle"), t("home.invoicesBody"))}</div>`;
+  app.innerHTML = shell(t("home.hello", {name: me.first_name}), `${alerts}<div class="metric-row">${metrics}</div>${revenuePanel(data.revenue_weeks)}${cards}`);
 }
 
 function mfaView() {
@@ -754,20 +877,22 @@ function fillLocales() {
   select.innerHTML = (state.config?.locales || []).map((item) => `<option value="${esc(item.id)}" ${item.id===current ? "selected" : ""}>${esc(item.name)}</option>`).join("");
   select.value = current;
   document.querySelector("#locale-label").textContent = t("common.language");
-  document.querySelector("#sign-out").textContent = t("auth.signOut");
+  paintChrome();
 }
 
-document.querySelector("#sign-out").addEventListener("click", async () => {
+async function signOut() {
   try { await api("/api/logout", {method:"POST", body:"{}"}); } catch (_) {}
   state.session = null;
   state.view = "home";
   render();
-});
+}
+document.querySelector("#sign-out").addEventListener("click", signOut);
+document.querySelector("#theme-toggle").addEventListener("click", () => setTheme(isLight() ? "dark" : "light"));
+document.querySelector("#open-palette").addEventListener("click", () => palette.open());
 document.querySelector("#locale-select").addEventListener("change", (event) => {
   chooseLocale(event.target.value, state.session?.user?.time_zone || "");
 });
 
-window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (state.config) applyBrand(); });
 
 const config = await api("/api/public-config");
 state.config = config;

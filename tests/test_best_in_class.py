@@ -415,3 +415,37 @@ def test_old_database_upgrades_in_place(tmp_path, monkeypatch):
         columns = {row[1] for row in db.execute("PRAGMA table_info(invoices)")}
         assert {"number", "due_date", "tax_cents", "voided_at"} <= columns
         assert db.execute("SELECT description, number FROM invoices").fetchone() == ("Old", "")
+
+
+# ---------- dashboard trend and the redesigned shell ----------
+
+def test_owner_dashboard_has_weekly_received_trend(make_client):
+    client = make_client()
+    world = build_world(client)
+    as_owner(client, world)
+    invoice = client.post("/api/invoices", json={"family_id": world["family"], "description": "Term fee", "amount_cents": 20000}).json()
+    client.post(f"/api/invoices/{invoice['id']}/approve", json={})
+    client.post(f"/api/invoices/{invoice['id']}/payments", json={"amount_cents": 7000, "method": "cash"})
+    refund = client.post(f"/api/invoices/{invoice['id']}/payments", json={"amount_cents": 1000, "method": "cash", "kind": "refund"})
+    assert refund.status_code == 200, refund.text
+    data = client.get("/api/dashboard").json()
+    weeks = data["revenue_weeks"]
+    assert len(weeks) == 12 and weeks[-1]["cents"] == 6000 and sum(week["cents"] for week in weeks) == 6000
+    assert [week["start"] for week in weeks] == sorted(week["start"] for week in weeks)
+    received = next(item for item in data["metrics"] if "trend" in item)
+    assert received["trend"][-1] == 6000 and len(received["trend"]) == 8
+    as_family(client)
+    assert "revenue_weeks" not in client.get("/api/dashboard").json()
+
+
+def test_redesign_assets_are_local_and_print_stays_white():
+    index = (ROOT / "static" / "index.html").read_text()
+    theme = (ROOT / "static" / "theme.css").read_text()
+    ui = (ROOT / "static" / "ui.js").read_text()
+    assert "//fonts." not in index + theme and "https://" not in index + theme
+    for name in ("inter-var.woff2", "space-grotesk-var.woff2", "OFL-Inter.txt", "OFL-SpaceGrotesk.txt"):
+        assert (ROOT / "static" / "fonts" / name).is_file()
+    assert "font-display: swap" in theme and "prefers-reduced-motion" in theme and 'data-theme="light"' in theme
+    assert "createPalette" in ui and "sparkline" in ui
+    from app import documents
+    assert "@media print { body { background: #fff; }" in documents.STYLE
