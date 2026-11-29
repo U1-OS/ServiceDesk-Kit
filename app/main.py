@@ -24,6 +24,7 @@ from . import intake as intake_service
 from . import mailer as mailer_service
 from . import calendar_feed
 from . import demand
+from . import guest_routes
 from . import documents
 from . import pages
 from . import exporter
@@ -381,6 +382,8 @@ class BookingPolicyIn(BaseModel):
     public_enabled: bool = True
     cancel_window_hours: int = Field(ge=0, le=24 * 60)
     reminder_hours: int = Field(ge=0, le=24 * 30)
+    waitlist_auto: bool = True
+    waitlist_claim_minutes: int = Field(default=120, ge=10, le=60 * 48)
     cancellation_policy: str = Field(min_length=8, max_length=1000)
     noshow_policy: str = Field(min_length=8, max_length=1000)
     deposit_cents: int = Field(default=0, ge=0, le=10_000_000)
@@ -1961,19 +1964,19 @@ def create_app():
         return http_call(run)
 
     @app.get("/api/public/open-times")
-    def public_open_times(weeks: int = 4):
+    def public_open_times(weeks: int = 4, include_full: bool = False):
         with database.session() as conn:
             policy = policy_payload(conn)
-            times = booking_service.open_times(conn, region_settings(conn)["time_zone"], weeks, policy)
+            times = booking_service.open_times(conn, region_settings(conn)["time_zone"], weeks, policy, include_full=include_full)
         return {"times": times, "policy": policy}
 
     @app.get("/api/open-times")
-    def member_open_times(weeks: int = 4, user: dict = Depends(session_user)):
+    def member_open_times(weeks: int = 4, include_full: bool = False, user: dict = Depends(session_user)):
         with database.session() as conn:
             policy = policy_payload(conn)
             listed = dict(policy)
             listed["public_enabled"] = True
-            times = booking_service.open_times(conn, region_settings(conn)["time_zone"], weeks, listed)
+            times = booking_service.open_times(conn, region_settings(conn)["time_zone"], weeks, listed, include_full=include_full)
         return {"times": times, "policy": policy}
 
     @app.post("/api/public/bookings")
@@ -2003,6 +2006,7 @@ def create_app():
         def run():
             with database.session() as conn:
                 result = booking_service.cancel_with_token(conn, settings, payload.cancel_token)
+                guest.seat_freed(conn, result["class_id"], result["occurrence_date"])
                 delivery = deliver_due(conn)
                 audit(conn, None, "cancel_booking", "booking", result["id"], "token")
                 result["delivery"] = delivery["delivery"]
@@ -2046,6 +2050,7 @@ def create_app():
         def run():
             with database.session() as conn:
                 result = booking_service.cancel_booking(conn, settings, booking_id, user)
+                guest.seat_freed(conn, result["class_id"], result["occurrence_date"])
                 delivery = deliver_due(conn)
                 audit(conn, user["id"], "cancel_booking", "booking", booking_id)
                 result["delivery"] = delivery["delivery"]
@@ -2106,8 +2111,11 @@ def create_app():
     def booking_reschedule(booking_id: int, payload: RescheduleIn, user: dict = Depends(session_user)):
         def run():
             with database.session() as conn:
+                before = conn.execute("SELECT class_id, occurrence_date FROM bookings WHERE id=?", (booking_id,)).fetchone()
                 result = booking_service.reschedule_booking(conn, settings, booking_id, user, class_id=payload.class_id,
                                                             occurrence_date=payload.occurrence_date)
+                if before:
+                    guest.seat_freed(conn, before["class_id"], before["occurrence_date"])
                 result["delivery"] = deliver_due(conn)["delivery"]
                 audit(conn, user["id"], "reschedule_booking", "booking", booking_id, str(result["id"]))
                 if user["role"] != "family":
@@ -2121,9 +2129,11 @@ def create_app():
             with database.session() as conn:
                 result = booking_service.reschedule_with_token(conn, settings, payload.cancel_token or "",
                                                                class_id=payload.class_id, occurrence_date=payload.occurrence_date)
+                before = conn.execute("SELECT class_id, occurrence_date FROM bookings WHERE id=?", (result["rescheduled_from"],)).fetchone()
+                guest.seat_freed(conn, before["class_id"], before["occurrence_date"])
                 result["delivery"] = deliver_due(conn)["delivery"]
                 audit(conn, None, "public_reschedule", "booking", result["rescheduled_from"], str(result["id"]))
-                return {key: result.get(key) for key in ("id", "status", "occurrence_date", "title", "start_time", "cancel_token", "delivery")}
+                return {key: result.get(key) for key in ("id", "status", "occurrence_date", "title", "start_time", "cancel_token", "manage_url", "delivery")}
         return http_call(run)
 
     def calendar_rows(conn, role: str, user_id: int) -> list[dict]:
@@ -2353,6 +2363,12 @@ def create_app():
         brand=brand, currency_for=currency_for, own_invoice=own_invoice, invoice_email=invoice_email, deliver_due=deliver_due,
         visible_participant=visible_participant, region_settings=region_settings,
     )
+
+    guest = SimpleNamespace(**guest_routes.register(
+        app, settings=settings, database=database, session_user=session_user, management=management,
+        staff_or_management=staff_or_management, http_call=http_call, deliver_due=deliver_due,
+        region_settings=region_settings, visible_participant=visible_participant,
+    ))
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 

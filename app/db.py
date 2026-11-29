@@ -168,6 +168,30 @@ CREATE TABLE IF NOT EXISTS waitlist (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_waitlist_class ON waitlist(class_id, status);
+CREATE TABLE IF NOT EXISTS visit_waitlist (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id INTEGER NOT NULL REFERENCES classes(id),
+  occurrence_date TEXT NOT NULL,
+  participant_id INTEGER REFERENCES participants(id),
+  family_id INTEGER REFERENCES users(id),
+  guest_name TEXT NOT NULL DEFAULT '',
+  guest_email TEXT NOT NULL DEFAULT '',
+  guest_phone TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK (status IN ('waiting','offered','booked','expired','withdrawn','missed')),
+  offer_token_hash TEXT NOT NULL DEFAULT '',
+  leave_token_hash TEXT NOT NULL DEFAULT '',
+  offered_at TEXT,
+  offer_expires_at TEXT,
+  booking_id INTEGER REFERENCES bookings(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_visit_waitlist_slot ON visit_waitlist(class_id, occurrence_date, status);
+CREATE INDEX IF NOT EXISTS idx_visit_waitlist_offer ON visit_waitlist(offer_token_hash);
+CREATE TABLE IF NOT EXISTS closed_days (
+  day TEXT PRIMARY KEY,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS enquiries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -576,7 +600,7 @@ class Database:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_invoice_number ON invoices(number) WHERE number<>''")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_number ON refunds(number) WHERE number<>''")
-            for version in (1, 2, 3, 4):
+            for version in (1, 2, 3, 4, 5):
                 if not conn.execute("SELECT version FROM schema_migrations WHERE version=?", (version,)).fetchone():
                     conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)", (version, now_iso()))
 

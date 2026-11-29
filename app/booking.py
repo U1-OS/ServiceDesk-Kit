@@ -20,6 +20,8 @@ DEFAULTS = {
     "cancellation_policy": "You can cancel until the cancel window closes. After that, contact the business.",
     "noshow_policy": "A missed time may be recorded as a no-show. The business decides what happens next.",
     "deposit_cents": "0",
+    "waitlist_auto": "true",
+    "waitlist_claim_minutes": "120",
 }
 
 
@@ -44,6 +46,8 @@ def read_policy(conn) -> dict:
         "cancellation_policy": (stored.get("booking_cancellation_policy") or DEFAULTS["cancellation_policy"])[:1000],
         "noshow_policy": (stored.get("booking_noshow_policy") or DEFAULTS["noshow_policy"])[:1000],
         "deposit_cents": _hours(stored.get("booking_deposit_cents"), 0, 10_000_000),
+        "waitlist_auto": flag("booking_waitlist_auto", DEFAULTS["waitlist_auto"]),
+        "waitlist_claim_minutes": max(10, _hours(stored.get("booking_waitlist_claim_minutes"), 120, 60 * 48)),
     }
 
 
@@ -62,6 +66,8 @@ def save_policy(conn, payload: dict) -> dict:
         "booking_cancellation_policy": cancellation,
         "booking_noshow_policy": noshow,
         "booking_deposit_cents": str(deposit),
+        "booking_waitlist_auto": "true" if payload.get("waitlist_auto", True) else "false",
+        "booking_waitlist_claim_minutes": str(max(10, _hours(str(payload.get("waitlist_claim_minutes", 120)), 120, 60 * 48))),
     }
     for key, value in values.items():
         conn.execute(
@@ -94,7 +100,28 @@ def cancel_blocked(start: datetime, hours: int, now: datetime | None = None) -> 
     return moment.astimezone(timezone.utc) >= deadline.astimezone(timezone.utc)
 
 
-def open_times(conn, tz_name: str, weeks: int, policy: dict | None = None) -> list[dict]:
+def closed_days(conn) -> set[str]:
+    return {row["day"] for row in conn.execute("SELECT day FROM closed_days").fetchall()}
+
+
+def live_holds(conn, *, class_id: int | None = None, occurrence_date: str | None = None, exclude: int | None = None) -> dict:
+    """Seats held for a waitlisted client who has a claim link that has not run out yet."""
+    rows = conn.execute(
+        "SELECT id, class_id, occurrence_date FROM visit_waitlist WHERE status='offered' AND offer_expires_at>?",
+        (now_iso(),),
+    ).fetchall()
+    held: dict = {}
+    for row in rows:
+        if exclude is not None and int(row["id"]) == int(exclude):
+            continue
+        if class_id is not None and (int(row["class_id"]) != int(class_id) or row["occurrence_date"] != occurrence_date):
+            continue
+        key = (row["class_id"], row["occurrence_date"])
+        held[key] = held.get(key, 0) + 1
+    return held
+
+
+def open_times(conn, tz_name: str, weeks: int, policy: dict | None = None, include_full: bool = False) -> list[dict]:
     policy = policy or read_policy(conn)
     if not policy["public_enabled"]:
         return []
@@ -118,16 +145,19 @@ def open_times(conn, tz_name: str, weeks: int, policy: dict | None = None) -> li
             "SELECT class_id, occurrence_date, COUNT(*) AS n FROM bookings WHERE status='booked' GROUP BY class_id, occurrence_date"
         ).fetchall()
     }
+    held = live_holds(conn)
+    shut = closed_days(conn)
     times = []
     for lesson in classes:
         day = now.date()
         while day <= last:
-            if day.weekday() == lesson["weekday"]:
+            if day.weekday() == lesson["weekday"] and day.isoformat() not in shut:
                 start = _start(day.isoformat(), lesson["start_time"], tz_name)
                 if start > now:
-                    used = standing.get(lesson["id"], 0) + reserved.get((lesson["id"], day.isoformat()), 0)
-                    remaining = int(lesson["capacity"]) - used
-                    if remaining > 0:
+                    key = (lesson["id"], day.isoformat())
+                    used = standing.get(lesson["id"], 0) + reserved.get(key, 0) + held.get(key, 0)
+                    remaining = max(0, int(lesson["capacity"]) - used)
+                    if remaining > 0 or include_full:
                         times.append({
                             "class_id": lesson["id"],
                             "title": lesson["title"],
@@ -140,6 +170,7 @@ def open_times(conn, tz_name: str, weeks: int, policy: dict | None = None) -> li
                             "capacity": lesson["capacity"],
                             "remaining": remaining,
                             "price_cents": lesson["price_cents"],
+                            "full": remaining <= 0,
                         })
             day += timedelta(days=1)
     return times
@@ -152,7 +183,7 @@ def _lesson(conn, class_id: int):
     return lesson
 
 
-def _remaining(conn, class_id: int, occurrence_date: str, capacity: int) -> int:
+def _remaining(conn, class_id: int, occurrence_date: str, capacity: int, hold_id: int | None = None) -> int:
     standing = conn.execute(
         "SELECT COUNT(*) AS n FROM enrolments WHERE class_id=? AND status='confirmed'",
         (class_id,),
@@ -161,7 +192,8 @@ def _remaining(conn, class_id: int, occurrence_date: str, capacity: int) -> int:
         "SELECT COUNT(*) AS n FROM bookings WHERE class_id=? AND occurrence_date=? AND status='booked'",
         (class_id, occurrence_date),
     ).fetchone()["n"]
-    return int(capacity) - int(standing) - int(reserved)
+    held = sum(live_holds(conn, class_id=class_id, occurrence_date=occurrence_date, exclude=hold_id).values())
+    return int(capacity) - int(standing) - int(reserved) - held
 
 
 def _token_hash(token: str) -> str:
@@ -187,6 +219,9 @@ def _queue_messages(conn, settings, policy: dict, booking: dict, lesson: dict, *
         if booking.get("payment_note"):
             lines.append(booking["payment_note"])
     if token and kind == "booking_confirmation":
+        link = manage_link(settings, token)
+        if link:
+            lines.append(t("mail.body.manage", url=link))
         lines.append(t("mail.body.code", code=token))
     body = "\n".join(lines)
     subject = t(f"mail.subject.{kind}", title=lesson["title"])
@@ -226,6 +261,12 @@ def _queue_messages(conn, settings, policy: dict, booking: dict, lesson: dict, *
             )
 
 
+def manage_link(settings, token: str) -> str:
+    """A no-login link to move or cancel one booking. The secret rides in the #fragment, so it never reaches logs."""
+    base = (getattr(settings, "public_url", "") or "").rstrip("/")
+    return f"{base}/manage#{token}" if base and token else ""
+
+
 def _public_view(row: dict, lesson: dict | None = None) -> dict:
     payload = {
         "id": row["id"],
@@ -261,6 +302,7 @@ def create_booking(
     participant_id: int | None,
     family_id: int | None,
     enforce_public: bool,
+    hold_id: int | None = None,
 ) -> dict:
     policy = read_policy(conn)
     if enforce_public and not policy["public_enabled"]:
@@ -271,6 +313,8 @@ def create_booking(
         raise PortalError(400, t("error.alreadyStarted"))
     if start.date().weekday() != lesson["weekday"]:
         raise PortalError(400, t("error.wrongWeekday"))
+    if occurrence_date in closed_days(conn):
+        raise PortalError(409, t("error.dayClosed"))
     horizon = datetime.now(zone_for(settings.timezone)) + timedelta(days=12 * 7)
     if start > horizon:
         raise PortalError(400, t("error.tooFar"))
@@ -283,7 +327,7 @@ def create_booking(
         ).fetchone()["n"]
         if recent >= 5:
             raise PortalError(429, t("error.bookWait"))
-    if _remaining(conn, class_id, occurrence_date, lesson["capacity"]) <= 0:
+    if _remaining(conn, class_id, occurrence_date, lesson["capacity"], hold_id) <= 0:
         raise PortalError(409, t("error.timeFull"))
     if participant_id is not None:
         taken = conn.execute(
@@ -314,12 +358,13 @@ def create_booking(
         ).lastrowid
     except Conflict as exc:
         raise PortalError(409, t("error.timeFull")) from exc
-    if _remaining(conn, class_id, occurrence_date, lesson["capacity"]) < 0:
+    if _remaining(conn, class_id, occurrence_date, lesson["capacity"], hold_id) < 0:
         raise PortalError(409, t("error.timeFull"))
     row = conn.execute("SELECT * FROM bookings WHERE id=?", (booking_id,)).fetchone()
     view = _public_view(row, lesson)
     _queue_messages(conn, settings, policy, view, lesson, kind="booking_confirmation", when=datetime.now(timezone.utc), token=token)
     view["cancel_token"] = token
+    view["manage_url"] = manage_link(settings, token)
     view["cancel_window_hours"] = policy["cancel_window_hours"]
     return view
 
@@ -517,3 +562,34 @@ def queue_review_request(conn, booking_id: int, *, business: str, review_link: s
                        booking_id=booking_id, scheduled_for=when)
     conn.execute("UPDATE bookings SET review_requested_at=? WHERE id=?", (now_iso(), booking_id))
     return True
+
+
+def manage_view(conn, settings, token: str, tz_name: str) -> dict:
+    """What a guest sees behind their manage link: the booking, the policy, and whether it can still change."""
+    row = conn.execute("SELECT * FROM bookings WHERE cancel_token_hash=?", (_token_hash(token or ""),)).fetchone()
+    if not row:
+        raise PortalError(404, t("error.bookingMissing"))
+    lesson = conn.execute("SELECT * FROM classes WHERE id=?", (row["class_id"],)).fetchone()
+    policy = read_policy(conn)
+    start = _start(row["occurrence_date"], lesson["start_time"], tz_name)
+    deadline = start - timedelta(hours=policy["cancel_window_hours"])
+    now = datetime.now(timezone.utc)
+    started = start.astimezone(timezone.utc) <= now
+    can_change = row["status"] == "booked" and not cancel_blocked(start, policy["cancel_window_hours"])
+    moved_to = None
+    if row["status"] == "cancelled":
+        newer = conn.execute("SELECT id, occurrence_date FROM bookings WHERE rescheduled_from=?", (row["id"],)).fetchone()
+        if newer:
+            moved_to = newer["occurrence_date"]
+    view = _public_view(row, lesson)
+    for key in ("participant_id", "family_id", "guest_phone", "payment_note"):
+        view.pop(key, None)
+    view.update({
+        "starts_at": start.astimezone(timezone.utc).isoformat(),
+        "duration_minutes": lesson["duration_minutes"],
+        "deadline": deadline.astimezone(timezone.utc).isoformat(),
+        "can_change": can_change,
+        "started": started,
+        "moved_to": moved_to,
+    })
+    return {"booking": view, "policy": {key: policy[key] for key in ("cancel_window_hours", "cancellation_policy", "noshow_policy")}}
