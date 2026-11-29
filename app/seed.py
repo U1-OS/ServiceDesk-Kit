@@ -36,10 +36,13 @@ def seed_if_empty(db, settings) -> bool:
     add_user(db, email="quinn.adeyemi@example.test", password=DEMO_PASSWORD, role="manager",
              first_name="Quinn", last_name="Adeyemi", mfa_secret=DEMO_MFA_SECRET, mfa_enabled=1,
              iterations=iterations, cipher=cipher)
+    # Two-factor is mandatory for every role, so every fictional account shares the published demo TOTP secret.
     staff = add_user(db, email="jordan.hale@example.test", password=DEMO_PASSWORD, role="staff",
-                     first_name="Jordan", last_name="Hale", iterations=iterations, cipher=cipher)
+                     first_name="Jordan", last_name="Hale", mfa_secret=DEMO_MFA_SECRET, mfa_enabled=1,
+                     iterations=iterations, cipher=cipher)
     family = add_user(db, email="priya.shah@example.test", password=DEMO_PASSWORD, role="family",
-                      first_name="Priya", last_name="Shah", phone="+61 400 000 001", iterations=iterations, cipher=cipher)
+                      first_name="Priya", last_name="Shah", phone="+61 400 000 001", mfa_secret=DEMO_MFA_SECRET, mfa_enabled=1,
+                      iterations=iterations, cipher=cipher)
     with db.session() as conn:
         created = now_iso()
         leo = conn.execute(
@@ -138,7 +141,73 @@ def demo_directory() -> dict:
         "accounts": [
             {"role": "owner", "email": "rowan.blake@example.test", "name": "Rowan Blake", "mfa": True},
             {"role": "manager", "email": "quinn.adeyemi@example.test", "name": "Quinn Adeyemi", "mfa": True},
-            {"role": "staff", "email": "jordan.hale@example.test", "name": "Jordan Hale", "mfa": False},
-            {"role": "family", "email": "priya.shah@example.test", "name": "Priya Shah", "mfa": False},
+            {"role": "staff", "email": "jordan.hale@example.test", "name": "Jordan Hale", "mfa": True},
+            {"role": "family", "email": "priya.shah@example.test", "name": "Priya Shah", "mfa": True},
         ],
     }
+
+
+DEMO_CLIENTS = [
+    ("marcus.lee@example.test", "Marcus", "Lee", "Noah"),
+    ("sofia.romano@example.test", "Sofia", "Romano", "Isla"),
+    ("hannah.kim@example.test", "Hannah", "Kim", "Theo"),
+    ("daniel.okafor@example.test", "Daniel", "Okafor", "Zara"),
+]
+
+
+def seed_money(db, settings, *, today, issue, pay) -> None:
+    """A believable trading history for the demo: twelve weeks of paid invoices, a few still owing, one overdue,
+    and next week's first session full so the waitlist shows. `issue(conn, family_id, lines, on)` approves an
+    invoice dated `on`; `pay(conn, invoice_id, cents, method, on)` records a payment."""
+    import hashlib
+    import secrets
+    from datetime import timedelta
+
+    cipher = fernet_for(settings.data_key)
+    with db.session() as conn:
+        owner = conn.execute("SELECT id FROM users WHERE role='owner' ORDER BY id LIMIT 1").fetchone()
+        if not owner or conn.execute("SELECT id FROM payments LIMIT 1").fetchone():
+            return
+        families = [row["id"] for row in conn.execute("SELECT id FROM users WHERE role='family' ORDER BY id").fetchall()]
+    for email, first, last, child in DEMO_CLIENTS:
+        family = add_user(db, email=email, password=secrets.token_urlsafe(18), role="family", first_name=first, last_name=last,
+                          iterations=settings.password_iterations, cipher=cipher)
+        families.append(family)
+        with db.session() as conn:
+            conn.execute(
+                "INSERT INTO participants(family_id,first_name,last_name,level,care_alert,active,created_at) VALUES(?,?,?,?,?,1,?)",
+                (family, child, last, "Foundations", "", now_iso()),
+            )
+    services = [("Weekday foundations, 4 weeks", 10000), ("After-school practice, 4 weeks", 11200), ("Saturday family session", 2500),
+                ("Private 1:1 session", 6500), ("8 session pack", 18000), ("Assessment and plan", 4500)]
+    with db.session() as conn:
+        for week in range(12, 0, -1):
+            for n in range(2 + (week % 3)):
+                family = families[(week + n) % len(families)]
+                description, cents = services[(week * 3 + n) % len(services)]
+                on = today - timedelta(days=week * 7 - n * 2)
+                invoice_id = issue(conn, family, [{"description": description, "quantity": 1, "unit_cents": cents}], on)
+                method = ("card", "bank", "link", "cash")[(week + n) % 4]
+                pay(conn, invoice_id, None, method, min(today, on + timedelta(days=1 + n)))
+        # Still owing: two recent, one part-paid, one overdue.
+        issue(conn, families[1], [{"description": "Weekday foundations, 4 weeks", "quantity": 1, "unit_cents": 10000}], today - timedelta(days=3))
+        issue(conn, families[2], [{"description": "Private 1:1 session", "quantity": 2, "unit_cents": 6500}], today - timedelta(days=5))
+        partial = issue(conn, families[3], [{"description": "8 session pack", "quantity": 1, "unit_cents": 18000}], today - timedelta(days=9))
+        pay(conn, partial, 9000, "bank", today - timedelta(days=8))
+        issue(conn, families[4], [{"description": "After-school practice, 4 weeks", "quantity": 1, "unit_cents": 11200}], today - timedelta(days=38))
+        # Next week's first foundations session is full, so visitors see "Full · join waitlist".
+        lesson = conn.execute("SELECT id, weekday, capacity FROM classes WHERE active=1 ORDER BY id LIMIT 1").fetchone()
+        if lesson:
+            day = today + timedelta(days=1)
+            while day.weekday() != lesson["weekday"]:
+                day += timedelta(days=1)
+            standing = conn.execute("SELECT COUNT(*) AS n FROM enrolments WHERE class_id=? AND status='confirmed'", (lesson["id"],)).fetchone()["n"]
+            guests = [("Ava Turner", "ava.turner@example.test"), ("Liam Chen", "liam.chen@example.test"), ("Mia Patel", "mia.patel@example.test"),
+                      ("Ethan Brooks", "ethan.brooks@example.test"), ("Olivia Nguyen", "olivia.nguyen@example.test"), ("Lucas Gray", "lucas.gray@example.test")]
+            for name, email in guests[: max(0, int(lesson["capacity"]) - int(standing))]:
+                conn.execute(
+                    """INSERT INTO bookings(class_id,occurrence_date,guest_name,guest_email,status,cancel_token_hash,created_at)
+                       VALUES(?,?,?,?,'booked',?,?)""",
+                    (lesson["id"], day.isoformat(), name, email, hashlib.sha256(secrets.token_bytes(32)).hexdigest(), now_iso()),
+                )
+        audit(conn, None, "seed_demo_money", "system", None, "Fictional invoices, payments and bookings created")

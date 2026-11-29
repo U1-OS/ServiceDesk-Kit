@@ -144,6 +144,9 @@ def close_day(conn, settings, *, day: str, action: str, note: str, user: dict, t
         raise PortalError(400, t("error.realDate")) from exc
     if when < today:
         raise PortalError(400, t("error.alreadyStarted"))
+    # Remember the day so nobody can book back into it and the waitlist does not offer its seats.
+    conn.execute("INSERT INTO closed_days(day, note, created_at) VALUES(?, ?, ?) ON CONFLICT(day) DO NOTHING",
+                 (day, note.strip()[:300], now_iso()))
     rows = conn.execute(
         """SELECT b.*, c.title, c.start_time FROM bookings b JOIN classes c ON c.id=b.class_id
            WHERE b.occurrence_date=? AND b.status='booked' ORDER BY c.start_time, b.id""",

@@ -10,7 +10,23 @@ This folder is the whole product. It does not need any other directory in a pare
 
 Fictional demo pictures are in [docs/screenshots/](docs/screenshots/README.md): sign-in, client, staff and owner homes, phone width, Spanish and Chinese, plus the tax invoice, invoices and payments, and the settings for your data.
 
+## Go live in one command
+
+On any small Linux server with Docker (a $5–6/month VPS is plenty), point your domain's DNS at it, then:
+
+```sh
+./scripts/go-live.sh book.yourbusiness.com you@yourbusiness.com
+```
+
+That writes `.env` with fresh random secrets, starts the portal behind automatic HTTPS (Caddy and Let's Encrypt), and turns on nightly backups. Open your domain, create the owner account, and the **setup guide** walks you through logo, services, hours and payments. Copy `KIT_DATA_KEY` from `.env` into your password manager. Details: [docs/SETUP.md](docs/SETUP.md).
+
 ## Features
+
+- **Guests manage their own bookings** from a link in the confirmation email: move or cancel inside your policy window, no account needed.
+- **A waitlist that fills itself:** when a seat frees up, the next person gets a timed claim link by email or text, and the seat is held for them.
+- **First-run setup guide:** business details, logo and colour, services, opening hours, payments, booking rules, and a go-live page with your booking link and QR code.
+- **Installable app** on phones and desktops, with an offline shell.
+- **Security headers and a strict CSP, rate limits, pinned and audited dependencies, automatic backups** with one-command restore.
 
 - Family, staff, manager, and owner sign-in. The client-facing role is labelled from config.
 - Session cookies store a hash server-side. Changes need a CSRF token. Roles and record checks stay in place.
@@ -49,12 +65,14 @@ Open http://127.0.0.1:8000 . With demo mode on, the sign-in page has one-click b
 
 | Role | Email | Authenticator |
 | --- | --- | --- |
-| Owner | rowan.blake@example.test | Required for password sign-in. One-click demo skips that prompt. |
-| Manager | quinn.adeyemi@example.test | Required for password sign-in. Same demo authenticator secret as the owner. |
-| Staff | jordan.hale@example.test | Not required |
-| Client | priya.shah@example.test | Not required |
+| Owner | rowan.blake@example.test | Required |
+| Manager | quinn.adeyemi@example.test | Required |
+| Staff | jordan.hale@example.test | Required |
+| Client | priya.shah@example.test | Required |
 
-The shared demo password is `DemoPortal!26`. It is also returned by `GET /api/demo`, which exists only while demo mode is on. These accounts are fiction.
+Two-factor is mandatory for every account. The shared demo password is `DemoPortal!26`, and every demo account uses the same demo authenticator key. Both are returned by `GET /api/demo`, which exists only while demo mode is on. The one-click demo buttons skip sign-in and two-factor (demo mode only). These accounts are fiction.
+
+Clients can also sign up and sign in with Google, Apple, or email and password. See [docs/SETUP.md](docs/SETUP.md#8-sign-in-with-google-apple-or-email-and-two-factor-for-everyone).
 
 To seed without starting the server:
 
@@ -142,13 +160,21 @@ The layout uses logical CSS properties so a future right-to-left language can be
 
 ## Deploy
 
-Local container:
+Your own server, with HTTPS and backups (recommended):
+
+```sh
+./scripts/deploy.sh production book.yourbusiness.com you@yourbusiness.com
+```
+
+Same as `./scripts/go-live.sh` above. It uses `docker-compose.prod.yml`: the portal (production mode, SQLite in a volume, non-root, health-checked), Caddy for HTTPS, and a backup container. Re-run it after an upgrade; your `.env` and data are kept.
+
+Local demo container:
 
 ```sh
 ./scripts/deploy.sh local
 ```
 
-That is `docker compose up --build`. The compose file turns demo mode on and stores SQLite in a volume. For a shared host, set `KIT_ENV=production`, `KIT_DEMO=false`, a real `KIT_SESSION_SECRET`, and a PostgreSQL URL. Do not leave the demo password reachable.
+That is `docker compose up --build`. The compose file turns demo mode on and stores SQLite in a volume. Do not expose it publicly; the demo password is published.
 
 Fly.io example: edit the app name in `fly.toml`, set the secrets in Fly, then `./scripts/deploy.sh fly`.
 
@@ -158,9 +184,9 @@ Render example: use `render.yaml` and `./scripts/deploy.sh render`. The command 
 
 ## Upgrading
 
-1. Back up `data/portal.db` or the PostgreSQL database.
+1. Back up: `python -m app.backup` (or `docker compose -f docker-compose.prod.yml exec backup python -m app.backup`).
 2. Keep `config.json` and `.env`. Replace the application files.
-3. Start the app again. New tables are created with `CREATE TABLE IF NOT EXISTS`, and new columns are added in place (schema version 3). Existing rows are left in place.
+3. Start the app again. New tables are created with `CREATE TABLE IF NOT EXISTS`, and new columns are added in place (schema version 5). Existing rows are left in place.
 4. There is no destructive migration. Read the new README before you start.
 
 ## Tests
@@ -175,7 +201,7 @@ python -m pytest tests -q
 PostgreSQL:
 
 ```sh
-KIT_TEST_POSTGRES_URL=postgresql://kit:password@127.0.0.1:5432/kit python -m pytest tests/test_postgres.py -q
+KIT_TEST_POSTGRES_URL=postgresql://kit:password@127.0.0.1:5432/kit python -m pytest tests -q
 ```
 
 ## Split this folder into its own repository

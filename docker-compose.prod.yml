@@ -1,0 +1,61 @@
+# Production: the portal, automatic HTTPS (Caddy + Let's Encrypt) and nightly backups.
+# Start with ./scripts/go-live.sh book.yourbusiness.com you@yourbusiness.com
+# Needs a server with Docker, ports 80 and 443 open, and your domain's DNS A record pointing at it.
+services:
+  portal:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      KIT_ENV: production
+      KIT_DEMO: "false"
+      KIT_SQLITE_PATH: /data/portal.db
+      KIT_BACKUP_DIR: /backups
+    volumes:
+      - portal-data:/data
+      - portal-backups:/backups
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - portal
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      KIT_DOMAIN: ${KIT_DOMAIN:?Set KIT_DOMAIN in .env}
+      KIT_ACME_EMAIL: ${KIT_ACME_EMAIL:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  backup:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - portal
+    env_file: .env
+    environment:
+      KIT_ENV: production
+      KIT_DEMO: "false"
+      KIT_SQLITE_PATH: /data/portal.db
+      KIT_BACKUP_DIR: /backups
+      KIT_OUTBOUND_INTERVAL_SECONDS: "0"
+    volumes:
+      - portal-data:/data
+      - portal-backups:/backups
+    # One consistent copy a day; the newest KIT_BACKUP_KEEP (default 14) are kept.
+    command: ["sh", "-c", "sleep 120; while true; do python -m app.backup || echo 'backup failed'; sleep 86400; done"]
+    healthcheck:
+      disable: true
+
+volumes:
+  portal-data:
+  portal-backups:
+  caddy-data:
+  caddy-config:

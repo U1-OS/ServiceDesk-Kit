@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -16,12 +17,17 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from . import auth_routes
 from . import booking as booking_service
 from . import credits as credit_service
 from . import intake as intake_service
 from . import mailer as mailer_service
 from . import calendar_feed
 from . import demand
+from . import guest_routes
+from . import onboarding
+from . import hardening
+from . import backup as backup_service
 from . import documents
 from . import pages
 from . import exporter
@@ -29,13 +35,14 @@ from . import invoicing
 from . import messaging
 from . import refunds as refund_service
 from . import tax as tax_service
+from . import twofactor
 from .i18n import LOCALES, LOCALE_NAMES, canonical, get_locale, resolve_locale, reset_locale, set_locale, t
 from .config import load_settings
 from .crypto import decrypt_text, encrypt_text, fernet_for
 from .db import Conflict, Database, audit
 from .errors import PortalError
 from .payments import reject_card_material, resolve_link
-from .security import expires_iso, new_mfa_secret, new_token, now_iso, password_verify, session_digest, tokens_match, totp_ok
+from .security import new_token, now_iso, password_verify, session_digest, tokens_match, totp_ok
 from .presets import PRESETS
 
 COMMON_ZONES = (
@@ -45,12 +52,12 @@ COMMON_ZONES = (
     "America/Sao_Paulo", "America/Mexico_City", "America/Toronto",
     "Asia/Shanghai", "Asia/Singapore", "Asia/Tokyo", "Asia/Kolkata",
 )
-from .seed import demo_directory, seed_if_empty
+from .seed import demo_directory, seed_if_empty, seed_money
 from .xero import XeroError, XeroIntegration, XeroNotConfigured
 
 ROOT = Path(__file__).resolve().parent.parent
 MANAGEMENT = {"owner", "manager"}
-MFA_OPEN = {"/api/me", "/api/logout", "/api/mfa/setup", "/api/mfa/confirm"}
+MFA_OPEN = auth_routes.MFA_OPEN
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
@@ -378,6 +385,8 @@ class BookingPolicyIn(BaseModel):
     public_enabled: bool = True
     cancel_window_hours: int = Field(ge=0, le=24 * 60)
     reminder_hours: int = Field(ge=0, le=24 * 30)
+    waitlist_auto: bool = True
+    waitlist_claim_minutes: int = Field(default=120, ge=10, le=60 * 48)
     cancellation_policy: str = Field(min_length=8, max_length=1000)
     noshow_policy: str = Field(min_length=8, max_length=1000)
     deposit_cents: int = Field(default=0, ge=0, le=10_000_000)
@@ -471,7 +480,8 @@ def create_app():
     async def lifespan(app: FastAPI):
         app.state.db.init()
         if app.state.settings.demo:
-            seed_if_empty(app.state.db, app.state.settings)
+            if seed_if_empty(app.state.db, app.state.settings):
+                app.state.seed_money()
         task = None
         if app.state.settings.outbound_interval_seconds > 0:
             task = asyncio.create_task(outbound_loop(app.state.settings.outbound_interval_seconds))
@@ -490,6 +500,7 @@ def create_app():
             except Exception:  # noqa: BLE001 - keep the loop alive, the queue shows failures
                 logging.getLogger("portal").exception("Background send failed")
 
+    onboard: dict = {}
     app = FastAPI(title=settings.business_name, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.settings = settings
     app.state.db = Database(settings)
@@ -608,7 +619,8 @@ def create_app():
             raise HTTPException(401, t("error.signInRequired"))
         with database.session() as conn:
             row = conn.execute(
-                """SELECT s.id AS session_id, s.csrf_token, s.expires_at, u.id, u.email, u.role, u.first_name, u.last_name,
+                """SELECT s.id AS session_id, s.csrf_token, s.expires_at, s.mfa_verified, s.auth_method,
+                          u.id, u.email, u.role, u.first_name, u.last_name,
                           u.mfa_enabled, u.active, COALESCE(p.locale, '') AS locale, COALESCE(p.time_zone, '') AS time_zone
                    FROM sessions s JOIN users u ON u.id=s.user_id
                    LEFT JOIN user_preferences p ON p.user_id=u.id WHERE s.id=?""",
@@ -616,7 +628,8 @@ def create_app():
             ).fetchone()
         if not row or not row["active"] or row["expires_at"] < now_iso():
             raise HTTPException(401, t("error.signInRequired"))
-        if row["role"] in MANAGEMENT and not row["mfa_enabled"] and request.url.path not in MFA_OPEN:
+        # Everyone (owner, manager, staff and clients) passes two-factor before the portal opens.
+        if not row["mfa_verified"] and request.url.path not in MFA_OPEN:
             raise HTTPException(403, t("error.mfaRequired"))
         if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path != "/api/login":
             if not tokens_match(request.headers.get("x-csrf-token"), row["csrf_token"]):
@@ -654,6 +667,11 @@ def create_app():
                 "last_name": user["last_name"], "mfa_enabled": bool(user["mfa_enabled"]),
                 "locale": user.get("locale") or "", "time_zone": user.get("time_zone") or ""}
 
+    auth = SimpleNamespace(**auth_routes.install(
+        app, settings=settings, database=database, seal=seal, unseal=unseal,
+        session_user=session_user, management=management, public_user=public_user,
+    ))
+
     @app.get("/api/health")
     def health():
         with database.session() as conn:
@@ -677,6 +695,14 @@ def create_app():
                 import json
                 payload["labels"] = {**payload["labels"], **json.loads(stored["labels"])}
             payload["business_type"] = stored.get("business_type", "")
+            extra = onboard["brand_overrides"](stored) if onboard else {}
+            if extra.get("logo"):
+                payload["logo"] = extra["logo"]
+            if extra.get("accent"):
+                payload["colours"] = {**payload["colours"], "blue": extra["accent"]}
+            if extra.get("contact"):
+                payload["contact"] = {**payload["contact"], **extra["contact"]}
+            payload["hours"] = extra.get("hours", {})
             payload["needs_setup"] = user_count == 0 and not settings.demo
             payload["presets"] = {key: value for key, value in PRESETS.items()}
             region = region_settings(conn)
@@ -715,7 +741,7 @@ def create_app():
             conn.execute("INSERT INTO login_attempts(email,success,created_at) VALUES(?,?,?)", (email, success, now_iso()))
 
     @app.post("/api/login")
-    def login(payload: LoginIn):
+    def login(payload: LoginIn, request: Request):
         email = payload.email.lower()
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
         with database.session() as conn:
@@ -732,23 +758,23 @@ def create_app():
         if not user or not password_verify(payload.password, user["password_hash"]):
             note_attempt(email, 0)
             raise HTTPException(401, t("error.authFailed"))
-        if user["mfa_enabled"]:
-            if not payload.code:
-                raise HTTPException(401, t("error.codeRequired"))
-            if not user["mfa_secret"] or not totp_ok(user["mfa_secret"], payload.code):
+        verified = False
+        if payload.code:
+            # One-step sign-in with the authenticator code typed on the same form.
+            with database.session() as conn:
+                if twofactor.too_many_failures(conn, user["id"]):
+                    raise HTTPException(429, t("error.tooManySignIns"))
+                verified = bool(user["mfa_enabled"] and user["mfa_secret"] and totp_ok(user["mfa_secret"], payload.code))
+                twofactor.note_code(conn, user["id"], verified)
+            if not verified:
                 note_attempt(email, 0)
                 raise HTTPException(401, t("error.authFailed"))
-        session_id, csrf = new_token(32), new_token(24)
         with database.session() as conn:
-            conn.execute(
-                "INSERT INTO sessions(id,user_id,csrf_token,created_at,expires_at) VALUES(?,?,?,?,?)",
-                (session_digest(session_id), user["id"], csrf, now_iso(), expires_iso()),
-            )
+            session_id, session = auth.begin_session(conn, request, user, "password", verified=verified)
             conn.execute("INSERT INTO login_attempts(email,success,created_at) VALUES(?,1,?)", (email, now_iso()))
-            audit(conn, user["id"], "login", "user", user["id"])
-        response_user = public_user(user)
-        response = JSONResponse({"user": response_user, "csrf_token": csrf, "mfa_setup_required": user["role"] in MANAGEMENT and not user["mfa_enabled"]})
-        response.set_cookie("portal_session", session_id, httponly=True, samesite="lax", secure=settings.cookie_secure, path="/", max_age=14 * 24 * 3600)
+            body = auth.state_payload(conn, user, session)
+        response = JSONResponse(body)
+        auth.set_session_cookie(response, session_id)
         return response
 
     @app.post("/api/logout")
@@ -760,40 +786,22 @@ def create_app():
         response.delete_cookie("portal_session", path="/")
         return response
 
+    @app.get("/api/session")
+    def current_session(request: Request):
+        """Like /api/me, but a signed-out visitor gets a calm 200 instead of a 401 in the console."""
+        try:
+            user = session_user(request)
+        except HTTPException:
+            return {"signed_in": False}
+        return {"signed_in": True, **me(user)}
+
     @app.get("/api/me")
     def me(user: dict = Depends(session_user)):
-        return {"user": public_user(user), "labels": settings.labels.as_dict(),
-                "mfa_setup_required": user["role"] in MANAGEMENT and not user["mfa_enabled"]}
-
-    @app.post("/api/mfa/setup")
-    def mfa_setup(user: dict = Depends(session_user)):
-        if user["role"] not in MANAGEMENT and user["role"] != "staff":
-            raise HTTPException(403, t("error.mfaStaff"))
-        secret = new_mfa_secret()
         with database.session() as conn:
-            conn.execute("UPDATE users SET mfa_secret=?, mfa_enabled=0 WHERE id=?", (seal(secret), user["id"]))
-            audit(conn, user["id"], "mfa_setup", "user", user["id"])
-        return {"secret": secret, "issuer": settings.business_name}
-
-    @app.post("/api/mfa/confirm")
-    def mfa_confirm(payload: CodeIn, user: dict = Depends(session_user)):
-        with database.session() as conn:
-            row = conn.execute("SELECT mfa_secret FROM users WHERE id=?", (user["id"],)).fetchone()
-            secret = unseal(row["mfa_secret"]) if row and row["mfa_secret"] else ""
-            if not secret or not totp_ok(secret, payload.code):
-                raise HTTPException(400, t("error.codeRejected"))
-            conn.execute("UPDATE users SET mfa_enabled=1 WHERE id=?", (user["id"],))
-            audit(conn, user["id"], "mfa_confirm", "user", user["id"])
-        return {"mfa_enabled": True}
-
-    @app.post("/api/mfa/disable")
-    def mfa_disable(user: dict = Depends(session_user)):
-        if user["role"] in MANAGEMENT:
-            raise HTTPException(409, t("error.mfaLocked"))
-        with database.session() as conn:
-            conn.execute("UPDATE users SET mfa_enabled=0, mfa_secret=NULL WHERE id=?", (user["id"],))
-            audit(conn, user["id"], "mfa_disable", "user", user["id"])
-        return {"mfa_enabled": False}
+            full = auth.load_user(conn, user["id"])
+            full["locale"], full["time_zone"] = user.get("locale") or "", user.get("time_zone") or ""
+            body = auth.state_payload(conn, full, user)
+        return {**body, "labels": settings.labels.as_dict()}
 
     @app.get("/api/participants")
     def list_participants(user: dict = Depends(session_user)):
@@ -1147,11 +1155,36 @@ def create_app():
         zone = booking_service.zone_for(region_settings(conn)["time_zone"])
         return datetime.now(zone).date()
 
+    def demo_money() -> None:
+        def issue(conn, family_id, lines, on):
+            owner_id = conn.execute("SELECT id FROM users WHERE role='owner' ORDER BY id LIMIT 1").fetchone()["id"]
+            created = invoicing.create_invoice(conn, family_id=family_id, lines=lines, notes="", kind="invoice", booking_id=None,
+                                               actor_id=owner_id, cfg=tax_cfg(conn))
+            invoicing.approve(conn, created["id"], actor_id=owner_id, cfg=tax_cfg(conn),
+                              seller={"business_name": brand(conn)["business_name"]}, today=on)
+            conn.execute("UPDATE invoices SET created_at=?, approved_at=? WHERE id=?", (f"{on.isoformat()}T09:00:00Z", f"{on.isoformat()}T09:05:00Z", created["id"]))
+            return created["id"]
+
+        def pay(conn, invoice_id, cents, method, on):
+            owner_id = conn.execute("SELECT id FROM users WHERE role='owner' ORDER BY id LIMIT 1").fetchone()["id"]
+            if cents is None:
+                cents = int(conn.execute("SELECT amount_cents FROM invoices WHERE id=?", (invoice_id,)).fetchone()["amount_cents"])
+            invoicing.record_payment(conn, invoice_id, amount_cents=cents, method=method, kind="payment", reference="",
+                                     received_on=on.isoformat(), actor_id=owner_id, cfg=tax_cfg(conn), today=on)
+
+        with database.session() as conn:
+            today = business_today(conn)
+        seed_money(database, settings, today=today, issue=issue, pay=pay)
+
+    app.state.seed_money = demo_money
+
     def brand(conn) -> dict:
         stored = stored_settings(conn)
+        extra = onboard["brand_overrides"](stored) if onboard else {}
         return {
             "business_name": stored.get("business_name") or settings.business_name,
-            "logo": settings.logo, "colours": settings.colours, "contact": settings.contact,
+            "logo": extra.get("logo") or settings.logo, "colours": settings.colours,
+            "contact": {**settings.contact, **extra.get("contact", {})},
         }
 
     def currency_for(conn) -> str:
@@ -1556,6 +1589,14 @@ def create_app():
         name = f"portal-export-{datetime.now(timezone.utc).strftime('%Y%m%d')}.zip"
         return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
+    @app.get("/api/backups")
+    def backups_status(user: dict = Depends(session_user)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        rows = backup_service.list_backups(settings)
+        return {"latest": rows[0] if rows else None, "count": len(rows), "keep": backup_service.keep_count(),
+                "backend": database.backend}
+
     @app.get("/api/export/database")
     def export_database(user: dict = Depends(session_user)):
         if user["role"] != "owner":
@@ -1872,7 +1913,7 @@ def create_app():
         return {"ok": True, "labels": labels}
 
     @app.post("/api/demo/enter")
-    def demo_enter(payload: DemoEnterIn):
+    def demo_enter(payload: DemoEnterIn, request: Request):
         if not settings.demo:
             raise HTTPException(404, t("error.notFound"))
         emails = {
@@ -1885,15 +1926,15 @@ def create_app():
             user = conn.execute("SELECT * FROM users WHERE email=? AND active=1", (emails[payload.role],)).fetchone()
         if not user:
             raise HTTPException(404, t("error.demoMissing"))
-        session_id, csrf = new_token(32), new_token(24)
+        # DEMO-ONLY BYPASS. KIT_DEMO cannot be switched on when KIT_ENV=production (see config.py), so this
+        # one-click door, which skips the password and the second factor, never exists on a real install.
+        # The fictional demo accounts are still enrolled in TOTP, so the full sign-in flow can be shown too.
         with database.session() as conn:
-            conn.execute(
-                "INSERT INTO sessions(id,user_id,csrf_token,created_at,expires_at) VALUES(?,?,?,?,?)",
-                (session_digest(session_id), user["id"], csrf, now_iso(), expires_iso()),
-            )
+            session_id, session = auth.begin_session(conn, request, dict(user), "demo-bypass", verified=True)
             audit(conn, user["id"], "demo_enter", "user", user["id"], payload.role)
-        response = JSONResponse({"user": public_user(user), "csrf_token": csrf, "mfa_setup_required": False})
-        response.set_cookie("portal_session", session_id, httponly=True, samesite="lax", secure=settings.cookie_secure, path="/", max_age=14 * 24 * 3600)
+            body = auth.state_payload(conn, dict(user), session)
+        response = JSONResponse(body)
+        auth.set_session_cookie(response, session_id)
         return response
 
     def save_setting(conn, key: str, value: str) -> None:
@@ -1978,19 +2019,19 @@ def create_app():
         return http_call(run)
 
     @app.get("/api/public/open-times")
-    def public_open_times(weeks: int = 4):
+    def public_open_times(weeks: int = 4, include_full: bool = False):
         with database.session() as conn:
             policy = policy_payload(conn)
-            times = booking_service.open_times(conn, region_settings(conn)["time_zone"], weeks, policy)
+            times = booking_service.open_times(conn, region_settings(conn)["time_zone"], weeks, policy, include_full=include_full)
         return {"times": times, "policy": policy}
 
     @app.get("/api/open-times")
-    def member_open_times(weeks: int = 4, user: dict = Depends(session_user)):
+    def member_open_times(weeks: int = 4, include_full: bool = False, user: dict = Depends(session_user)):
         with database.session() as conn:
             policy = policy_payload(conn)
             listed = dict(policy)
             listed["public_enabled"] = True
-            times = booking_service.open_times(conn, region_settings(conn)["time_zone"], weeks, listed)
+            times = booking_service.open_times(conn, region_settings(conn)["time_zone"], weeks, listed, include_full=include_full)
         return {"times": times, "policy": policy}
 
     @app.post("/api/public/bookings")
@@ -2020,6 +2061,7 @@ def create_app():
         def run():
             with database.session() as conn:
                 result = booking_service.cancel_with_token(conn, settings, payload.cancel_token)
+                guest.seat_freed(conn, result["class_id"], result["occurrence_date"])
                 delivery = deliver_due(conn)
                 audit(conn, None, "cancel_booking", "booking", result["id"], "token")
                 result["delivery"] = delivery["delivery"]
@@ -2063,6 +2105,7 @@ def create_app():
         def run():
             with database.session() as conn:
                 result = booking_service.cancel_booking(conn, settings, booking_id, user)
+                guest.seat_freed(conn, result["class_id"], result["occurrence_date"])
                 delivery = deliver_due(conn)
                 audit(conn, user["id"], "cancel_booking", "booking", booking_id)
                 result["delivery"] = delivery["delivery"]
@@ -2123,8 +2166,11 @@ def create_app():
     def booking_reschedule(booking_id: int, payload: RescheduleIn, user: dict = Depends(session_user)):
         def run():
             with database.session() as conn:
+                before = conn.execute("SELECT class_id, occurrence_date FROM bookings WHERE id=?", (booking_id,)).fetchone()
                 result = booking_service.reschedule_booking(conn, settings, booking_id, user, class_id=payload.class_id,
                                                             occurrence_date=payload.occurrence_date)
+                if before:
+                    guest.seat_freed(conn, before["class_id"], before["occurrence_date"])
                 result["delivery"] = deliver_due(conn)["delivery"]
                 audit(conn, user["id"], "reschedule_booking", "booking", booking_id, str(result["id"]))
                 if user["role"] != "family":
@@ -2138,9 +2184,11 @@ def create_app():
             with database.session() as conn:
                 result = booking_service.reschedule_with_token(conn, settings, payload.cancel_token or "",
                                                                class_id=payload.class_id, occurrence_date=payload.occurrence_date)
+                before = conn.execute("SELECT class_id, occurrence_date FROM bookings WHERE id=?", (result["rescheduled_from"],)).fetchone()
+                guest.seat_freed(conn, before["class_id"], before["occurrence_date"])
                 result["delivery"] = deliver_due(conn)["delivery"]
                 audit(conn, None, "public_reschedule", "booking", result["rescheduled_from"], str(result["id"]))
-                return {key: result.get(key) for key in ("id", "status", "occurrence_date", "title", "start_time", "cancel_token", "delivery")}
+                return {key: result.get(key) for key in ("id", "status", "occurrence_date", "title", "start_time", "cancel_token", "manage_url", "delivery")}
         return http_call(run)
 
     def calendar_rows(conn, role: str, user_id: int) -> list[dict]:
@@ -2371,10 +2419,35 @@ def create_app():
         visible_participant=visible_participant, region_settings=region_settings,
     )
 
+    def payments_status() -> dict:
+        stripe = getattr(app.state, "stripe", None)
+        return {"card": bool(stripe and stripe.enabled), "test_mode": bool(stripe and stripe.enabled and stripe.test_mode),
+                "mode": settings.payment_mode, "link": bool(settings.payment_link or settings.stripe_payment_link),
+                "mailer": bool(settings.smtp_host and settings.smtp_from)}
+
+    onboard.update(onboarding.register(
+        app, settings=settings, database=database, management=management, stored_settings=stored_settings,
+        save_setting=save_setting, payments_status=payments_status,
+    ))
+
+    @app.exception_handler(PortalError)
+    async def portal_error(request: Request, exc: PortalError):
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status)
+
+    guest = SimpleNamespace(**guest_routes.register(
+        app, settings=settings, database=database, session_user=session_user, management=management,
+        staff_or_management=staff_or_management, http_call=http_call, deliver_due=deliver_due,
+        region_settings=region_settings, visible_participant=visible_participant,
+    ))
+
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
-    @app.get("/")
+    hardening.install(app, settings=settings, document_script=documents.SCRIPT, database=database, stored_settings=stored_settings)
+
+    @app.api_route("/", methods=["GET", "HEAD"])
+    @app.api_route("/manage", methods=["GET", "HEAD"])
+    @app.api_route("/claim", methods=["GET", "HEAD"])
     def home():
-        return FileResponse(ROOT / "static" / "index.html")
+        return HTMLResponse(app.state.render_index(), headers={"Cache-Control": "no-cache"})
 
     return app

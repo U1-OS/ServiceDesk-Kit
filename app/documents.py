@@ -243,7 +243,7 @@ def _accent(brand: dict, cfg: dict) -> str:
 
 def _logo(brand: dict, cfg: dict) -> str:
     logo = (cfg or {}).get("invoice_logo") or brand.get("logo") or ""
-    if logo and (logo.startswith("https://") or logo.startswith("/static/")):
+    if logo and (logo.startswith("https://") or logo.startswith("/static/") or logo.startswith("/brand/logo")):
         return logo
     return ""
 
