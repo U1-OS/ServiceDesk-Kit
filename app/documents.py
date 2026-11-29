@@ -97,36 +97,37 @@ body[data-viewer="dark"] .pill.void, body[data-viewer="dark"] .pill.draft { back
 body[data-viewer="dark"] .sheet { box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 2px 4px rgba(0,0,0,.2), 0 40px 90px -30px rgba(0,0,0,.65); }
 .signoff { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 32px; padding-top: 20px; border-top: 1px dashed var(--line); }
 .signoff .sig-line { margin-top: 28px; padding-top: 6px; border-top: 1px solid var(--ink); font-size: 11.5px; color: var(--muted); }
-.sheet::before { content: ""; position: absolute; inset: 0 0 auto; height: 5px; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 40%, #22d3ee)); }
-.head { display: grid; grid-template-columns: 1fr auto; gap: 32px; align-items: start; }
+.sheet::before { content: ""; position: absolute; inset: 0 0 auto; height: 7px; background: var(--accent); }
+.head { display: grid; grid-template-columns: 1fr auto; gap: 32px; align-items: start; padding-bottom: 22px; border-bottom: 1.5px solid #0f172a; }
 .brand { display: flex; gap: 16px; align-items: flex-start; min-width: 0; }
-.mark { width: 52px; height: 52px; flex: none; border-radius: 14px; display: grid; place-items: center; color: var(--on-accent, #fff);
+.mark { width: 52px; height: 52px; flex: none; border-radius: 10px; display: grid; place-items: center; color: var(--on-accent, #fff);
   font: 700 19px/1 "Space Grotesk Kit", "Inter Kit", system-ui, sans-serif; letter-spacing: -.02em;
-  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 45%, #22d3ee)); box-shadow: 0 10px 24px -12px var(--accent); }
-.logo { max-height: 56px; max-width: 180px; object-fit: contain; }
-.seller p { margin: 0; color: var(--muted); font-size: 12.5px; }
-.seller .name { color: var(--ink); font: 650 17px/1.25 "Space Grotesk Kit", "Inter Kit", system-ui, "PingFang SC", sans-serif; letter-spacing: -.01em; margin-bottom: 4px; }
-.seller .abn { color: var(--ink-2); font-weight: 600; }
+  background: var(--accent); box-shadow: none; }
+.logo { max-height: 56px; max-width: 190px; object-fit: contain; }
+.seller p { margin: 0; color: #475569; font-size: 12.5px; }
+.seller .name { color: #0f172a; font: 750 19px/1.2 "Space Grotesk Kit", "Inter Kit", system-ui, "PingFang SC", sans-serif; letter-spacing: -.02em; margin-bottom: 4px; }
+.seller .abn { color: #0f172a; font-weight: 650; }
 .title { text-align: right; }
-.title h1 { font: 650 30px/1.05 "Space Grotesk Kit", "Inter Kit", system-ui, "PingFang SC", sans-serif; letter-spacing: -.03em; margin: 0; }
-.title .no { margin-top: 6px; color: var(--muted); font: 600 13px/1.3 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .02em; }
+.title h1 { font: 800 32px/1 "Space Grotesk Kit", "Inter Kit", system-ui, "PingFang SC", sans-serif; letter-spacing: -.035em; text-transform: uppercase; color: #0f172a; margin: 0; }
+.title .no { margin-top: 8px; color: #334155; font: 700 13.5px/1.3 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .03em; }
 .stamp { display: inline-block; margin-top: 14px; transform: rotate(-7deg); transform-origin: right center; padding: 6px 16px; border: 3px solid currentColor; border-radius: 10px;
   font: 800 20px/1 "Space Grotesk Kit", "Inter Kit", system-ui, sans-serif; letter-spacing: .14em; text-transform: uppercase; opacity: .82;
   mix-blend-mode: multiply; pointer-events: none; }
 .stamp small { display: block; font: 700 9.5px/1.2 "Inter Kit", system-ui, sans-serif; letter-spacing: .1em; text-align: center; margin-top: 3px; }
 .stamp.paid, .stamp.refunded { color: var(--good); } .stamp.overdue { color: var(--bad); } .stamp.partial, .stamp.part_refunded { color: var(--warn); }
 .stamp.void { color: #6b7280; } .stamp.draft { color: #6b7280; }
-.facts { display: grid; grid-template-columns: 1.5fr 1fr 1fr 1.2fr; margin: 34px 0 30px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
-.facts > div { padding: 14px 18px; border-left: 1px solid var(--line); min-width: 0; }
+.facts { display: grid; grid-template-columns: 1.5fr 1fr 1fr 1.2fr; margin: 26px 0 28px; border: 1.5px solid #cbd5e1; border-radius: 10px; overflow: hidden; }
+.facts > div { padding: 14px 18px; border-left: 1px solid #e2e8f0; min-width: 0; }
 .facts > div:first-child { border-left: 0; }
-.label { display: block; font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--faint); margin-bottom: 5px; }
-.facts strong { display: block; font-weight: 650; overflow-wrap: anywhere; }
-.facts .sub { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
-.facts .due { background: var(--accent-soft); }
-.facts .due strong { color: var(--accent-ink); font: 700 22px/1.15 "Space Grotesk Kit", "Inter Kit", system-ui, sans-serif; letter-spacing: -.02em; }
+.label { display: block; font-size: 10px; font-weight: 750; letter-spacing: .09em; text-transform: uppercase; color: #64748b; margin-bottom: 5px; }
+.facts strong { display: block; font-weight: 700; color: #0f172a; overflow-wrap: anywhere; }
+.facts .sub { color: #475569; font-size: 12.5px; overflow-wrap: anywhere; }
+.facts .due { background: #0f172a; color: #fff; }
+.facts .due .label { color: #94a3b8; }
+.facts .due strong { color: #fff; font: 750 22px/1.15 "Space Grotesk Kit", "Inter Kit", system-ui, sans-serif; letter-spacing: -.02em; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.items th { text-align: left; padding: 10px 12px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .09em; color: var(--faint);
-  border-bottom: 1.5px solid var(--ink); }
+.items th { text-align: left; padding: 11px 12px; font-size: 10.5px; font-weight: 750; text-transform: uppercase; letter-spacing: .08em; color: #0f172a;
+  background: #f1f5f9; border-top: 1.5px solid #0f172a; border-bottom: 1.5px solid #0f172a; }
 .items td { padding: 13px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .items td.desc { width: 52%; font-weight: 550; }
 .items td.desc small { display: block; font-weight: 400; color: var(--muted); }
