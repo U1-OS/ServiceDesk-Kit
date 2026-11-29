@@ -2277,8 +2277,9 @@ body[data-role="public"] .topbar {
 }
 .ta-icon svg { width: 17px; height: 17px; }
 .ta-icon.good { background: var(--success-bg); color: var(--success); }
-.ta-icon.warn { background: var(--danger-bg); color: var(--danger); }
+.ta-icon.is-out { background: var(--danger-bg); color: var(--danger); }
 .ta-icon.info { background: color-mix(in srgb, var(--primary) 10%, transparent); color: var(--primary-text); }
+.table-wrap thead th { position: static; }
 .tx-in { color: var(--success); font-weight: 650; }
 .tx-out { color: var(--danger); font-weight: 650; }
 

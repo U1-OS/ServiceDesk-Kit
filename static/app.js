@@ -1602,7 +1602,7 @@ async function treasuryView() {
 
   const quickBar = `<section class="treasury-actions">
     <button type="button" class="treasury-act" data-tx-preset="deposit"><span class="ta-icon good">${icon("plus")}</span><span><b>${esc(t("treasury.actDeposit"))}</b><small>${esc(t("treasury.actDepositSub"))}</small></span></button>
-    ${data.can_withdraw ? `<button type="button" class="treasury-act" data-tx-preset="withdrawal"><span class="ta-icon warn">${icon("wallet")}</span><span><b>${esc(t("treasury.actWithdraw"))}</b><small>${esc(t("treasury.actWithdrawSub"))}</small></span></button>` : ""}
+    ${data.can_withdraw ? `<button type="button" class="treasury-act" data-tx-preset="withdrawal"><span class="ta-icon is-out">${icon("wallet")}</span><span><b>${esc(t("treasury.actWithdraw"))}</b><small>${esc(t("treasury.actWithdrawSub"))}</small></span></button>` : ""}
     <button type="button" class="treasury-act" data-tx-preset="tax_reserve"><span class="ta-icon info">${icon("shield")}</span><span><b>${esc(t("treasury.actTax"))}</b><small>${esc(t("treasury.actTaxSub"))}</small></span></button>
     <button type="button" class="treasury-act" data-tx-preset="transfer"><span class="ta-icon">${icon("arrow")}</span><span><b>${esc(t("treasury.actTransfer"))}</b><small>${esc(t("treasury.actTransferSub"))}</small></span></button>
   </section>`;
