@@ -144,6 +144,24 @@ class RosterIn(BaseModel):
 class ClockIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: str = Field(pattern=r"^(in|out)$")
+    location: str = Field(default="", max_length=200)
+
+
+class ParticipantUpdateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    first_name: str = Field(min_length=1, max_length=80)
+    last_name: str = Field(default="", max_length=80)
+    level: str = Field(default="", max_length=80)
+    care_alert: str = Field(default="", max_length=500)
+    email: str = Field(default="", max_length=160)
+    phone: str = Field(default="", max_length=40)
+
+
+class BusinessEmailIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    to_address: str = Field(min_length=3, max_length=160)
+    subject: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=4000)
 
 
 class AttendanceIn(BaseModel):
@@ -842,6 +860,59 @@ def create_app():
             audit(conn, user["id"], "create_participant", "participant", ident)
         return {"id": ident}
 
+    @app.get("/api/participants/{participant_id}")
+    def get_participant(participant_id: int, user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            row = conn.execute(
+                "SELECT p.*, u.email AS account_email, u.phone AS account_phone, "
+                "u.first_name AS account_first_name, u.last_name AS account_last_name "
+                "FROM participants p LEFT JOIN users u ON u.id=p.family_id WHERE p.id=? AND p.active=1",
+                (participant_id,),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Client not found.")
+            profile = dict(row)
+            profile["care_alert"] = unseal(profile.get("care_alert"))
+            bookings = conn.execute(
+                "SELECT b.id, b.occurrence_date, b.status, c.title, c.start_time "
+                "FROM bookings b JOIN classes c ON c.id=b.class_id "
+                "WHERE b.participant_id=? ORDER BY b.occurrence_date DESC, b.id DESC LIMIT 12",
+                (participant_id,),
+            ).fetchall()
+            invoices = []
+            if user["role"] in MANAGEMENT and profile.get("family_id"):
+                invoices = conn.execute(
+                    "SELECT id, number, description, amount_cents, status, due_date "
+                    "FROM invoices WHERE family_id=? AND voided_at IS NULL ORDER BY id DESC LIMIT 10",
+                    (profile["family_id"],),
+                ).fetchall()
+            notes = conn.execute(
+                "SELECT id, note, flagged, created_at FROM care_notes WHERE participant_id=? AND archived_at IS NULL ORDER BY id DESC LIMIT 10",
+                (participant_id,),
+            ).fetchall()
+        return {"participant": profile, "bookings": bookings, "invoices": invoices, "notes": notes}
+
+    @app.put("/api/participants/{participant_id}")
+    def update_participant(participant_id: int, payload: ParticipantUpdateIn, user: dict = Depends(staff_or_management)):
+        with database.session() as conn:
+            row = conn.execute("SELECT id, family_id FROM participants WHERE id=? AND active=1", (participant_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Client not found.")
+            conn.execute(
+                "UPDATE participants SET first_name=?, last_name=?, level=?, care_alert=? WHERE id=?",
+                (payload.first_name, payload.last_name, payload.level, seal(payload.care_alert), participant_id),
+            )
+            if user["role"] in MANAGEMENT and row["family_id"]:
+                if payload.email and "@" in payload.email:
+                    dup = conn.execute("SELECT 1 FROM users WHERE LOWER(email)=? AND id<>?", (payload.email.lower(), row["family_id"])).fetchone()
+                    if dup:
+                        raise HTTPException(409, "Another account already uses this email.")
+                    conn.execute("UPDATE users SET email=?, phone=? WHERE id=?", (payload.email.lower(), payload.phone, row["family_id"]))
+                elif payload.phone is not None:
+                    conn.execute("UPDATE users SET phone=? WHERE id=?", (payload.phone, row["family_id"]))
+            audit(conn, user["id"], "update_participant", "participant", participant_id, f"{payload.first_name} {payload.last_name}".strip())
+        return {"id": participant_id, "updated": True}
+
     @app.get("/api/classes")
     def list_classes(user: dict = Depends(session_user)):
         with database.session() as conn:
@@ -992,25 +1063,257 @@ def create_app():
 
     @app.post("/api/clock")
     def clock(payload: ClockIn, user: dict = Depends(staff_or_management)):
+        from datetime import datetime
+        loc = (payload.location or "").strip()[:200]
         with database.session() as conn:
-            open_row = conn.execute("SELECT id FROM time_entries WHERE staff_id=? AND clock_out IS NULL", (user["id"],)).fetchone()
+            open_row = conn.execute(
+                "SELECT id, clock_in, hourly_rate_cents FROM time_entries WHERE staff_id=? AND clock_out IS NULL",
+                (user["id"],),
+            ).fetchone()
+            prof = conn.execute("SELECT hourly_rate_cents FROM staff_profiles WHERE user_id=?", (user["id"],)).fetchone()
+            rate = int(prof["hourly_rate_cents"]) if prof and prof["hourly_rate_cents"] else 0
             if payload.action == "in":
                 if open_row:
                     raise HTTPException(409, t("error.alreadyIn"))
                 try:
                     ident = conn.execute(
-                        "INSERT INTO time_entries(staff_id,clock_in,clock_out,status) VALUES(?,?,NULL,'open')",
-                        (user["id"], now_iso()),
+                        "INSERT INTO time_entries(staff_id,clock_in,clock_out,status,clock_in_location,hourly_rate_cents) VALUES(?,?,NULL,'open',?,?)",
+                        (user["id"], now_iso(), loc, rate),
                     ).lastrowid
                 except Conflict as exc:
                     raise HTTPException(409, t("error.alreadyIn")) from exc
-                audit(conn, user["id"], "clock_in", "time_entry", ident)
-                return {"id": ident, "status": "open"}
+                audit(conn, user["id"], "clock_in", "time_entry", ident, loc)
+                return {"id": ident, "status": "open", "location": loc}
             if not open_row:
                 raise HTTPException(409, t("error.notIn"))
-            conn.execute("UPDATE time_entries SET clock_out=?, status='closed' WHERE id=?", (now_iso(), open_row["id"]))
-            audit(conn, user["id"], "clock_out", "time_entry", open_row["id"])
-        return {"id": open_row["id"], "status": "closed"}
+            out_ts = now_iso()
+            use_rate = int(open_row["hourly_rate_cents"] or 0) or rate
+            mins = 0
+            try:
+                t_in = datetime.fromisoformat(open_row["clock_in"])
+                t_out = datetime.fromisoformat(out_ts)
+                secs = max(0, int((t_out - t_in).total_seconds()))
+                mins = max(1, round(secs / 60)) if secs > 0 else 0
+            except Exception:
+                mins = 0
+            gross = round(mins * use_rate / 60) if use_rate > 0 else 0
+            conn.execute(
+                "UPDATE time_entries SET clock_out=?, status='closed', clock_out_location=?, duration_minutes=?, hourly_rate_cents=?, gross_pay_cents=? WHERE id=?",
+                (out_ts, loc, mins, use_rate, gross, open_row["id"]),
+            )
+            audit(conn, user["id"], "clock_out", "time_entry", open_row["id"], f"{mins}m {loc}".strip())
+        return {"id": open_row["id"], "status": "closed", "duration_minutes": mins, "gross_pay_cents": gross}
+
+    @app.get("/api/timesheets")
+    def timesheets(user: dict = Depends(staff_or_management)):
+        from .books import staffing
+        with database.session() as conn:
+            staffing.ensure_employee_codes(conn)
+            if user["role"] == "staff":
+                rows = conn.execute(
+                    "SELECT t.*, u.first_name, u.last_name, u.role, p.employee_code "
+                    "FROM time_entries t JOIN users u ON u.id=t.staff_id LEFT JOIN staff_profiles p ON p.user_id=t.staff_id "
+                    "WHERE t.staff_id=? ORDER BY t.id DESC LIMIT 100",
+                    (user["id"],),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT t.*, u.first_name, u.last_name, u.role, p.employee_code "
+                    "FROM time_entries t JOIN users u ON u.id=t.staff_id LEFT JOIN staff_profiles p ON p.user_id=t.staff_id "
+                    "ORDER BY t.id DESC LIMIT 150"
+                ).fetchall()
+            open_mine = conn.execute(
+                "SELECT id, clock_in, clock_in_location, hourly_rate_cents FROM time_entries WHERE staff_id=? AND clock_out IS NULL ORDER BY id DESC LIMIT 1",
+                (user["id"],),
+            ).fetchone()
+        entries = [dict(r) for r in rows]
+        total_mins = sum(int(e.get("duration_minutes") or 0) for e in entries)
+        total_pay = sum(int(e.get("gross_pay_cents") or 0) for e in entries)
+        active_now = sum(1 for e in entries if e.get("status") == "open")
+        return {
+            "entries": entries,
+            "open_entry": dict(open_mine) if open_mine else None,
+            "summary": {"total_minutes": total_mins, "total_pay_cents": total_pay, "active_now": active_now},
+        }
+
+    @app.get("/api/timesheets/csv")
+    def timesheets_csv(user: dict = Depends(management)):
+        import csv, io
+        from .books import staffing
+        with database.session() as conn:
+            staffing.ensure_employee_codes(conn)
+            rows = conn.execute(
+                "SELECT t.*, u.first_name, u.last_name, p.employee_code "
+                "FROM time_entries t JOIN users u ON u.id=t.staff_id LEFT JOIN staff_profiles p ON p.user_id=t.staff_id "
+                "ORDER BY t.id DESC LIMIT 500"
+            ).fetchall()
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["EMP Code", "Worker", "Clock In", "In Location", "Clock Out", "Out Location", "Hours", "Hourly Rate", "Gross Pay", "Status"])
+        for r in rows:
+            mins = int(r["duration_minutes"] or 0)
+            w.writerow([
+                r["employee_code"] or "",
+                f"{r['first_name']} {r['last_name']}".strip(),
+                r["clock_in"] or "",
+                r["clock_in_location"] or "",
+                r["clock_out"] or "",
+                r["clock_out_location"] or "",
+                f"{mins / 60:.2f}",
+                f"{int(r['hourly_rate_cents'] or 0) / 100:.2f}",
+                f"{int(r['gross_pay_cents'] or 0) / 100:.2f}",
+                r["status"],
+            ])
+        return Response(buf.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="timesheets-payroll.csv"'})
+
+    @app.get("/api/payroll/payslip/{staff_id}/print")
+    def payroll_payslip_print(staff_id: int, user: dict = Depends(staff_or_management)):
+        if user["role"] == "staff" and user["id"] != staff_id:
+            raise HTTPException(403, t("error.ownAccount"))
+        from html import escape
+        from .books import staffing
+        with database.session() as conn:
+            staffing.ensure_employee_codes(conn)
+            worker = conn.execute(
+                "SELECT u.id, u.first_name, u.last_name, u.email, u.role, p.employee_code, p.job_title, p.hourly_rate_cents "
+                "FROM users u LEFT JOIN staff_profiles p ON p.user_id=u.id WHERE u.id=?",
+                (staff_id,),
+            ).fetchone()
+            if not worker:
+                raise HTTPException(404, "Worker not found.")
+            entries = conn.execute(
+                "SELECT clock_in, clock_out, clock_in_location, duration_minutes, hourly_rate_cents, gross_pay_cents "
+                "FROM time_entries WHERE staff_id=? AND status='closed' ORDER BY id DESC LIMIT 30",
+                (staff_id,),
+            ).fetchall()
+            b = brand(conn)
+            tc = tax_cfg(conn)
+            cur = currency_for(conn)
+        biz = escape(b.get("business_name") or tc.get("legal_name") or "Business")
+        abn = escape(tc.get("business_number") or "")
+        abn_lbl = escape(tc.get("business_number_label") or "ABN")
+        accent = escape(b.get("accent") or b.get("colours", {}).get("blue") or "#0f172a")
+        logo = b.get("logo") or ""
+        logo_html = f'<img src="{escape(logo)}" alt="" style="height:40px;max-width:160px;object-fit:contain;margin-bottom:6px;">' if logo else ""
+        total_mins = sum(int(e["duration_minutes"] or 0) for e in entries)
+        gross_cents = sum(int(e["gross_pay_cents"] or 0) for e in entries)
+        super_cents = round(gross_cents * 0.115)
+        fmt = lambda c: escape(documents.money(int(c or 0), cur))
+        shift_rows = "".join(
+            f"<tr><td>{escape(str(e['clock_in'])[:10])}</td><td>{escape(str(e['clock_in'])[11:16])} – {escape(str(e['clock_out'] or '')[11:16])}</td>"
+            f"<td>{escape(e['clock_in_location'] or 'On-site')}</td><td class='num'>{int(e['duration_minutes'] or 0)/60:.2f}h</td>"
+            f"<td class='num'>{fmt(e['hourly_rate_cents'])}</td><td class='num'>{fmt(e['gross_pay_cents'])}</td></tr>"
+            for e in entries
+        ) or "<tr><td colspan='6' class='muted'>No closed shifts recorded yet.</td></tr>"
+        full_name = escape(f"{worker['first_name']} {worker['last_name']}".strip())
+        html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Payslip — {full_name}</title>
+<style>
+  body{{margin:0;padding:28px;background:#f8fafc;color:#0f172a;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px}}
+  .bar{{max-width:820px;margin:0 auto 12px;display:flex;justify-content:flex-end}}.btn{{padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;font-weight:600;cursor:pointer}}
+  .sheet{{max-width:820px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:34px 38px;border-top:6px solid {accent}}}
+  .top{{display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:16px;border-bottom:1.5px solid #0f172a}}
+  .top h1{{margin:0;font-size:20px}}.muted{{color:#64748b;font-size:12px;margin:2px 0 0}}
+  .kpis{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0}}.kpi{{padding:12px 14px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc}}
+  .kpi.dark{{background:#0f172a;color:#fff;border-color:#0f172a}}.kpi.dark span{{color:#94a3b8}}
+  .kpi span{{display:block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#64748b}}.kpi strong{{display:block;margin-top:4px;font-size:18px;font-variant-numeric:tabular-nums}}
+  table{{width:100%;border-collapse:collapse;margin-top:12px}}th,td{{padding:9px 10px;border-bottom:1px solid #e2e8f0;text-align:left}}
+  th{{background:#f1f5f9;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a}}.num{{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}}
+  @media print{{body{{background:#fff;padding:0}}.bar{{display:none}}.sheet{{border:0;padding:0}}}}
+</style></head><body>
+<div class="bar"><button class="btn" onclick="window.print()">Print / Save PDF</button></div>
+<article class="sheet">
+  <header class="top">
+    <div>{logo_html}<h1>{biz}</h1>{f'<p class="muted">{abn_lbl}: {abn}</p>' if abn else ''}</div>
+    <div style="text-align:right"><strong style="font-size:20px;letter-spacing:-.02em">EMPLOYEE PAYSLIP</strong><p class="muted">{full_name} ({escape(worker['employee_code'] or '')})</p><p class="muted">{escape(worker['job_title'] or worker['role'])}</p></div>
+  </header>
+  <section class="kpis">
+    <div class="kpi"><span>Total Hours</span><strong>{total_mins/60:.2f}h</strong></div>
+    <div class="kpi"><span>Hourly Rate</span><strong>{fmt(worker['hourly_rate_cents'])}</strong></div>
+    <div class="kpi"><span>Est. Super (11.5%)</span><strong>{fmt(super_cents)}</strong></div>
+    <div class="kpi dark"><span>Gross Earnings</span><strong>{fmt(gross_cents)}</strong></div>
+  </section>
+  <table><thead><tr><th>Date</th><th>Shift</th><th>Location</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">Gross</th></tr></thead><tbody>{shift_rows}</tbody></table>
+</article></body></html>"""
+        return HTMLResponse(html)
+
+    @app.get("/api/business-emails")
+    def business_emails(user: dict = Depends(management)):
+        with database.session() as conn:
+            sent = conn.execute(
+                "SELECT id, to_address, subject, body, status, created_at, sent_at "
+                "FROM outbound_messages WHERE channel='email' ORDER BY id DESC LIMIT 100"
+            ).fetchall()
+            inbox = conn.execute(
+                "SELECT id, name, email, phone, message, status, created_at FROM enquiries ORDER BY id DESC LIMIT 100"
+            ).fetchall()
+        return {"sent": [dict(r) for r in sent], "inbox": [dict(r) for r in inbox]}
+
+    @app.post("/api/business-emails", status_code=201)
+    def send_business_email(payload: BusinessEmailIn, user: dict = Depends(management)):
+        if "@" not in payload.to_address:
+            raise HTTPException(400, "Valid recipient email is required.")
+        with database.session() as conn:
+            eid = conn.execute(
+                "INSERT INTO outbound_messages(channel, kind, to_address, subject, body, status, scheduled_for, created_at) "
+                "VALUES('email', 'business_email', ?, ?, ?, 'queued', ?, ?)",
+                (payload.to_address, payload.subject, payload.body, now_iso(), now_iso()),
+            ).lastrowid
+            audit(conn, user["id"], "send_business_email", "outbound_message", eid, payload.to_address)
+        return {"id": eid, "status": "queued"}
+
+    @app.get("/legal/{doc}")
+    def legal_page(doc: str):
+        if doc not in {"terms", "privacy", "security"}:
+            raise HTTPException(404, "Page not found.")
+        from html import escape
+        with database.session() as conn:
+            b = brand(conn)
+            tc = tax_cfg(conn)
+        biz = escape(b.get("business_name") or tc.get("legal_name") or "Business")
+        abn = escape(tc.get("business_number") or "")
+        abn_lbl = escape(tc.get("business_number_label") or "ABN")
+        email = escape((b.get("contact") or {}).get("email") or "support@example.com")
+        addr = escape(tc.get("business_address") or (b.get("contact") or {}).get("address") or "")
+        accent = escape(b.get("accent") or b.get("colours", {}).get("blue") or "#4f46e5")
+        if doc == "terms":
+            title = "Terms of Service"
+            body = f"""
+            <p class="notice"><strong>DRAFT TEMPLATE:</strong> Replace or have a qualified lawyer review these terms before going live.</p>
+            <h2>1. Services &amp; Bookings</h2><p>Bookings made through {biz} are subject to availability and the cancellation and no-show policies displayed at the time of booking.</p>
+            <h2>2. Pricing, Tax &amp; Payments</h2><p>All fees are displayed in the business's operating currency. Where applicable, tax ({escape(tc.get('tax_label') or 'Tax')}) is itemised on your tax invoice and receipt. Deposits are credited toward your final balance.</p>
+            <h2>3. Cancellations, Rescheduling &amp; Refunds</h2><p>You may reschedule or cancel within the published notice window using your booking management link. Refunds and credit notes are issued to the original payment method or as store credit in accordance with consumer law.</p>
+            <h2>4. Acceptable Use &amp; Account Security</h2><p>You are responsible for maintaining the confidentiality of your sign-in credentials and two-factor authentication codes. Notify {biz} immediately at {email} if you suspect unauthorised access.</p>
+            <h2>5. Liability &amp; Governing Law</h2><p>Nothing in these terms limits any non-excludable consumer guarantees under applicable law. Contact {biz} at {email} for any dispute or support enquiry.</p>"""
+        elif doc == "privacy":
+            title = "Privacy Policy"
+            body = f"""
+            <p class="notice"><strong>DRAFT TEMPLATE:</strong> Review against your local privacy legislation (e.g. Australian Privacy Principles, GDPR, CCPA) before going live.</p>
+            <h2>1. Information We Collect</h2><p>{biz} collects only the information needed to deliver services, manage bookings, issue invoices, and keep accounts secure: name, email, phone number, booking history, payment status (card numbers are never stored on this server), and optional intake/safety records.</p>
+            <h2>2. How We Use Information</h2><p>We use your information to confirm appointments, send invoices and receipts, maintain workplace safety records, and comply with tax and accounting record-keeping obligations.</p>
+            <h2>3. Storage &amp; Protection</h2><p>Sensitive fields are encrypted at rest, passwords use PBKDF2-SHA256 hashing, sessions use signed HttpOnly cookies, and every administrative or financial action is recorded in an immutable audit log.</p>
+            <h2>4. Your Rights &amp; Contact</h2><p>You may request access to, correction of, or deletion of your personal data (subject to statutory tax retention laws) by emailing {email}.</p>"""
+        else:
+            title = "Security & Data Protection"
+            body = f"""
+            <h2>1. Account &amp; Session Security</h2><p>{biz} protects accounts with strong PBKDF2-SHA256 password hashing (600,000 iterations), TOTP two-factor authentication (2FA), WebAuthn/Passkey support, signed HttpOnly SameSite cookies, CSRF token protection, and per-device session management with 1-click sign-out-everywhere.</p>
+            <h2>2. Financial Integrity</h2><p>Invoices, receipts, credit notes, expenses, and owner treasury movements are never hard-deleted — corrections use soft-voiding and numbered adjustment notes logged permanently in the audit trail.</p>
+            <h2>3. Transport &amp; Headers</h2><p>Strict Content Security Policy (CSP), X-Frame-Options, Referrer-Policy, rate limiting on authentication and public forms, and automated encrypted database backup support are built in.</p>
+            <h2>4. Reporting a Security Issue</h2><p>If you discover a security concern or suspect unauthorised access, contact {biz} immediately at {email}.</p>"""
+        html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} — {biz}</title>
+<style>
+  body{{margin:0;padding:32px 16px;background:#f8fafc;color:#0f172a;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.65}}
+  .wrap{{max-width:760px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:36px 40px;border-top:5px solid {accent};box-shadow:0 4px 20px rgba(15,23,42,.05)}}
+  .top{{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:12px;padding-bottom:16px;border-bottom:1px solid #e2e8f0;margin-bottom:20px}}
+  h1{{margin:0;font-size:24px;letter-spacing:-.02em}}h2{{font-size:16px;margin:22px 0 8px;color:#0f172a}}p{{margin:0 0 12px;color:#334155}}
+  .notice{{padding:12px 14px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:13px}}
+  .meta{{font-size:12.5px;color:#64748b}}a{{color:{accent};font-weight:600;text-decoration:none}}
+  .foot{{margin-top:28px;padding-top:16px;border-top:1px solid #e2e8f0;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;font-size:12.5px;color:#64748b}}
+</style></head><body><article class="wrap">
+  <header class="top"><div><h1>{title}</h1><p class="meta">{biz}{f' · {abn_lbl}: {abn}' if abn else ''}{f' · {addr}' if addr else ''}</p></div><a href="/">← Back to portal</a></header>
+  {body}
+  <footer class="foot"><span><a href="/legal/terms">Terms of Service</a> · <a href="/legal/privacy">Privacy Policy</a> · <a href="/legal/security">Security</a></span><span>Contact: {email}</span></footer>
+</article></body></html>"""
+        return HTMLResponse(html)
 
     @app.post("/api/attendance")
     def mark_attendance(payload: AttendanceIn, user: dict = Depends(staff_or_management)):

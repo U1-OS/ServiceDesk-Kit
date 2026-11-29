@@ -108,7 +108,8 @@ function applyBrand() {
   const todayIndex = (new Date().getDay() + 6) % 7;
   const span = (hours[todayIndex] || hours[String(todayIndex)] || [])[0];
   const todayText = Object.keys(hours).length ? (span ? t("footer.openToday", {from: span[0], to: span[1]}) : t("footer.closedToday")) : "";
-  document.querySelector("#footer-contact").textContent = [config.business_name, todayText, contact.address, contact.phone, contact.email].filter(Boolean).join(" · ");
+  const contactLine = [config.business_name, todayText, contact.address, contact.phone, contact.email].filter(Boolean).join(" · ");
+  document.querySelector("#footer-contact").innerHTML = `${esc(contactLine)} · <a href="/legal/terms" target="_blank" rel="noopener">Terms</a> · <a href="/legal/privacy" target="_blank" rel="noopener">Privacy</a> · <a href="/legal/security" target="_blank" rel="noopener">Security</a>`;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#06070c" : "#f5f6fb");
   paintChrome();
 }
@@ -217,16 +218,53 @@ function closeAccount() {
 function navItems() {
   if (!state.session) return [];
   const role = state.session.user.role;
-  const items = [["home", t("nav.home")], ["people", label("participant_plural")], ["schedule", t("nav.schedule")], ["enrolments", t("nav.bookings")]];
-  if (role !== "staff") items.push(["credits", t("nav.credits")]);
-  items.push(["intake", t("nav.intake")], ["messages", t("nav.messages")]);
-  if (role !== "family") items.push(["staff", t("nav.staff")], ["roster", t("nav.roster")], ["attendance", t("nav.attendance")], ["notes", t("nav.notes")], ["safety", t("nav.safety")], ["log", t("nav.log", {session: label("session")})], ["enquiries", t("nav.enquiries")]);
-  if (role === "family") items.push(["finance", t("nav.invoices")], ["settings", t("nav.settings")], ["security", t("nav.security")]);
-  if (role === "staff") items.push(["security", t("nav.security")]);
-  if ((role === "owner" || role === "manager") && state.onboarding && !state.onboarding.finished) items.unshift(["guide", t("nav.guide")]);
-  if (role === "owner" || role === "manager") items.push(["notices", t("nav.notices")], ["finance", t("nav.invoices")], ["refunds", t("nav.refunds")], ["treasury", t("nav.treasury")], ["settings", t("nav.settings")], ["security", t("nav.security")], ["audit", t("nav.audit")]);
-  items.push(...demand().nav(role), ...brandKit().nav(role));
-  if (state.session.mfa_setup_required) items.splice(0, items.length, ["mfa", t("nav.mfa")]);
+  if (state.session.mfa_setup_required) return [["mfa", t("nav.mfa")]];
+  if (role === "family") {
+    return [
+      ["home", t("nav.home")],
+      ["people", label("participant_plural")],
+      ["schedule", t("nav.schedule")],
+      ["enrolments", t("nav.bookings")],
+      ["finance", t("nav.invoices")],
+      ["messages", t("nav.messages")],
+      ["security", t("nav.security")],
+      ["settings", t("nav.settings")],
+    ];
+  }
+  if (role === "staff") {
+    return [
+      ["home", t("nav.home")],
+      ["people", label("participant_plural")],
+      ["schedule", t("nav.schedule")],
+      ["enrolments", t("nav.bookings")],
+      ["staff", t("nav.staff")],
+      ["roster", t("nav.roster")],
+      ["timesheets", t("nav.timesheets")],
+      ["safety", t("nav.safety")],
+      ["security", t("nav.security")],
+    ];
+  }
+  const items = [
+    ["home", t("nav.home")],
+    ["people", label("participant_plural")],
+    ["schedule", t("nav.schedule")],
+    ["enrolments", t("nav.bookings")],
+    ["emails", t("nav.emails")],
+    ["staff", t("nav.staff")],
+    ["roster", t("nav.roster")],
+    ["timesheets", t("nav.timesheets")],
+    ["safety", t("nav.safety")],
+    ["finance", t("nav.invoices")],
+    ["refunds", t("nav.refunds")],
+    ["treasury", t("nav.treasury")],
+    ["expenses", t("nav.expenses")],
+    ["bank", t("nav.bank")],
+    ["tax", t("nav.tax")],
+    ["brand", t("nav.brand")],
+    ["security", t("nav.security")],
+    ["settings", t("nav.settings")],
+  ];
+  if (state.onboarding && !state.onboarding.finished) items.unshift(["guide", t("nav.guide")]);
   return items;
 }
 // Customer-demand views (billing, quotes, vouchers, reports, wallet) live in demand.js and borrow these helpers.
@@ -717,10 +755,10 @@ function setupView() {
 }
 
 const NAV_SECTIONS = () => [
-  [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "schedule", "enrolments", "credits", "intake", "messages"]],
-  [t("nav.sectionTeam"), ["staff", "roster", "attendance", "notes", "safety", "log", "enquiries"]],
-  [t("nav.sectionBusiness"), ["notices", "finance", "refunds", "billing", "quotes", "wallet", "vouchers", "reports", "statement", "settings", "security", "brand", "audit"]],
-  [t("nav.sectionBooks"), ["treasury", "chasing", "expenses", "bank", "tax"]],
+  [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "schedule", "enrolments", "emails", "messages"]],
+  [t("nav.sectionTeam"), ["staff", "roster", "timesheets", "safety"]],
+  [t("nav.sectionBooks"), ["finance", "refunds", "treasury", "expenses", "bank", "tax"]],
+  [t("nav.sectionBusiness"), ["brand", "security", "settings"]],
 ];
 const navCollapsed = () => document.body.classList.contains("nav-collapsed");
 function setNavCollapsed(value) {
@@ -883,7 +921,7 @@ async function render() {
     app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
     wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
   }
-  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, staff: staffView, roster: rosterView, attendance: attendanceView, notes: notesView, safety: safetyView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
+  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, staff: staffView, roster: rosterView, timesheets: timesheetsView, attendance: timesheetsView, emails: emailsView, notes: notesView, safety: safetyView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
   try {
     await (views[state.view] || homeView)();
   } catch (err) {
@@ -1036,9 +1074,58 @@ async function homeView() {
 
 async function peopleView() {
   const data = await api("/api/participants");
-  const rows = data.participants.map((person) => `<tr data-row-text="${esc(`${person.first_name} ${person.last_name} ${person.level || ""}`.toLowerCase())}"><td data-sort="${esc(`${person.first_name} ${person.last_name}`)}"><span class="who"><span class="avatar sm" data-tone="${(Number(person.id) || 0) % 6}">${esc(initials(person.first_name, person.last_name))}</span><strong>${esc(person.first_name)} ${esc(person.last_name)}</strong></span></td><td>${person.level ? `<span class="tag">${esc(person.level)}</span>` : "—"}</td></tr>`).join("");
-  app.innerHTML = shell(label("participant_plural"), `<section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("people")}</span>${esc(label("participant_plural"))} <span class="count">${esc(numberFormat(data.participants.length))}</span></h2><div class="head-tools"><label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("people.search"))}" aria-label="${esc(t("people.search"))}"></label></div></div><table class="table sortable"><thead><tr><th>${esc(t("people.name"))}</th><th>${esc(label("level"))}</th></tr></thead><tbody>${rows || `<tr><td colspan="2">${empty("people.none")}</td></tr>`}</tbody></table></section>`);
+  const canEdit = state.session.user.role !== "family";
+  const rows = data.participants.map((person) => `<tr class="${canEdit ? "client-row" : ""}" data-open-client="${person.id}" data-row-text="${esc(`${person.first_name} ${person.last_name} ${person.level || ""} ${person.care_alert || ""}`.toLowerCase())}">
+    <td data-sort="${esc(`${person.first_name} ${person.last_name}`)}"><span class="who"><span class="avatar sm" data-tone="${(Number(person.id) || 0) % 6}">${esc(initials(person.first_name, person.last_name))}</span><strong>${esc(person.first_name)} ${esc(person.last_name)}</strong></span></td>
+    <td>${person.level ? `<span class="tag">${esc(person.level)}</span>` : "—"}</td>
+    <td>${person.care_alert ? `<span class="pill" data-status="held">${esc(person.care_alert)}</span>` : "—"}</td>
+    <td class="row-actions">${canEdit ? `<button class="button sm secondary" type="button" data-open-client="${person.id}">${esc(t("people.viewEdit"))}</button>` : ""}</td>
+  </tr>`).join("");
+  app.innerHTML = shell(label("participant_plural"), `<section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("people")}</span>${esc(label("participant_plural"))} <span class="count">${esc(numberFormat(data.participants.length))}</span></h2><div class="head-tools"><label class="search-box">${icon("search")}<input type="search" data-filter-rows placeholder="${esc(t("people.search"))}" aria-label="${esc(t("people.search"))}"></label></div></div><div class="table-wrap"><table class="table sortable"><thead><tr><th>${esc(t("people.name"))}</th><th>${esc(label("level"))}</th><th>${esc(t("people.alert"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${rows || `<tr><td colspan="4">${empty("people.none")}</td></tr>`}</tbody></table></div></section>`);
   bindRowFilter();
+  if (!canEdit) return;
+  const openClientProfile = async (pid) => {
+    playSound("tap");
+    try {
+      const detail = await api(`/api/participants/${pid}`);
+      const p = detail.participant;
+      const bRows = (detail.bookings || []).slice(0, 5).map((b) => `<div class="client-mini-item"><span>${esc(b.title)} · ${esc(formatDay(b.occurrence_date))}</span>${pill(b.status)}</div>`).join("") || `<p class="micro">${esc(t("booking.datedNone"))}</p>`;
+      const iRows = (detail.invoices || []).slice(0, 5).map((inv) => `<div class="client-mini-item"><span>${esc(inv.number || inv.description)}</span><strong>${cash(inv.amount_cents)}</strong></div>`).join("");
+      openDialog(`<h2>${esc(`${p.first_name} ${p.last_name}`.trim())}</h2>
+        <div class="grid-2">
+          <label class="field">${esc(t("staff.firstName"))}<input class="input" name="first_name" value="${esc(p.first_name || "")}" required></label>
+          <label class="field">${esc(t("staff.lastName"))}<input class="input" name="last_name" value="${esc(p.last_name || "")}"></label>
+        </div>
+        <div class="grid-2">
+          <label class="field">${esc(label("level"))}<input class="input" name="level" value="${esc(p.level || "")}"></label>
+          <label class="field">${esc(t("people.alert"))}<input class="input" name="care_alert" value="${esc(p.care_alert || "")}"></label>
+        </div>
+        ${isManager() ? `<div class="grid-2">
+          <label class="field">${esc(t("auth.email"))}<input class="input" name="email" type="email" value="${esc(p.account_email || "")}"></label>
+          <label class="field">${esc(t("enquiry.phone"))}<input class="input" name="phone" type="tel" value="${esc(p.account_phone || "")}"></label>
+        </div>` : `<p class="micro">${esc([p.account_email, p.account_phone].filter(Boolean).join(" · "))}</p>`}
+        <div class="client-profile-sections">
+          <div><strong class="micro">${esc(t("nav.bookings"))}</strong><div class="client-mini-list">${bRows}</div></div>
+          ${iRows ? `<div><strong class="micro">${esc(t("nav.invoices"))}</strong><div class="client-mini-list">${iRows}</div></div>` : ""}
+        </div>`,
+      async (f) => {
+        await api(`/api/participants/${pid}`, {method: "PUT", body: JSON.stringify({
+          first_name: f.get("first_name"),
+          last_name: f.get("last_name") || "",
+          level: f.get("level") || "",
+          care_alert: f.get("care_alert") || "",
+          email: f.get("email") || "",
+          phone: f.get("phone") || "",
+        })});
+        playSound("success");
+        toast(t("people.updated"), "good");
+      });
+    } catch (err) { playSound("error"); toast(err.message, "bad"); }
+  };
+  app.querySelectorAll("[data-open-client]").forEach((el) => el.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openClientProfile(el.dataset.openClient);
+  }));
 }
 
 /** Live filter for any table rows that carry data-row-text. */
@@ -1049,34 +1136,102 @@ function bindRowFilter() {
 
 async function scheduleView() {
   const data = await api("/api/classes");
+  const manage = isManager();
+  const openSessionModal = (presetDay = 0) => {
+    playSound("tap");
+    const dayOpts = weekOrder().map((idx) => `<option value="${idx}" ${idx === Number(presetDay) ? "selected" : ""}>${esc(weekdayName(idx))}</option>`).join("");
+    openDialog(`<h2>${esc(t("schedule.addSession"))}</h2>
+      <label class="field">${esc(t("notices.titleField"))}<input class="input" name="title" maxlength="100" required placeholder="e.g. Morning Studio Session"></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("schedule.day"))}<select class="input" name="weekday">${dayOpts}</select></label>
+        <label class="field">${esc(t("roster.startTime"))}<input class="input" name="start_time" type="time" value="09:00" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("schedule.duration"))}<input class="input" name="duration_minutes" type="number" min="15" max="480" value="60" required></label>
+        <label class="field">${esc(t("schedule.capacity"))}<input class="input" name="capacity" type="number" min="1" max="200" value="10" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("invoice.unit"))}<input class="input" name="price" inputmode="decimal" value="45.00" required></label>
+        <label class="field">${esc(label("level"))}<input class="input" name="level" maxlength="60" placeholder="All levels"></label>
+      </div>`,
+    async (f) => {
+      await api("/api/classes", {method: "POST", body: JSON.stringify({
+        title: f.get("title"),
+        weekday: Number(f.get("weekday")),
+        start_time: f.get("start_time"),
+        duration_minutes: Number(f.get("duration_minutes")) || 60,
+        capacity: Number(f.get("capacity")) || 10,
+        price_cents: toCents(f.get("price")),
+        level: f.get("level") || "",
+      })});
+      playSound("success");
+      toast(t("schedule.created"), "good");
+    });
+  };
+  const headActions = manage ? `<button class="button magic" type="button" id="add-session-btn">${icon("plus")}<span>${esc(t("schedule.addSession"))}</span></button>` : "";
   const groups = weekOrder().map((index) => {
     const rows = data.classes.filter((lesson) => lesson.weekday === index);
-    return `<section class="panel"><h2>${esc(weekdayName(index))}</h2>${rows.map((lesson) => `<p><strong>${esc(lesson.title)}</strong> · ${esc(lesson.start_time)} · ${esc(t("schedule.minutes", {count: lesson.duration_minutes}))} · ${cash(lesson.price_cents)}</p>`).join("") || empty("schedule.none")}</section>`;
+    const items = rows.map((lesson) => `<article class="sched-card">
+      <div class="sched-card-top"><span class="sched-time">${esc(lesson.start_time)} · ${esc(t("schedule.minutes", {count: lesson.duration_minutes}))}</span><span class="sched-price">${cash(lesson.price_cents)}</span></div>
+      <strong>${esc(lesson.title)}</strong>
+      <small>${esc(lesson.level || "All levels")} · ${esc(t("schedule.spots", {count: lesson.capacity}))}</small>
+    </article>`).join("");
+    return `<section class="sched-day"><header class="sched-day-head"><h2>${esc(weekdayName(index))}</h2>${manage ? `<button class="button sm ghost" type="button" data-add-day="${index}">${icon("plus")}</button>` : ""}</header><div class="sched-items">${items || `<p class="micro">${esc(t("schedule.none"))}</p>`}</div></section>`;
   }).join("");
-  app.innerHTML = shell(t("nav.schedule"), `<div class="schedule-list">${groups}</div>`);
+  app.innerHTML = shell(t("nav.schedule"), `<div class="sched-grid">${groups}</div>`, headActions);
+  app.querySelector("#add-session-btn")?.addEventListener("click", () => openSessionModal(0));
+  app.querySelectorAll("[data-add-day]").forEach((btn) => btn.addEventListener("click", () => openSessionModal(btn.dataset.addDay)));
 }
 
 async function enrolmentView() {
   const family = state.session.user.role === "family";
   const [people, classes, enrolments, waiting, dated, openTimes] = await Promise.all([api("/api/participants"), api("/api/classes"), api("/api/enrolments"), api("/api/waitlist"), api("/api/bookings"), api(`/api/open-times${family ? "?include_full=true" : ""}`)]);
-  const visitRows = dated.bookings.map((row) => {
+  const bookings = dated.bookings || [];
+  const visitRows = bookings.map((row) => {
     const depDue = Number(row.deposit_due_cents || 0);
     const depPaid = Number(row.deposit_paid_cents || 0);
     const depBadge = depDue > 0
       ? ` <span class="pill" data-status="unpaid">${esc(t("booking.depositDue", {amount: money(depDue)}))}</span>`
       : (depPaid > 0 ? ` <span class="pill" data-status="paid">${esc(t("booking.depositPaid", {amount: money(depPaid)}))}</span>` : "");
     const payBtn = row.status === "booked" && depDue > 0 && dated.stripe_enabled && state.session.user.role !== "staff"
-      ? `<button class="button magic" type="button" data-pay-deposit="${row.id}">${icon("card")}${esc(t("booking.payDeposit", {amount: money(depDue)}))}</button>`
-      : (row.payment_url ? `<a class="button ghost" href="${esc(row.payment_url)}">${esc(t("booking.pay"))}</a>` : "");
-    return `<article class="slot"><div><strong class="who">${row.family_id ? brandKit().face(row.family_id) : ""}${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(formatWhen(row))}</p>${pill(row.status)}${depBadge}</div><div class="row-actions">${row.status==="booked" ? `<button class="button secondary" type="button" data-cancel-booking="${row.id}">${esc(t("booking.cancel"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button" type="button" data-attend="${row.id}">${esc(t("booking.attended"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button danger" type="button" data-noshow="${row.id}">${esc(t("booking.noShow"))}</button>` : ""}${payBtn}${row.status==="booked" && state.session.user.role !== "staff" ? `<button class="button ghost" type="button" data-reschedule="${row.id}">${esc(t("booking.reschedule"))}</button>` : ""}${row.status==="booked" ? `<a class="button ghost" href="/api/bookings/${row.id}/ics">${esc(t("calendar.add"))}</a>` : ""}${isManager() && row.status==="booked" ? `<button class="button ghost" type="button" data-deposit="${row.id}">${esc(t("payments.deposit"))}</button>` : ""}${isManager() && row.family_id && (row.status==="no_show" || row.status==="cancelled") ? `<button class="button ghost danger" type="button" data-fee="${row.status==="no_show" ? "no_show" : "late_cancel"}|${row.id}">${esc(row.status==="no_show" ? t("fees.noShow") : t("fees.lateCancel"))}</button>` : ""}</div></article>`;
+      ? `<button class="button sm magic" type="button" data-pay-deposit="${row.id}">${icon("card")}${esc(t("booking.payDeposit", {amount: money(depDue)}))}</button>`
+      : (row.payment_url ? `<a class="button sm ghost" href="${esc(row.payment_url)}">${esc(t("booking.pay"))}</a>` : "");
+    const personKey = String(row.participant_id || row.guest_name || "");
+    return `<article class="slot" data-bk-status="${esc(row.status)}" data-bk-client="${esc(personKey)}"><div><strong class="who">${row.family_id ? brandKit().face(row.family_id) : ""}${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(formatWhen(row))}</p>${pill(row.status)}${depBadge}</div><div class="row-actions">${row.status==="booked" ? `<button class="button sm secondary" type="button" data-cancel-booking="${row.id}">${esc(t("booking.cancel"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button sm" type="button" data-attend="${row.id}">${esc(t("booking.attended"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button sm danger" type="button" data-noshow="${row.id}">${esc(t("booking.noShow"))}</button>` : ""}${payBtn}${row.status==="booked" && state.session.user.role !== "staff" ? `<button class="button sm ghost" type="button" data-reschedule="${row.id}">${esc(t("booking.reschedule"))}</button>` : ""}${row.status==="booked" ? `<a class="button sm ghost" href="/api/bookings/${row.id}/ics">${esc(t("calendar.add"))}</a>` : ""}${isManager() && row.status==="booked" ? `<button class="button sm ghost" type="button" data-deposit="${row.id}">${esc(t("payments.deposit"))}</button>` : ""}${isManager() && row.family_id && (row.status==="no_show" || row.status==="cancelled") ? `<button class="button sm ghost danger" type="button" data-fee="${row.status==="no_show" ? "no_show" : "late_cancel"}|${row.id}">${esc(row.status==="no_show" ? t("fees.noShow") : t("fees.lateCancel"))}</button>` : ""}</div></article>`;
   }).join("");
   const slots = openTimes.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}${slot.full ? "|full" : ""}">${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(slot.full ? t("booking.fullJoin") : t("booking.openCount", {count: slot.remaining}))}</option>`).join("");
+  const clientFilterOpts = people.participants.map((p) => `<option value="${p.id}">${esc(`${p.first_name} ${p.last_name}`.trim())}</option>`).join("");
+  const toolbar = !family ? `<div class="booking-toolbar">
+    <div class="chip-row" role="group">
+      <button type="button" class="chip" data-bk-filter="all" aria-pressed="true">${esc(t("common.all"))} <b>${bookings.length}</b></button>
+      <button type="button" class="chip" data-bk-filter="booked" aria-pressed="false">${esc(t("status.booked"))} <b>${bookings.filter((b) => b.status === "booked").length}</b></button>
+      <button type="button" class="chip" data-bk-filter="attended" aria-pressed="false">${esc(t("status.attended"))} <b>${bookings.filter((b) => b.status === "attended").length}</b></button>
+      <button type="button" class="chip" data-bk-filter="cancelled" aria-pressed="false">${esc(t("status.cancelled"))} <b>${bookings.filter((b) => b.status === "cancelled").length}</b></button>
+    </div>
+    <select class="input" id="booking-client-filter" aria-label="${esc(t("booking.filterClient"))}"><option value="">${esc(t("booking.allClients"))}</option>${clientFilterOpts}</select>
+  </div>` : "";
   app.innerHTML = shell(t("nav.bookings"), `<div class="panel"><h2>${esc(t("booking.openTimes"))}</h2><p>${esc(openTimes.policy.cancellation_policy || "")} ${esc(t("booking.cancelWindow", {hours: openTimes.policy.cancel_window_hours}))}</p>
-    <h2>${esc(t("booking.dated"))}</h2><div class="slot-list">${visitRows || empty("booking.datedNone")}</div>
+    <h2>${esc(t("booking.dated"))}</h2>${toolbar}<div class="slot-list">${visitRows || empty("booking.datedNone")}</div>
     ${family && slots ? `<form id="visit-form"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)}</option>`).join("")}</select></label><label class="field">${esc(t("booking.openTime"))}<select class="input" name="slot">${slots}</select></label><button class="button" type="submit">${esc(t("booking.book"))}</button><p class="error" id="visit-error" role="alert"></p></form>` : ""}
-    <h2>${esc(t("booking.term"))}</h2><table class="table"><caption>${esc(t("nav.bookings"))}</caption><thead><tr><th>${esc(label("participant"))}</th><th>${esc(label("session"))}</th><th>${esc(t("common.status"))}</th><th></th></tr></thead><tbody>${enrolments.enrolments.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${pill(row.status)}</td><td>${row.status==="requested" && !family ? `<button class="button" type="button" data-confirm="${row.id}">${esc(t("booking.confirm"))}</button>` : ""}${family ? `<button class="button ghost" type="button" data-rebook="${row.id}">${esc(t("booking.rebook"))}</button>` : ""}</td></tr>`).join("")}</tbody></table>
-    <h2>${esc(t("booking.waitlist"))}</h2><table class="table"><tbody>${waiting.waitlist.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${pill(row.status)}</td><td>${row.status==="waiting" && !family ? `<button class="button" type="button" data-book="${row.id}">${esc(t("booking.book"))}</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="4">${empty("booking.waitNone")}</td></tr>`}</tbody></table>
+    <h2>${esc(t("booking.term"))}</h2><div class="table-wrap"><table class="table"><caption>${esc(t("nav.bookings"))}</caption><thead><tr><th>${esc(label("participant"))}</th><th>${esc(label("session"))}</th><th>${esc(t("common.status"))}</th><th></th></tr></thead><tbody>${enrolments.enrolments.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${pill(row.status)}</td><td>${row.status==="requested" && !family ? `<button class="button sm" type="button" data-confirm="${row.id}">${esc(t("booking.confirm"))}</button>` : ""}${family ? `<button class="button sm ghost" type="button" data-rebook="${row.id}">${esc(t("booking.rebook"))}</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
+    <h2>${esc(t("booking.waitlist"))}</h2><div class="table-wrap"><table class="table"><tbody>${waiting.waitlist.map((row) => `<tr><td>${esc(row.first_name)} ${esc(row.last_name)}</td><td>${esc(row.title)}</td><td>${pill(row.status)}</td><td>${row.status==="waiting" && !family ? `<button class="button sm" type="button" data-book="${row.id}">${esc(t("booking.book"))}</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="4">${empty("booking.waitNone")}</td></tr>`}</tbody></table></div>
     ${family ? `<form id="enrol-form"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)}</option>`).join("")}</select></label><label class="field">${esc(label("session"))}<select class="input" name="class_id">${classes.classes.map((lesson) => `<option value="${lesson.id}">${esc(lesson.title)}</option>`).join("")}</select></label><button class="button" type="submit">${esc(t("booking.request"))}</button><p class="error" id="enrol-error" role="alert"></p></form>` : ""}</div>`);
+  let bkStatus = "all";
+  const applyBkFilter = () => {
+    const cid = app.querySelector("#booking-client-filter")?.value || "";
+    app.querySelectorAll(".slot[data-bk-status]").forEach((el) => {
+      const okSt = bkStatus === "all" || el.dataset.bkStatus === bkStatus;
+      const okCl = !cid || el.dataset.bkClient === cid;
+      el.hidden = !(okSt && okCl);
+    });
+  };
+  app.querySelectorAll("[data-bk-filter]").forEach((chip) => chip.addEventListener("click", () => {
+    playSound("tap");
+    bkStatus = chip.dataset.bkFilter;
+    app.querySelectorAll("[data-bk-filter]").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+    applyBkFilter();
+  }));
+  app.querySelector("#booking-client-filter")?.addEventListener("change", () => { playSound("tap"); applyBkFilter(); });
   app.querySelector("#visit-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = new FormData(event.target);
@@ -1532,16 +1687,153 @@ async function rosterView() {
   }));
 }
 
-async function attendanceView() {
-  const enrolments = await api("/api/enrolments");
-  app.innerHTML = shell(t("nav.attendance"), `<form id="roll-form" class="panel"><label class="field">${esc(t("attendance.enrolment"))}<select class="input" name="enrolment_id">${enrolments.enrolments.filter((row) => row.status==="confirmed").map((row) => `<option value="${row.id}">${esc(row.first_name)} · ${esc(row.title)}</option>`).join("")}</select></label><label class="field">${esc(t("attendance.date"))}<input class="input" name="occurrence_date" type="date" required></label><label class="field">${esc(t("common.status"))}<select class="input" name="status"><option value="present">${esc(t("status.present"))}</option><option value="late">${esc(t("status.late"))}</option><option value="absent">${esc(t("status.absent"))}</option><option value="excused">${esc(t("status.excused"))}</option></select></label><button class="button" type="submit">${esc(t("attendance.save"))}</button><p id="roll-result"></p></form>`);
-  app.querySelector("#roll-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.target));
-    const result = await api("/api/attendance", {method:"POST", body: JSON.stringify({enrolment_id: Number(data.enrolment_id), occurrence_date: data.occurrence_date, status: data.status})});
-    const credit = result.credits ? ` ${t("credits.leftShort", {count: result.credits.sessions_remaining, session: new Intl.PluralRules(i18n.locale()).select(result.credits.sessions_remaining) === "one" ? label("session") : label("session_plural")})}` : "";
-    document.querySelector("#roll-result").textContent = `${t("attendance.saved", {count: result.counts.present})}${credit}`;
+async function timesheetsView() {
+  const [data, staffRes] = await Promise.all([api("/api/timesheets"), api("/api/staff").catch(() => ({workers: []}))]);
+  const entries = data.entries || [];
+  const open = data.open_entry || null;
+  const s = data.summary || {};
+  const workers = staffRes.workers || [];
+  const manage = isManager();
+
+  const detectLocation = () => new Promise((resolve) => {
+    const manual = app.querySelector("#clock-location")?.value?.trim();
+    if (manual) return resolve(manual);
+    if (!navigator.geolocation) return resolve(state.config?.business_name || "On-site");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve(`${state.config?.business_name || "On-site"} (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})`),
+      () => resolve(state.config?.business_name || "On-site"),
+      {timeout: 2500},
+    );
   });
+
+  const headActions = manage ? `<a class="button secondary" href="/api/timesheets/csv" download>${esc(t("timesheets.exportCsv"))}</a>` : "";
+  const clockedTime = open?.clock_in ? new Intl.DateTimeFormat(i18n.locale(), {timeStyle: "short", timeZone: activeZone()}).format(new Date(open.clock_in)) : "";
+  const clockCard = `<section class="clock-banner ${open ? "is-in" : ""}">
+    <div class="clock-meta"><span class="clock-dot" aria-hidden="true"></span><div><h2>${esc(open ? t("roster.clockedIn") : t("roster.clockedOut"))}</h2><p>${esc(open ? `${t("roster.clockedSince", {time: clockedTime})}${open.clock_in_location ? ` · ${open.clock_in_location}` : ""}` : t("timesheets.clockHint"))}</p></div></div>
+    <form id="ts-clock-form" class="clock-actions">
+      <input class="input" id="clock-location" placeholder="${esc(t("timesheets.locationPlaceholder"))}" style="max-width:210px;min-height:36px">
+      <button class="button ${open ? "secondary" : "magic"}" name="action" value="in" type="submit" ${open ? "disabled" : ""}>${icon("play")}<span>${esc(t("roster.clockIn"))}</span></button>
+      <button class="button ${open ? "danger" : "ghost"}" name="action" value="out" type="submit" ${!open ? "disabled" : ""}>${icon("clock")}<span>${esc(t("roster.clockOut"))}</span></button>
+    </form>
+  </section>`;
+
+  const kpis = `<div class="kpi-row">
+    ${metricCard({label: t("timesheets.activeNow"), value: s.active_now || 0, icon: "clock"}, 0)}
+    ${metricCard({label: t("timesheets.totalHours"), value: Math.round((s.total_minutes || 0) / 60), icon: "schedule"}, 1)}
+    ${metricCard({label: t("timesheets.grossPay"), value: s.total_pay_cents || 0, kind: "money", icon: "wallet"}, 2)}
+    ${metricCard({label: t("timesheets.estSuper"), value: Math.round((s.total_pay_cents || 0) * 0.115), kind: "money", icon: "trend"}, 3)}
+  </div>`;
+
+  // Payroll summary grouped per worker
+  const byWorker = new Map();
+  workers.forEach((w) => byWorker.set(Number(w.id), {id: w.id, code: w.employee_code, name: `${w.first_name} ${w.last_name}`.trim(), rate: w.hourly_rate_cents || 0, mins: 0, pay: 0}));
+  entries.forEach((e) => {
+    const cur = byWorker.get(Number(e.staff_id)) || {id: e.staff_id, code: e.employee_code || "", name: `${e.first_name || ""} ${e.last_name || ""}`.trim(), rate: e.hourly_rate_cents || 0, mins: 0, pay: 0};
+    cur.mins += Number(e.duration_minutes || 0);
+    cur.pay += Number(e.gross_pay_cents || 0);
+    byWorker.set(Number(e.staff_id), cur);
+  });
+  const payrollRows = [...byWorker.values()].map((w) => `<tr>
+    <td><span class="who"><span class="emp-code">${esc(w.code)}</span><strong>${esc(w.name)}</strong></span></td>
+    <td class="num">${(w.mins / 60).toFixed(2)}h</td>
+    <td class="num">${cash(w.rate)}</td>
+    <td class="num">${cash(Math.round(w.pay * 0.115))}</td>
+    <td class="num"><strong>${cash(w.pay)}</strong></td>
+    <td class="row-actions"><a class="button sm secondary" href="/api/payroll/payslip/${w.id}/print" target="_blank" rel="noopener">${icon("finance")}${esc(t("timesheets.payslip"))}</a></td>
+  </tr>`).join("");
+
+  const logRows = entries.map((e) => `<tr>
+    <td><span class="who"><span class="emp-code">${esc(e.employee_code || "")}</span><strong>${esc(`${e.first_name || ""} ${e.last_name || ""}`.trim())}</strong></span></td>
+    <td>${esc(formatDay(String(e.clock_in || "").slice(0, 10)))}<span class="micro">${esc(String(e.clock_in || "").slice(11, 16))}${e.clock_out ? ` – ${esc(String(e.clock_out).slice(11, 16))}` : ""}</span></td>
+    <td>${esc(e.clock_in_location || "On-site")}${e.clock_out_location && e.clock_out_location !== e.clock_in_location ? `<span class="micro">Out: ${esc(e.clock_out_location)}</span>` : ""}</td>
+    <td class="num">${e.duration_minutes ? `${(Number(e.duration_minutes) / 60).toFixed(2)}h` : "—"}</td>
+    <td class="num">${cash(e.gross_pay_cents || 0)}</td>
+    <td>${pill(e.status)}</td>
+  </tr>`).join("");
+
+  app.innerHTML = shell(t("nav.timesheets"), `${kpis}${clockCard}
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("wallet")}</span>${esc(t("timesheets.payrollTitle"))}</h2></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th class="num">${esc(t("timesheets.hours"))}</th><th class="num">${esc(t("staff.hourlyRate"))}</th><th class="num">${esc(t("timesheets.estSuper"))}</th><th class="num">${esc(t("timesheets.grossPay"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${payrollRows || `<tr><td colspan="6">${empty("timesheets.none")}</td></tr>`}</tbody></table></div>
+    </section>
+    <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("clock")}</span>${esc(t("timesheets.logTitle"))} <span class="count">${entries.length}</span></h2></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th>${esc(t("roster.date"))}</th><th>${esc(t("safety.location"))}</th><th class="num">${esc(t("timesheets.hours"))}</th><th class="num">${esc(t("timesheets.grossPay"))}</th><th>${esc(t("common.status"))}</th></tr></thead><tbody>${logRows || `<tr><td colspan="6">${empty("timesheets.none")}</td></tr>`}</tbody></table></div>
+    </section>`, headActions);
+
+  app.querySelector("#ts-clock-form").addEventListener("click", async (event) => {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    event.preventDefault();
+    button.disabled = true;
+    try {
+      const location = await detectLocation();
+      const res = await api("/api/clock", {method: "POST", body: JSON.stringify({action: button.value, location})});
+      playSound(button.value === "in" ? "clockIn" : "clockOut");
+      const msg = button.value === "in"
+        ? `${t("roster.clockedIn")} · ${location}`
+        : `${t("roster.clockedOut")} · ${((res.duration_minutes || 0) / 60).toFixed(2)}h`;
+      toast(msg, "good");
+      render();
+    } catch (err) { button.disabled = false; playSound("error"); toast(err.message, "bad"); }
+  });
+}
+
+async function emailsView() {
+  const data = await api("/api/business-emails");
+  const inbox = data.inbox || [];
+  const sent = data.sent || [];
+  const tab = state.emailTab || "sent";
+
+  const openCompose = () => {
+    playSound("tap");
+    openDialog(`<h2>${esc(t("emails.compose"))}</h2>
+      <label class="field">${esc(t("emails.to"))}<input class="input" name="to_address" type="email" required placeholder="client@example.com"></label>
+      <label class="field">${esc(t("emails.subject"))}<input class="input" name="subject" maxlength="200" required></label>
+      <label class="field">${esc(t("notices.message"))}<textarea class="textarea" name="body" maxlength="4000" required></textarea></label>`,
+    async (f) => {
+      await api("/api/business-emails", {method: "POST", body: JSON.stringify({
+        to_address: f.get("to_address"), subject: f.get("subject"), body: f.get("body"),
+      })});
+      playSound("success");
+      toast(t("emails.sentToast"), "good");
+    });
+  };
+
+  const headActions = `<button class="button magic" type="button" id="compose-email-btn">${icon("plus")}<span>${esc(t("emails.compose"))}</span></button>`;
+  const rows = tab === "inbox"
+    ? inbox.map((m, idx) => `<tr class="client-row" data-read-email="inbox|${idx}"><td><strong>${esc(m.name)}</strong><span class="micro">${esc(m.email)}</span></td><td>${esc(String(m.message || "").slice(0, 90))}</td><td>${pill(m.status)}</td><td>${esc(formatDay(String(m.created_at || "").slice(0, 10)))}</td></tr>`).join("")
+    : sent.map((m, idx) => `<tr class="client-row" data-read-email="sent|${idx}"><td><strong>${esc(m.to_address)}</strong></td><td>${esc(m.subject)}<span class="micro">${esc(String(m.body || "").slice(0, 80))}</span></td><td>${pill(m.status)}</td><td>${esc(formatDay(String(m.created_at || "").slice(0, 10)))}</td></tr>`).join("");
+
+  app.innerHTML = shell(t("nav.emails"), `<section class="card table-card">
+    <div class="finance-bar">
+      <div class="chip-row" role="group">
+        <button type="button" class="chip" data-email-tab="sent" aria-pressed="${tab === "sent"}">${esc(t("emails.sentTab"))} <b>${sent.length}</b></button>
+        <button type="button" class="chip" data-email-tab="inbox" aria-pressed="${tab === "inbox"}">${esc(t("emails.inboxTab"))} <b>${inbox.length}</b></button>
+      </div>
+    </div>
+    <div class="table-wrap"><table class="table"><thead><tr><th>${esc(tab === "inbox" ? t("emails.from") : t("emails.to"))}</th><th>${esc(t("emails.subject"))}</th><th>${esc(t("common.status"))}</th><th>${esc(t("roster.date"))}</th></tr></thead><tbody>${rows || `<tr><td colspan="4">${empty("emails.none")}</td></tr>`}</tbody></table></div>
+  </section>`, headActions);
+
+  app.querySelector("#compose-email-btn")?.addEventListener("click", openCompose);
+  app.querySelectorAll("[data-email-tab]").forEach((btn) => btn.addEventListener("click", () => {
+    playSound("tap");
+    state.emailTab = btn.dataset.emailTab;
+    render();
+  }));
+  app.querySelectorAll("[data-read-email]").forEach((row) => row.addEventListener("click", () => {
+    const [src, idx] = row.dataset.readEmail.split("|");
+    const item = (src === "inbox" ? inbox : sent)[Number(idx)];
+    if (!item) return;
+    playSound("tap");
+    const d = document.createElement("dialog");
+    d.className = "sheet-dialog";
+    const heading = src === "inbox" ? `${item.name} (${item.email})` : item.subject;
+    const sub = src === "inbox" ? (item.phone || "") : `To: ${item.to_address}`;
+    const bodyText = src === "inbox" ? item.message : item.body;
+    d.innerHTML = `<div class="stack"><h2>${esc(heading)}</h2><p class="micro">${esc(sub)}</p><div class="email-preview">${esc(bodyText || "")}</div><div class="row-actions"><button class="button secondary" type="button" data-close>${esc(t("common.cancel"))}</button></div></div>`;
+    document.body.appendChild(d);
+    d.querySelector("[data-close]").addEventListener("click", () => { d.close(); d.remove(); });
+    d.showModal();
+  }));
 }
 
 async function notesView() {
@@ -2186,7 +2478,7 @@ async function settingsView() {
   const locales = (state.config.locales || []).map((item) => `<option value="${esc(item.id)}" ${item.id===state.config.locale ? "selected" : ""}>${esc(item.name)}</option>`).join("");
   const zones = (state.config.time_zones || []).map((zone) => `<option value="${esc(zone)}" ${zone===(state.session.user.time_zone || state.config.time_zone) ? "selected" : ""}>${esc(zone)}</option>`).join("");
   app.innerHTML = shell(t("nav.settings"), `<form id="locale-form" class="panel"><h2>${esc(t("settings.locale"))}</h2><label class="field">${esc(t("settings.myLanguage"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.myZone"))}<select class="input" name="time_zone"><option value="">${esc(t("settings.zoneHint"))}</option>${zones}</select></label><p class="micro">${esc(t("settings.zoneHint"))}</p><button class="button" type="submit">${esc(t("settings.save"))}</button><p id="locale-result" role="status"></p></form>
-    <form id="region-form" class="panel"><h2>${esc(t("settings.region"))}</h2><label class="field">${esc(t("settings.locale"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.country"))}<input class="input" name="country" maxlength="2" value="${esc(state.config.country || "")}" required></label><label class="field">${esc(t("settings.currency"))}<input class="input" name="currency" maxlength="3" value="${esc(state.config.currency || "")}" required></label><label class="field">${esc(t("settings.timeZone"))}<select class="input" name="time_zone">${zones}</select></label><label class="field">${esc(t("settings.weekStart"))}<select class="input" name="week_start"><option value="1" ${Number(state.config.week_start)===1 ? "selected" : ""}>${esc(t("settings.monday"))}</option><option value="0" ${Number(state.config.week_start)===0 ? "selected" : ""}>${esc(t("settings.sunday"))}</option></select></label><label class="field">${esc(t("settings.dateStyle"))}<select class="input" name="date_style"><option value="short" ${state.config.date_style==="short" ? "selected" : ""}>${esc(t("settings.styleShort"))}</option><option value="medium" ${state.config.date_style!=="short" && state.config.date_style!=="long" ? "selected" : ""}>${esc(t("settings.styleMedium"))}</option><option value="long" ${state.config.date_style==="long" ? "selected" : ""}>${esc(t("settings.styleLong"))}</option></select></label><label class="field">${esc(t("settings.taxLabel"))}<input class="input" name="tax_label" value="${esc(state.config.tax_label || "")}" required></label><button class="button" type="submit">${esc(t("settings.regionSave"))}</button><p id="region-result" role="status"></p><p class="error" id="region-error" role="alert"></p></form>
+    <form id="region-form" class="panel"><h2>${esc(t("settings.region"))}</h2><div class="row-actions"><button class="button sm secondary" type="button" id="auto-adapt-region">${icon("globe")}<span>${esc(t("settings.autoAdapt"))}</span></button></div><label class="field">${esc(t("settings.locale"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.country"))}<input class="input" name="country" maxlength="2" value="${esc(state.config.country || "")}" required></label><label class="field">${esc(t("settings.currency"))}<input class="input" name="currency" maxlength="3" value="${esc(state.config.currency || "")}" required></label><label class="field">${esc(t("settings.timeZone"))}<select class="input" name="time_zone">${zones}</select></label><label class="field">${esc(t("settings.weekStart"))}<select class="input" name="week_start"><option value="1" ${Number(state.config.week_start)===1 ? "selected" : ""}>${esc(t("settings.monday"))}</option><option value="0" ${Number(state.config.week_start)===0 ? "selected" : ""}>${esc(t("settings.sunday"))}</option></select></label><label class="field">${esc(t("settings.dateStyle"))}<select class="input" name="date_style"><option value="short" ${state.config.date_style==="short" ? "selected" : ""}>${esc(t("settings.styleShort"))}</option><option value="medium" ${state.config.date_style!=="short" && state.config.date_style!=="long" ? "selected" : ""}>${esc(t("settings.styleMedium"))}</option><option value="long" ${state.config.date_style==="long" ? "selected" : ""}>${esc(t("settings.styleLong"))}</option></select></label><label class="field">${esc(t("settings.taxLabel"))}<input class="input" name="tax_label" value="${esc(state.config.tax_label || "")}" required></label><button class="button" type="submit">${esc(t("settings.regionSave"))}</button><p id="region-result" role="status"></p><p class="error" id="region-error" role="alert"></p></form>
     <form id="policy-form" class="panel"><p>${esc(health.mailer_configured ? t("settings.mailOn") : t("settings.mailOff"))} ${esc(health.payments_enabled ? t("settings.payOn") : t("settings.payOff"))} ${esc(t("settings.cardNote"))}</p>
     <label class="field"><span>${esc(t("settings.public"))}</span><input type="checkbox" name="public_enabled" ${policy.public_enabled ? "checked" : ""}></label>
     <label class="field">${esc(t("settings.window"))}<input class="input" name="cancel_window_hours" type="number" min="0" max="1440" value="${esc(policy.cancel_window_hours)}" required></label>
@@ -2220,6 +2512,22 @@ async function settingsView() {
     const data = new FormData(event.target);
     await chooseLocale(String(data.get("locale") || "en"), String(data.get("time_zone") || ""));
     document.querySelector("#locale-result").textContent = t("settings.saved");
+  });
+  app.querySelector("#auto-adapt-region")?.addEventListener("click", () => {
+    playSound("tap");
+    const rf = app.querySelector("#region-form");
+    if (!rf) return;
+    const tz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (_) { return ""; } })();
+    const lang = (navigator.language || "en-AU");
+    const cc = (lang.split("-")[1] || "AU").toUpperCase().slice(0, 2);
+    const CURRENCY = {AU: "AUD", NZ: "NZD", US: "USD", CA: "CAD", GB: "GBP", IE: "EUR", DE: "EUR", FR: "EUR", ES: "EUR", IT: "EUR", NL: "EUR", PT: "EUR", AT: "EUR", BE: "EUR", BR: "BRL", MX: "MXN", SG: "SGD", CN: "CNY", HK: "HKD", JP: "JPY", IN: "INR", ZA: "ZAR", CH: "CHF", AE: "AED"};
+    const TAX = {AU: "GST", NZ: "GST", SG: "GST", GB: "VAT", IE: "VAT", DE: "MwSt.", FR: "TVA", ES: "IVA", PT: "IVA", BR: "ICMS", CA: "GST/HST", US: "Sales tax", JP: "CT", IN: "GST", ZA: "VAT", AE: "VAT"};
+    rf.country.value = /^[A-Z]{2}$/.test(cc) ? cc : "AU";
+    rf.currency.value = CURRENCY[rf.country.value] || "USD";
+    rf.tax_label.value = TAX[rf.country.value] || "Tax";
+    rf.week_start.value = rf.country.value === "US" ? "0" : "1";
+    if (tz && [...rf.time_zone.options].some((o) => o.value === tz)) rf.time_zone.value = tz;
+    toast(`${rf.country.value} · ${rf.currency.value} · ${rf.tax_label.value}`, "good");
   });
   app.querySelector("#region-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -2289,6 +2597,11 @@ document.addEventListener("keydown", (event) => { if (event.key === "Escape" && 
 document.querySelector("#notify").addEventListener("click", () => go(state.notify?.view || "messages"));
 document.querySelector("#theme-toggle").addEventListener("click", () => { playSound("tap"); setTheme(isLight() ? "dark" : "light"); });
 document.querySelector("#sound-toggle")?.addEventListener("click", () => { setSoundEnabled(!soundEnabled()); paintChrome(); });
+document.querySelector(".topbar .brand")?.addEventListener("click", (event) => {
+  if (!state.session) return;
+  event.preventDefault();
+  go(isManager() ? "brand" : "home");
+});
 document.querySelector("#open-palette").addEventListener("click", () => palette.open());
 document.querySelector("#locale-select").addEventListener("change", (event) => {
   chooseLocale(event.target.value, state.session?.user?.time_zone || "");

@@ -467,6 +467,11 @@ ADDED_COLUMNS = (
     ("sessions", "mfa_challenge", "TEXT NOT NULL DEFAULT ''"),
     ("sessions", "user_agent", "TEXT NOT NULL DEFAULT ''"),
     ("sessions", "ip_address", "TEXT NOT NULL DEFAULT ''"),
+    ("time_entries", "clock_in_location", "TEXT NOT NULL DEFAULT ''"),
+    ("time_entries", "clock_out_location", "TEXT NOT NULL DEFAULT ''"),
+    ("time_entries", "duration_minutes", "INTEGER NOT NULL DEFAULT 0"),
+    ("time_entries", "hourly_rate_cents", "INTEGER NOT NULL DEFAULT 0"),
+    ("time_entries", "gross_pay_cents", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 
