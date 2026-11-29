@@ -15,6 +15,8 @@ sys.path.insert(0, str(ROOT))
 from app.security import new_mfa_secret, totp  # noqa: E402
 from app.seed import add_user  # noqa: E402
 
+from pg_helper import postgres_schema  # noqa: E402
+
 
 @pytest.fixture
 def make_client(tmp_path_factory, monkeypatch):
@@ -34,13 +36,17 @@ def make_client(tmp_path_factory, monkeypatch):
             "KIT_PAYMENTS_ENABLED", "KIT_PAYMENT_MODE", "KIT_PAYMENT_LINK", "KIT_PAYMENT_INSTRUCTIONS", "KIT_STRIPE_PAYMENT_LINK",
         ):
             monkeypatch.delenv(name, raising=False)
+        sqlite_only = env.pop("_sqlite", False)
         for key, value in env.items():
             monkeypatch.setenv(key, value)
+        stack = ExitStack()
+        target = "" if sqlite_only else postgres_schema(stack)
+        if target:
+            monkeypatch.setenv("KIT_DATABASE_URL", target)
         from app.main import create_app
         import app.config as config
         importlib.reload(config)
         app = create_app()
-        stack = ExitStack()
         client = stack.enter_context(TestClient(app))
         stacks.append(stack)
         return client
@@ -112,7 +118,7 @@ def build_world(client):
 
 
 def test_health_and_public_config_hide_secrets(make_client):
-    client = make_client()
+    client = make_client(_sqlite=True)  # asserts the SQLite health shape
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["database"] == "sqlite"

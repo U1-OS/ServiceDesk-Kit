@@ -121,8 +121,8 @@ function paintChrome() {
   const trigger = document.querySelector("#open-palette");
   const signed = Boolean(state.session);
   trigger.hidden = !signed;
-  trigger.innerHTML = `${icon("search")}<span class="label-text">${esc(t("palette.open"))}</span><kbd>${mac ? "⌘K" : "Ctrl K"}</kbd>`;
-  trigger.setAttribute("aria-label", t("palette.open"));
+  trigger.innerHTML = `${icon("search")}<span class="label-text">${esc(t("palette.open"))}</span><kbd aria-hidden="true">${mac ? "⌘K" : "Ctrl K"}</kbd>`;
+  trigger.removeAttribute("aria-label");
   const signOut = document.querySelector("#sign-out");
   signOut.innerHTML = `${icon("logout")}<span>${esc(t("auth.signOut"))}</span>`;
   document.querySelector("#account-theme").innerHTML = `${icon(light ? "moon" : "sun")}<span>${esc(toggleLabel)}</span>`;
@@ -133,8 +133,8 @@ function paintChrome() {
   const name = [me.first_name, me.last_name].filter(Boolean).join(" ") || me.email || "";
   const avatar = (size = "") => `<span class="avatar ${size}" data-tone="${(Number(me.id) || 0) % 6}">${esc(initials(me.first_name || me.email, me.last_name))}</span>`;
   const button = document.querySelector("#account-button");
-  button.innerHTML = avatar();
-  button.setAttribute("aria-label", `${t("nav.profile")}: ${name}`);
+  button.innerHTML = `<span aria-hidden="true">${avatar()}</span><span class="visually-hidden">${esc(`${t("nav.profile")}: ${name}`)}</span>`;
+  button.removeAttribute("aria-label");
   document.querySelector("#account-head").innerHTML = `${avatar("lg")}<span><b>${esc(name)}</b><small>${esc(me.email || "")}</small><em>${esc(me.role === "family" ? label("family") : t("role." + me.role))}</em></span>`;
   paintNotify();
 }
@@ -847,7 +847,7 @@ function upNextPanel(times, enrolments, cls = "") {
   });
   const rows = [...times].filter((slot) => slot.starts_at).sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at))).slice(0, 5).map((slot, index) => {
     const booked = Math.max(0, (Number(slot.capacity) || 0) - (Number(slot.remaining) || 0));
-    return `<li class="tl-item ${index === 0 ? "next" : ""}"><time datetime="${esc(slot.starts_at)}"><b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}))}</b><small>${esc(fmt(slot, {weekday: "short", day: "numeric"}))}</small></time><span class="tl-dot" aria-hidden="true"></span><div class="tl-body"><b>${esc(slot.title)}</b><span class="micro">${esc(t("home.booked", {count: booked}))} · ${esc(t("booking.openCount", {count: slot.remaining}))}</span></div>${avatarStack(byClass[slot.class_id] || [], esc)}</li>`;
+    return `<li class="tl-item ${index === 0 ? "next" : ""}"><time datetime="${esc(slot.starts_at)}"><b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}))}</b><small>${esc(fmt(slot, {weekday: "short", day: "numeric"}))}</small></time><span class="tl-dot" aria-hidden="true"></span><div class="tl-body"><b>${esc(slot.title)}</b><span class="micro">${esc(t("home.booked", {count: booked}))} · ${slot.full ? `<span class="full-tag">${esc(t("home.fullSession"))}</span>` : esc(t("booking.openCount", {count: slot.remaining}))}</span></div>${avatarStack(byClass[slot.class_id] || [], esc)}</li>`;
   }).join("");
   return `<section class="card b-next ${cls}" aria-labelledby="next-title"><div class="card-head"><h2 id="next-title"><span class="card-icon">${icon("clock")}</span>${esc(t("home.upNext"))}</h2><button class="button ghost" type="button" data-view="schedule">${esc(t("nav.schedule"))}${icon("arrow")}</button></div>${rows ? `<ol class="timeline">${rows}</ol>` : empty("booking.none")}</section>`;
 }
@@ -860,7 +860,7 @@ async function homeView() {
   const me = state.session.user;
   const [data, open, enrolled] = await Promise.all([
     api("/api/dashboard"),
-    api("/api/open-times").catch(() => ({times: []})),
+    api("/api/open-times?include_full=true").catch(() => ({times: []})),
     api("/api/enrolments").catch(() => ({enrolments: []})),
   ]);
   noteMetrics(data.metrics);
@@ -1287,9 +1287,18 @@ async function businessPanels() {
   <section class="panel" id="xero-panel"><h2>Xero</h2><p>${esc(xero.enabled ? (xero.connected ? t("xero.connected", {org: xero.tenant_name}) : (xero.credentials ? t("xero.ready") : t("xero.needsKeys"))) : t("xero.off"))}</p>
     ${xero.enabled ? `<p class="micro">${esc(t("xero.pending", {count: xero.pending}))} ${esc(t("xero.drafts"))}</p>` : `<p class="micro">${esc(t("xero.howTo"))}</p>`}
     <div class="row-actions">${xero.enabled && xero.credentials && !xero.connected && isOwner() ? `<button class="button" type="button" id="xero-connect">${esc(t("xero.connect"))}</button>` : ""}${xero.connected ? `<button class="button" type="button" id="xero-sync">${esc(t("xero.sync"))}</button><button class="button ghost" type="button" id="xero-disconnect">${esc(t("xero.disconnect"))}</button>` : ""}</div><p id="xero-result" role="status"></p></section>
-  ${isOwner() ? `<section class="panel" id="export-panel"><h2>${esc(t("export.title"))}</h2><p>${esc(t("export.body"))}</p><div class="row-actions"><a class="button" href="/api/export/csv" download>${esc(t("export.csv"))}</a><a class="button secondary" href="/api/export/database" download>${esc(t("export.database"))}</a></div><p class="micro">${esc(t("export.note"))}</p></section>` : ""}
+  ${isOwner() ? `<section class="panel" id="export-panel"><h2>${esc(t("export.title"))}</h2><p>${esc(t("export.body"))}</p><div class="row-actions"><a class="button" href="/api/export/csv" download>${esc(t("export.csv"))}</a><a class="button secondary" href="/api/export/database" download>${esc(t("export.database"))}</a></div><p class="micro">${esc(t("export.note"))}</p><p class="micro backup-status" id="backup-status" role="status"></p></section>` : ""}
   ${calendarPanel()}`;
   (section.querySelector(".view-body") || section).insertAdjacentHTML("beforeend", html);
+  if (isOwner()) {
+    api("/api/backups").then((info) => {
+      const spot = app.querySelector("#backup-status");
+      if (!spot) return;
+      spot.textContent = info.latest
+        ? t("backup.last", {when: new Intl.DateTimeFormat(i18n.locale(), {dateStyle: "medium", timeStyle: "short"}).format(new Date(info.latest.created_at)), count: info.count})
+        : t("backup.none");
+    }).catch(() => {});
+  }
   bindCalendarPanel();
   app.querySelector("#tax-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1451,12 +1460,26 @@ document.querySelector("#locale-select").addEventListener("change", (event) => {
 });
 
 
-const config = await api("/api/public-config");
+let config;
+try {
+  config = await api("/api/public-config");
+  try { localStorage.setItem("kit-config", JSON.stringify(config)); } catch (_) { /* private mode */ }
+} catch (error) {
+  // Offline or the server is restarting: open the last copy of the shell instead of a blank page.
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem("kit-config") || "null"); } catch (_) { saved = null; }
+  if (!saved) {
+    document.querySelector("#app").innerHTML = `<section class="panel offline-panel" role="alert"><h1>${esc(navigator.onLine === false ? "You're offline" : "Can't reach the portal")}</h1><p>${esc("Check your connection, then reload this page.")}</p><button class="button" type="button" id="offline-reload">${esc("Reload")}</button></section>`;
+    document.querySelector("#offline-reload").addEventListener("click", () => location.reload());
+    throw error;
+  }
+  config = saved;
+}
 state.config = config;
 await i18n.load(config.locale || "en");
 applyBrand();
 fillLocales();
-if (config.demo) state.demo = await api("/api/demo");
+if (config.demo) state.demo = await api("/api/demo").catch(() => null);
 if (config.needs_setup) state.view = "setup";
 
 /* ---------- Refunds & returns ---------- */
@@ -1637,10 +1660,34 @@ if (guest.route()) {
 } else {
   // Pick up a session that a Google/Apple redirect, an email link or a reload left behind.
   try {
-    const me = await api("/api/me");
+    const me = await api("/api/session");
+    if (!me.signed_in) throw new Error("signed out");
+    delete me.signed_in;
     state.session = me;
     if (me.user?.locale && me.user.locale !== i18n.locale()) await i18n.load(me.user.locale);
     if (location.hash === "#security") state.view = "settings";
   } catch (_) { state.session = null; }
   render();
+}
+
+/* ---------- Installable app and offline shell ---------- */
+function paintConnection() {
+  let bar = document.querySelector("#offline-bar");
+  if (navigator.onLine !== false) { bar?.remove(); document.body.classList.remove("is-offline"); return; }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "offline-bar";
+    bar.className = "offline-bar";
+    bar.setAttribute("role", "status");
+    document.body.prepend(bar);
+  }
+  bar.textContent = t("state.offlineBar");
+  document.body.classList.add("is-offline");
+}
+window.addEventListener("online", paintConnection);
+window.addEventListener("offline", paintConnection);
+paintConnection();
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  const registerWorker = () => navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+  if (document.readyState === "complete") registerWorker(); else window.addEventListener("load", registerWorker, { once: true });
 }

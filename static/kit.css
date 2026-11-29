@@ -750,7 +750,8 @@ dialog.demo-dialog[open] { animation: pop-in 320ms var(--ease-spring) both; }
 }
 @media (min-width: 860px) and (max-width: 1180px) {
   .search-trigger { width: 40px; min-width: 0; padding: 0; justify-content: center; margin-inline-start: auto; }
-  .search-trigger .label-text, .search-trigger kbd { display: none; }
+  .search-trigger kbd { display: none; }
+  .search-trigger .label-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .orb { left: calc(50% + 40px); }
   .pv-body { grid-template-columns: 160px minmax(0, 1fr); }
@@ -770,7 +771,8 @@ dialog.demo-dialog[open] { animation: pop-in 320ms var(--ease-spring) both; }
   .brand { min-width: 0; flex: 1; font-size: .9375rem; }
   .brand span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .search-trigger { width: 40px; min-width: 0; padding: 0; margin: 0; justify-content: center; flex: none; }
-  .search-trigger .label-text, .search-trigger kbd { display: none; }
+  .search-trigger kbd { display: none; }
+  .search-trigger .label-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   body:not([data-role="public"]) .locale-picker, body:not([data-role="public"]) #theme-toggle { display: none; }
   .locale-picker select { max-width: 7.5rem; }
   .account-menu { position: fixed; inset: 64px 12px auto auto; width: min(300px, calc(100vw - 24px)); }
@@ -1289,3 +1291,12 @@ form.panel > h2 { margin-bottom: 0; }
   .setup-set.two > .field { grid-column: 1 / -1; }
   .setup-actions .button { width: 100%; }
 }
+
+/* ---------- Layout stability: keep the footer from jumping while the first view renders ---------- */
+#app.portal { min-height: calc(100vh - 64px); min-height: calc(100dvh - 64px); }
+.full-tag { color: var(--amber, #f5b74a); font-weight: 650; }
+
+/* ---------- Offline ---------- */
+.offline-bar { position: fixed; inset-inline: 0; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 90; width: max-content; max-width: calc(100% - 24px); margin-inline: auto; padding: 10px 16px; border-radius: 999px; background: #f4f5fb; color: #0a0b16; font: 600 var(--text-sm, 14px)/1.3 var(--font, system-ui); box-shadow: 0 10px 30px rgb(0 0 0 / .35); }
+body:not([data-role="public"]) .offline-bar { bottom: calc(84px + env(safe-area-inset-bottom)); }
+.offline-panel { max-width: 520px; margin: 12vh auto 0; text-align: center; }

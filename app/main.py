@@ -26,6 +26,8 @@ from . import calendar_feed
 from . import demand
 from . import guest_routes
 from . import onboarding
+from . import hardening
+from . import backup as backup_service
 from . import documents
 from . import pages
 from . import exporter
@@ -50,7 +52,7 @@ COMMON_ZONES = (
     "America/Sao_Paulo", "America/Mexico_City", "America/Toronto",
     "Asia/Shanghai", "Asia/Singapore", "Asia/Tokyo", "Asia/Kolkata",
 )
-from .seed import demo_directory, seed_if_empty
+from .seed import demo_directory, seed_if_empty, seed_money
 from .xero import XeroError, XeroIntegration, XeroNotConfigured
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -478,7 +480,8 @@ def create_app():
     async def lifespan(app: FastAPI):
         app.state.db.init()
         if app.state.settings.demo:
-            seed_if_empty(app.state.db, app.state.settings)
+            if seed_if_empty(app.state.db, app.state.settings):
+                app.state.seed_money()
         task = None
         if app.state.settings.outbound_interval_seconds > 0:
             task = asyncio.create_task(outbound_loop(app.state.settings.outbound_interval_seconds))
@@ -782,6 +785,15 @@ def create_app():
         response = JSONResponse({"ok": True})
         response.delete_cookie("portal_session", path="/")
         return response
+
+    @app.get("/api/session")
+    def current_session(request: Request):
+        """Like /api/me, but a signed-out visitor gets a calm 200 instead of a 401 in the console."""
+        try:
+            user = session_user(request)
+        except HTTPException:
+            return {"signed_in": False}
+        return {"signed_in": True, **me(user)}
 
     @app.get("/api/me")
     def me(user: dict = Depends(session_user)):
@@ -1142,6 +1154,29 @@ def create_app():
     def business_today(conn):
         zone = booking_service.zone_for(region_settings(conn)["time_zone"])
         return datetime.now(zone).date()
+
+    def demo_money() -> None:
+        def issue(conn, family_id, lines, on):
+            owner_id = conn.execute("SELECT id FROM users WHERE role='owner' ORDER BY id LIMIT 1").fetchone()["id"]
+            created = invoicing.create_invoice(conn, family_id=family_id, lines=lines, notes="", kind="invoice", booking_id=None,
+                                               actor_id=owner_id, cfg=tax_cfg(conn))
+            invoicing.approve(conn, created["id"], actor_id=owner_id, cfg=tax_cfg(conn),
+                              seller={"business_name": brand(conn)["business_name"]}, today=on)
+            conn.execute("UPDATE invoices SET created_at=?, approved_at=? WHERE id=?", (f"{on.isoformat()}T09:00:00Z", f"{on.isoformat()}T09:05:00Z", created["id"]))
+            return created["id"]
+
+        def pay(conn, invoice_id, cents, method, on):
+            owner_id = conn.execute("SELECT id FROM users WHERE role='owner' ORDER BY id LIMIT 1").fetchone()["id"]
+            if cents is None:
+                cents = int(conn.execute("SELECT amount_cents FROM invoices WHERE id=?", (invoice_id,)).fetchone()["amount_cents"])
+            invoicing.record_payment(conn, invoice_id, amount_cents=cents, method=method, kind="payment", reference="",
+                                     received_on=on.isoformat(), actor_id=owner_id, cfg=tax_cfg(conn), today=on)
+
+        with database.session() as conn:
+            today = business_today(conn)
+        seed_money(database, settings, today=today, issue=issue, pay=pay)
+
+    app.state.seed_money = demo_money
 
     def brand(conn) -> dict:
         stored = stored_settings(conn)
@@ -1553,6 +1588,14 @@ def create_app():
             audit(conn, user["id"], "export_csv", "portal", None)
         name = f"portal-export-{datetime.now(timezone.utc).strftime('%Y%m%d')}.zip"
         return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/api/backups")
+    def backups_status(user: dict = Depends(session_user)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        rows = backup_service.list_backups(settings)
+        return {"latest": rows[0] if rows else None, "count": len(rows), "keep": backup_service.keep_count(),
+                "backend": database.backend}
 
     @app.get("/api/export/database")
     def export_database(user: dict = Depends(session_user)):
@@ -2399,10 +2442,12 @@ def create_app():
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
-    @app.get("/")
-    @app.get("/manage")
-    @app.get("/claim")
+    hardening.install(app, settings=settings, document_script=documents.SCRIPT, database=database, stored_settings=stored_settings)
+
+    @app.api_route("/", methods=["GET", "HEAD"])
+    @app.api_route("/manage", methods=["GET", "HEAD"])
+    @app.api_route("/claim", methods=["GET", "HEAD"])
     def home():
-        return FileResponse(ROOT / "static" / "index.html")
+        return HTMLResponse(app.state.render_index(), headers={"Cache-Control": "no-cache"})
 
     return app

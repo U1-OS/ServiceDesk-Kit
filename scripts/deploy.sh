@@ -7,6 +7,10 @@ case "$target" in
   local)
     docker compose up --build
     ;;
+  production)
+    shift
+    exec ./scripts/go-live.sh "$@"
+    ;;
   fly)
     if ! command -v fly >/dev/null 2>&1; then
       echo "Install the flyctl CLI, edit fly.toml, set secrets, then re-run." >&2
@@ -20,7 +24,7 @@ case "$target" in
     echo "Do not put those values in git."
     ;;
   *)
-    echo "Usage: ./scripts/deploy.sh local|fly|render" >&2
+    echo "Usage: ./scripts/deploy.sh local|production <domain> [email]|fly|render" >&2
     exit 1
     ;;
 esac

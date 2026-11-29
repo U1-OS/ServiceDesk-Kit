@@ -1,0 +1,8 @@
+{
+	email {$KIT_ACME_EMAIL}
+}
+
+{$KIT_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy portal:8000
+}

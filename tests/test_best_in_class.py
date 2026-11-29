@@ -178,7 +178,7 @@ def test_no_show_fee_and_deposit_count_towards_it(make_client):
 # ---------- export ----------
 
 def test_owner_export_csv_zip_and_sqlite_copy(make_client):
-    client = make_client()
+    client = make_client(_sqlite=True)  # checks the SQLite file copy
     world = build_world(client)
     login(client, "manager@example.test", "ManagerPortal!26", world["manager_secret"])
     assert client.get("/api/export/csv").status_code == 403

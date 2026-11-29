@@ -155,7 +155,9 @@ def register(app, *, settings, database, management, stored_settings, save_setti
             "business": {
                 "business_name": stored.get("business_name") or settings.business_name,
                 "tagline": stored.get("tagline") or settings.tagline,
-                "contact_email": stored.get("contact_email", ""),
+                # Prefilled with the owner's sign-in email until the business saves its own.
+                "contact_email": stored.get("contact_email") or (conn.execute(
+                    "SELECT email FROM users WHERE role='owner' AND active=1 ORDER BY id LIMIT 1").fetchone() or {}).get("email", ""),
                 "contact_phone": stored.get("contact_phone", ""),
                 "contact_address": stored.get("contact_address", ""),
                 "website": stored.get("contact_website", ""),

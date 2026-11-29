@@ -168,30 +168,6 @@ CREATE TABLE IF NOT EXISTS waitlist (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_waitlist_class ON waitlist(class_id, status);
-CREATE TABLE IF NOT EXISTS visit_waitlist (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  class_id INTEGER NOT NULL REFERENCES classes(id),
-  occurrence_date TEXT NOT NULL,
-  participant_id INTEGER REFERENCES participants(id),
-  family_id INTEGER REFERENCES users(id),
-  guest_name TEXT NOT NULL DEFAULT '',
-  guest_email TEXT NOT NULL DEFAULT '',
-  guest_phone TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL CHECK (status IN ('waiting','offered','booked','expired','withdrawn','missed')),
-  offer_token_hash TEXT NOT NULL DEFAULT '',
-  leave_token_hash TEXT NOT NULL DEFAULT '',
-  offered_at TEXT,
-  offer_expires_at TEXT,
-  booking_id INTEGER REFERENCES bookings(id),
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_visit_waitlist_slot ON visit_waitlist(class_id, occurrence_date, status);
-CREATE INDEX IF NOT EXISTS idx_visit_waitlist_offer ON visit_waitlist(offer_token_hash);
-CREATE TABLE IF NOT EXISTS closed_days (
-  day TEXT PRIMARY KEY,
-  note TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS enquiries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -231,6 +207,30 @@ CREATE INDEX IF NOT EXISTS idx_bookings_slot ON bookings(class_id, occurrence_da
 CREATE INDEX IF NOT EXISTS idx_bookings_family ON bookings(family_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_guest_booking ON bookings(class_id, occurrence_date, guest_email) WHERE status='booked' AND guest_email<>'';
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_participant_booking ON bookings(class_id, occurrence_date, participant_id) WHERE status='booked' AND participant_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS visit_waitlist (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id INTEGER NOT NULL REFERENCES classes(id),
+  occurrence_date TEXT NOT NULL,
+  participant_id INTEGER REFERENCES participants(id),
+  family_id INTEGER REFERENCES users(id),
+  guest_name TEXT NOT NULL DEFAULT '',
+  guest_email TEXT NOT NULL DEFAULT '',
+  guest_phone TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK (status IN ('waiting','offered','booked','expired','withdrawn','missed')),
+  offer_token_hash TEXT NOT NULL DEFAULT '',
+  leave_token_hash TEXT NOT NULL DEFAULT '',
+  offered_at TEXT,
+  offer_expires_at TEXT,
+  booking_id INTEGER REFERENCES bookings(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_visit_waitlist_slot ON visit_waitlist(class_id, occurrence_date, status);
+CREATE INDEX IF NOT EXISTS idx_visit_waitlist_offer ON visit_waitlist(offer_token_hash);
+CREATE TABLE IF NOT EXISTS closed_days (
+  day TEXT PRIMARY KEY,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS outbound_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   channel TEXT NOT NULL CHECK (channel IN ('email','sms')),
