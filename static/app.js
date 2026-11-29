@@ -2,6 +2,7 @@ import { createI18n } from "./i18n.js";
 import { icon, emptyArt, sparkline, areaChart, skeleton, createPalette, initials, avatarStack, confetti } from "./ui.js";
 import { createDemand } from "./demand.js";
 import { createAuth } from "./auth.js";
+import { createGuest } from "./guest.js";
 
 const state = {config: null, session: null, view: "home"};
 const i18n = createI18n();
@@ -49,9 +50,22 @@ function weekOrder() {
 
 async function api(path, options = {}) {
   const headers = {"Accept": "application/json", ...(options.body ? {"Content-Type": "application/json"} : {}), ...(state.session?.csrf_token ? {"X-CSRF-Token": state.session.csrf_token} : {})};
-  const response = await fetch(path, {...options, headers, credentials: "same-origin"});
+  let response;
+  try {
+    response = await fetch(path, {...options, headers, credentials: "same-origin"});
+  } catch (_) {
+    const offline = new Error(navigator.onLine === false ? t("state.offline") : t("state.network"));
+    offline.status = 0;
+    throw offline;
+  }
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.detail || "Request failed");
+  if (!response.ok) {
+    // FastAPI sends a list for form mistakes; show the first one in plain words instead of [object Object].
+    const detail = Array.isArray(body.detail) ? (body.detail[0]?.msg || "").replace(/^Value error, /, "") : body.detail;
+    const error = new Error(detail || (response.status === 429 ? t("state.slowDown") : t("state.errorBody")));
+    error.status = response.status;
+    throw error;
+  }
   return body;
 }
 
@@ -241,6 +255,8 @@ function demoDialog() {
     <p class="demo-pass">${icon("key")}<span>${esc(t("auth.sharedPassword"))}</span> <code>${esc(demo.password)}</code></p></div></dialog>`;
 }
 
+const guest = createGuest({api, esc, t, icon, confetti, app, pill, empty, toast: (...args) => toast(...args), isManager: () => isManager(),
+  render: () => render(), locale: () => i18n.locale(), zone: () => activeZone()});
 const auth = createAuth({t, esc, icon, api, state, app, floatField, render: () => render(), signOut: () => signOut(), locale: () => i18n.locale()});
 
 function loginView(error = "") {
@@ -380,7 +396,7 @@ async function loadPublicBooking() {
   const copy = box.querySelector("#public-booking-copy");
   const body = box.querySelector("#booking-body");
   try {
-    const data = await api("/api/public/open-times");
+    const data = await api("/api/public/open-times?include_full=true");
     const policy = data.policy || {};
     const deposit = policy.payments_enabled && policy.deposit_cents ? t("booking.deposit", {amount: money(policy.deposit_cents)}) : "";
     if (!policy.public_enabled) {
@@ -450,7 +466,7 @@ async function loadPublicBooking() {
     const paintSummary = () => {
       const slot = pickedSlot();
       form.querySelector("#summary-body").innerHTML = slot
-        ? `<p class="summary-when">${esc(fmt(slot, {weekday: "short", day: "numeric", month: "short"}))}<b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</b></p><p class="summary-what">${esc(slot.title)}</p><p class="summary-left">${esc(t("booking.openCount", {count: slot.remaining}))}</p>`
+        ? `<p class="summary-when">${esc(fmt(slot, {weekday: "short", day: "numeric", month: "short"}))}<b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</b></p><p class="summary-what">${esc(slot.title)}</p><p class="summary-left">${esc(slot.full ? t("booking.fullNote", {minutes: policy.waitlist_claim_minutes || 120}) : t("booking.openCount", {count: slot.remaining}))}</p>`
         : `<p class="summary-empty">${esc(t("booking.nothingPicked"))}</p>`;
     };
     const paintTimes = (date) => {
@@ -458,7 +474,8 @@ async function loadPublicBooking() {
       grid.innerHTML = day.slots.map((slot) => {
         const key = `${slot.class_id}|${slot.occurrence_date}`;
         const used = slot.capacity ? Math.max(0, Math.min(1, (slot.capacity - slot.remaining) / slot.capacity)) : 0;
-        return `<button type="button" class="time-chip" data-slot="${esc(key)}" aria-pressed="${key === picked}" aria-label="${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}"><b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</b><span class="chip-title">${esc(slot.title)}</span><span class="seats"><i style="--fill:${used.toFixed(2)}"></i>${esc(t("booking.openCount", {count: slot.remaining}))}</span></button>`;
+        const seats = slot.full ? t("booking.fullJoin") : t("booking.openCount", {count: slot.remaining});
+        return `<button type="button" class="time-chip${slot.full ? " is-full" : ""}" data-slot="${esc(key)}" aria-pressed="${key === picked}"><b>${esc(fmt(slot, {hour: "numeric", minute: "2-digit"}) || slot.start_time || "")}</b><span class="chip-title">${esc(slot.title)}</span><span class="seats"><i style="--fill:${used.toFixed(2)}"></i>${esc(seats)}</span></button>`;
       }).join("");
       grid.querySelectorAll(".time-chip").forEach((chip) => chip.addEventListener("click", () => {
         picked = chip.dataset.slot;
@@ -483,7 +500,7 @@ async function loadPublicBooking() {
         if (n === step) item.setAttribute("aria-current", "step"); else item.removeAttribute("aria-current");
       });
       form.querySelector("#booker-back").hidden = step === 1;
-      form.querySelector("#booker-next span").textContent = step === 3 ? t("booking.book") : t("booking.next");
+      form.querySelector("#booker-next span").textContent = step === 3 ? (pickedSlot()?.full ? t("booking.joinWaitlist") : t("booking.book")) : t("booking.next");
       if (step === 3) {
         const slot = pickedSlot();
         const fields = new FormData(form);
@@ -513,16 +530,18 @@ async function loadPublicBooking() {
       const [classId, occurrence] = String(fields.get("slot") || "").split("|");
       const next = form.querySelector("#booker-next");
       next.disabled = true;
+      const joining = Boolean(pickedSlot()?.full);
       try {
-        const result = await api("/api/public/bookings", {method:"POST", body: JSON.stringify({class_id: Number(classId), occurrence_date: occurrence, name: fields.get("name"), email: fields.get("email"), phone: fields.get("phone") || ""})});
-        const message = t("booking.booked", {code: result.cancel_token, delivery: result.delivery || ""});
+        const result = await api(joining ? "/api/public/waitlist" : "/api/public/bookings", {method:"POST", body: JSON.stringify({class_id: Number(classId), occurrence_date: occurrence, name: fields.get("name"), email: fields.get("email"), phone: fields.get("phone") || ""})});
+        const message = joining ? t("booking.waitJoined", {position: result.position, minutes: result.claim_minutes}) : t("booking.bookedLink", {delivery: result.delivery || ""});
+        const manage = joining ? "" : (result.manage_url || `/manage#${encodeURIComponent(result.cancel_token)}`);
         form.querySelector("#booking-result").textContent = message;
         form.dataset.step = "done";
         form.querySelectorAll(".stepper li").forEach((item) => { item.dataset.state = "done"; item.removeAttribute("aria-current"); });
         form.querySelectorAll(".step").forEach((panel) => { panel.hidden = true; });
         const success = form.querySelector("#booking-success");
         success.hidden = false;
-        success.innerHTML = `<div class="success-mark">${icon("check", 3)}${confetti()}</div><h3>${esc(t("booking.successTitle"))}</h3><p>${esc(message)}</p><button class="button rim" type="button" id="book-another">${esc(t("booking.another"))}</button>`;
+        success.innerHTML = `<div class="success-mark">${icon(joining ? "clock" : "check", 3)}${joining ? "" : confetti()}</div><h3>${esc(joining ? t("booking.waitTitle") : t("booking.successTitle"))}</h3><p>${esc(message)}</p><div class="row-actions">${manage ? `<a class="button magic" href="${esc(manage)}">${esc(t("guest.manageLink"))}</a>` : ""}<button class="button rim" type="button" id="book-another">${esc(t("booking.another"))}</button></div>`;
         success.querySelector("#book-another").addEventListener("click", () => loadPublicBooking());
         success.scrollIntoView({block: "center", behavior: "smooth"});
       } catch (err) {
@@ -530,9 +549,11 @@ async function loadPublicBooking() {
         errorBox.textContent = err.message;
       }
     });
-    picked = `${days[0].slots[0].class_id}|${days[0].slots[0].occurrence_date}`;
+    const firstOpen = times.find((slot) => !slot.full) || times[0];
+    picked = `${firstOpen.class_id}|${firstOpen.occurrence_date}`;
     form.querySelector("#slot-input").value = picked;
-    paintTimes(days[0].date);
+    form.querySelectorAll(".day").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.day === firstOpen.occurrence_date)));
+    paintTimes(firstOpen.occurrence_date);
     paintSummary();
     showStep(1);
   } catch (err) {
@@ -836,9 +857,9 @@ async function scheduleView() {
 
 async function enrolmentView() {
   const family = state.session.user.role === "family";
-  const [people, classes, enrolments, waiting, dated, openTimes] = await Promise.all([api("/api/participants"), api("/api/classes"), api("/api/enrolments"), api("/api/waitlist"), api("/api/bookings"), api("/api/open-times")]);
+  const [people, classes, enrolments, waiting, dated, openTimes] = await Promise.all([api("/api/participants"), api("/api/classes"), api("/api/enrolments"), api("/api/waitlist"), api("/api/bookings"), api(`/api/open-times${family ? "?include_full=true" : ""}`)]);
   const visitRows = dated.bookings.map((row) => `<article class="slot"><div><strong>${esc(row.first_name || row.guest_name)} ${esc(row.last_name || "")}</strong><p>${esc(row.title)} · ${esc(formatWhen(row))}</p>${pill(row.status)}</div><div class="row-actions">${row.status==="booked" ? `<button class="button secondary" type="button" data-cancel-booking="${row.id}">${esc(t("booking.cancel"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="no_show") ? `<button class="button" type="button" data-attend="${row.id}">${esc(t("booking.attended"))}</button>` : ""}${!family && (row.status==="booked" || row.status==="attended") ? `<button class="button danger" type="button" data-noshow="${row.id}">${esc(t("booking.noShow"))}</button>` : ""}${row.payment_url ? `<a class="button ghost" href="${esc(row.payment_url)}">${esc(t("booking.pay"))}</a>` : ""}${row.status==="booked" && state.session.user.role !== "staff" ? `<button class="button ghost" type="button" data-reschedule="${row.id}">${esc(t("booking.reschedule"))}</button>` : ""}${row.status==="booked" ? `<a class="button ghost" href="/api/bookings/${row.id}/ics">${esc(t("calendar.add"))}</a>` : ""}${isManager() && row.status==="booked" ? `<button class="button ghost" type="button" data-deposit="${row.id}">${esc(t("payments.deposit"))}</button>` : ""}${isManager() && row.family_id && (row.status==="no_show" || row.status==="cancelled") ? `<button class="button ghost danger" type="button" data-fee="${row.status==="no_show" ? "no_show" : "late_cancel"}|${row.id}">${esc(row.status==="no_show" ? t("fees.noShow") : t("fees.lateCancel"))}</button>` : ""}</div></article>`).join("");
-  const slots = openTimes.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}">${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(t("booking.openCount", {count: slot.remaining}))}</option>`).join("");
+  const slots = openTimes.times.map((slot) => `<option value="${slot.class_id}|${esc(slot.occurrence_date)}${slot.full ? "|full" : ""}">${esc(formatWhen(slot))} · ${esc(slot.title)} · ${esc(slot.full ? t("booking.fullJoin") : t("booking.openCount", {count: slot.remaining}))}</option>`).join("");
   app.innerHTML = shell(t("nav.bookings"), `<div class="panel"><h2>${esc(t("booking.openTimes"))}</h2><p>${esc(openTimes.policy.cancellation_policy || "")} ${esc(t("booking.cancelWindow", {hours: openTimes.policy.cancel_window_hours}))}</p>
     <h2>${esc(t("booking.dated"))}</h2><div class="slot-list">${visitRows || empty("booking.datedNone")}</div>
     ${family && slots ? `<form id="visit-form"><label class="field">${esc(label("participant"))}<select class="input" name="participant_id">${people.participants.map((person) => `<option value="${person.id}">${esc(person.first_name)}</option>`).join("")}</select></label><label class="field">${esc(t("booking.openTime"))}<select class="input" name="slot">${slots}</select></label><button class="button" type="submit">${esc(t("booking.book"))}</button><p class="error" id="visit-error" role="alert"></p></form>` : ""}
@@ -848,8 +869,12 @@ async function enrolmentView() {
   app.querySelector("#visit-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = new FormData(event.target);
-    const [classId, occurrence] = String(data.get("slot") || "").split("|");
-    try { await api("/api/bookings", {method:"POST", body: JSON.stringify({participant_id: Number(data.get("participant_id")), class_id: Number(classId), occurrence_date: occurrence})}); render(); }
+    const [classId, occurrence, full] = String(data.get("slot") || "").split("|");
+    try {
+      const joined = await api(full ? "/api/waitlist/visits" : "/api/bookings", {method:"POST", body: JSON.stringify({participant_id: Number(data.get("participant_id")), class_id: Number(classId), occurrence_date: occurrence})});
+      if (full) toast(t("booking.waitJoined", {position: joined.position, minutes: joined.claim_minutes}), "good");
+      render();
+    }
     catch (err) { document.querySelector("#visit-error").textContent = err.message; }
   });
   app.querySelector("#enrol-form")?.addEventListener("submit", async (event) => {
@@ -864,6 +889,7 @@ async function enrolmentView() {
   app.querySelectorAll("[data-cancel-booking]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/bookings/${button.dataset.cancelBooking}/cancel`, {method:"POST", body:"{}"}); render(); }));
   app.querySelectorAll("[data-attend]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/bookings/${button.dataset.attend}/attend`, {method:"POST", body:"{}"}); render(); }));
   app.querySelectorAll("[data-noshow]").forEach((button) => button.addEventListener("click", async () => { await api(`/api/bookings/${button.dataset.noshow}/no-show`, {method:"POST", body:"{}"}); render(); }));
+  if (!family) await guest.waitlistPanel(app.querySelector(".view-body"));
   app.querySelectorAll("[data-reschedule]").forEach((button) => button.addEventListener("click", () => {
     const box = button.closest(".row-actions");
     box.innerHTML = `<div class="reschedule-box"><label class="field">${esc(t("booking.newTime"))}<select class="input" name="slot">${slots}</select></label><button class="button" type="button" data-move>${esc(t("booking.move"))}</button><button class="button secondary" type="button" data-keep>${esc(t("common.cancel"))}</button><p class="error" role="alert"></p></div>`;
@@ -1269,6 +1295,8 @@ async function settingsView() {
     <label class="field">${esc(t("settings.cancelPolicy"))}<textarea class="textarea" name="cancellation_policy" required>${esc(policy.cancellation_policy)}</textarea></label>
     <label class="field">${esc(t("settings.noShowPolicy"))}<textarea class="textarea" name="noshow_policy" required>${esc(policy.noshow_policy)}</textarea></label>
     <label class="field">${esc(t("settings.deposit"))}<input class="input" name="deposit_cents" type="number" min="0" value="${esc(policy.deposit_cents)}" required></label>
+    <label class="field"><span>${esc(t("settings.waitAuto"))}</span><input type="checkbox" name="waitlist_auto" ${policy.waitlist_auto !== false ? "checked" : ""}></label>
+    <label class="field">${esc(t("settings.waitMinutes"))}<input class="input" name="waitlist_claim_minutes" type="number" min="10" max="2880" value="${esc(policy.waitlist_claim_minutes || 120)}" required></label>
     <button class="button" type="submit">${esc(t("settings.save"))}</button><p id="policy-result" role="status"></p><p class="error" id="policy-error" role="alert"></p></form>`);
   app.querySelector("#policy-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1281,6 +1309,8 @@ async function settingsView() {
         cancellation_policy: data.get("cancellation_policy"),
         noshow_policy: data.get("noshow_policy"),
         deposit_cents: Number(data.get("deposit_cents") || 0),
+        waitlist_auto: data.get("waitlist_auto") === "on",
+        waitlist_claim_minutes: Number(data.get("waitlist_claim_minutes") || 120),
       })});
       document.querySelector("#policy-result").textContent = t("settings.saved");
       document.querySelector("#policy-error").textContent = "";
@@ -1542,7 +1572,9 @@ async function clientInvoicesView() {
 /* ---------- Boot ---------- */
 const back = auth.takeParams();
 state.authNotice = back.message;
-if (back.verify) {
+if (guest.route()) {
+  // A guest link (manage a booking or claim a waitlist seat) needs no account.
+} else if (back.verify) {
   auth.verifyView(back.verify);
 } else {
   // Pick up a session that a Google/Apple redirect, an email link or a reload left behind.

@@ -2373,6 +2373,8 @@ def create_app():
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
     @app.get("/")
+    @app.get("/manage")
+    @app.get("/claim")
     def home():
         return FileResponse(ROOT / "static" / "index.html")
 
