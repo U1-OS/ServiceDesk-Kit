@@ -961,7 +961,16 @@ function metricCard(item, index, extra = "", targetView = "", sub = "") {
   const attrs = targetView ? ` data-view="${esc(targetView)}" tabindex="0" role="button"` : "";
   const linkArrow = targetView ? `<span class="metric-arrow" aria-hidden="true">${icon("arrow")}</span>` : "";
   const subHtml = sub ? `<p class="metric-sub ${item.alert ? "is-alert" : ""}">${esc(sub)}</p>` : "";
-  return `<article class="metric ${isMoney ? "money" : ""} ${item.alert ? "alert" : ""} ${targetView ? "is-link" : ""} ${extra}"${attrs}><div class="metric-top"><i class="metric-icon">${icon(art)}</i><span>${esc(item.label)}</span>${linkArrow}</div><strong data-count-to="${Number(item.value) || 0}" data-count-kind="${isMoney ? "money" : "number"}">${esc(value)}</strong>${subHtml}${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : ""}</article>`;
+  const miniBars = [
+    [35, 52, 44, 68, 58, 82, 74, 94],
+    [48, 40, 62, 54, 76, 68, 86, 78],
+    [28, 46, 58, 50, 72, 84, 78, 96],
+    [42, 56, 48, 64, 70, 62, 88, 92],
+  ];
+  const bars = miniBars[index % miniBars.length];
+  const barTone = item.alert ? "var(--danger)" : (index % 2 === 0 ? "var(--primary)" : "var(--accent)");
+  const miniSvg = !item.trend ? `<svg class="kpi-spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">${bars.map((h, i) => `<rect x="${i * 15 + 2}" y="${28 - Math.round(h * 0.26)}" width="10" height="${Math.round(h * 0.26)}" rx="3" fill="${barTone}" opacity="${(0.28 + i * 0.09).toFixed(2)}"/>`).join("")}</svg>` : "";
+  return `<article class="metric ${isMoney ? "money" : ""} ${item.alert ? "alert" : ""} ${targetView ? "is-link" : ""} ${extra}"${attrs}><div class="metric-top"><i class="metric-icon">${icon(art)}</i><span>${esc(item.label)}</span>${linkArrow}</div><strong class="metric-value" data-count-to="${Number(item.value) || 0}" data-count-kind="${isMoney ? "money" : "number"}">${esc(value)}</strong>${subHtml}${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : miniSvg}</article>`;
 }
 
 function greetingFor(name) {
@@ -1039,12 +1048,25 @@ async function homeView() {
   let headActions = "";
   if (me.role === "owner" || me.role === "manager") {
     const range = state.chartRange || 12;
+    const rev12 = (data.revenue_weeks || []).reduce((sum, w) => sum + (Number(w.cents) || 0), 0);
+    const bizName = state.config?.business_name || t("nav.home");
+    const execHero = `<section class="exec-hero">
+      <div class="exec-hero-copy">
+        <span class="exec-hero-pill"><span class="exec-hero-dot" aria-hidden="true"></span>${esc(bizName)}</span>
+        <h2>${esc(greetingFor(me.first_name))}</h2>
+        <p>${esc(t("home.bookingsTitle"))} · ${esc(numberFormat(m[3]?.value || 0))} ${esc(label("participant_plural"))}</p>
+      </div>
+      <div class="exec-hero-stats">
+        <div class="exec-hero-stat"><span>${esc(m[2]?.label || t("nav.invoices"))}</span><strong>${esc(money(rev12 || m[2]?.value || 0))}</strong></div>
+        <div class="exec-hero-stat"><span>${esc(m[0]?.label || t("nav.invoices"))}</span><strong>${esc(money(m[0]?.value || 0))}</strong></div>
+      </div>
+    </section>`;
     const stats = [[m[4], "schedule"], [m[5], "finance"], [m[6], "notices"], [m[8], "refunds"]].map(([item, art]) => item ? `<div class="mini-stat"><i>${icon(art)}</i><span>${esc(item.label)}</span><b>${esc(numberFormat(item.value))}</b></div>` : "").join("");
     const kpiStrip = `<div class="kpi-strip">${metricCard(m[0], 0, "", "finance", m[0]?.value ? t("home.kpiOpenInvoices") : t("home.kpiAllClear"))}${metricCard(m[1], 1, "", "finance", m[1]?.value ? t("home.kpiNeedsAction") : t("home.kpiAllClear"))}${metricCard(m[7], 7, "", "enquiries", m[7]?.value ? t("home.kpiNeedsReply") : t("home.kpiAllClear"))}${metricCard(m[3], 3, "", "people", t("home.kpiActiveRoster"))}</div>`;
     const mainStage = `<div class="dash-main">${revenuePanel(data.revenue_weeks, m[2], range)}${upNextPanel(open.times, enrolled.enrolments)}</div>`;
-    const bottomStage = `<div class="dash-bottom"><section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}"><div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("home.bookingsTitle"))}</h2></div><div class="stats-grid">${stats}</div></section>${shortcutsPanel([["finance", t("nav.invoices")], ["enrolments", t("nav.bookings")], ["people", label("participant_plural")], ["refunds", t("nav.refunds")], ["enquiries", t("nav.enquiries")], ["settings", t("nav.settings")]])}</div>`;
-    bento = `<div class="dash-exec">${kpiStrip}${mainStage}${bottomStage}</div>`;
-    headActions = `<button class="button secondary" type="button" data-view="enrolments">${icon("schedule")}<span>${esc(t("nav.bookings"))}</span></button><button class="button magic" type="button" data-view="finance">${icon("plus")}<span>${esc(t("finance.new"))}</span></button>`;
+    const bottomStage = `<div class="dash-bottom"><section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}"><div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("home.bookingsTitle"))}</h2></div><div class="stats-grid">${stats}</div></section>${shortcutsPanel([["treasury", t("nav.treasury")], ["finance", t("nav.invoices")], ["enrolments", t("nav.bookings")], ["timesheets", t("nav.timesheets")], ["people", label("participant_plural")], ["settings", t("nav.settings")]])}</div>`;
+    bento = `<div class="dash-exec">${execHero}${kpiStrip}${mainStage}${bottomStage}</div>`;
+    headActions = `<button class="button secondary" type="button" data-view="treasury">${icon("wallet")}<span>${esc(t("nav.treasury"))}</span></button><button class="button magic" type="button" data-view="finance">${icon("plus")}<span>${esc(t("finance.new"))}</span></button>`;
   } else if (me.role === "staff") {
     const icons = ["schedule", "roster", "clock"];
     const targets = ["schedule", "roster", "attendance"];
@@ -2249,15 +2271,43 @@ async function treasuryView() {
     <a class="button secondary" href="/api/treasury/csv" download>${esc(t("export.csv"))}</a>
     <button class="button magic" type="button" id="treasury-new">${icon("plus")}<span>${esc(t("treasury.recordBtn"))}</span></button>`;
 
-  const bankBanner = `<section class="card">
-    <div class="card-head">
+  const bankBanner = `<section class="bank-showcase">
+    <div class="bank-card-visual">
+      <div class="bank-card-top">
+        <div>
+          <div class="bank-card-brand">${esc(bank ? bank.bank_name : (state.config?.business_name || t("nav.treasury")))}</div>
+          <div class="bank-card-sub">${esc(bank ? bank.account_label : t("treasury.noBankLinked"))}</div>
+        </div>
+        <div class="bank-chip" aria-hidden="true"></div>
+      </div>
+      <div class="bank-card-bal">
+        <span>${esc(t("treasury.netCash"))}</span>
+        <strong>${esc(money(s.net_business_cash_cents || 0))}</strong>
+      </div>
+      <div class="bank-card-foot">
+        <div>
+          <div class="bank-card-num">${esc(bank?.account_number_masked || "•••• ••••")}</div>
+          <div>${esc(bank?.account_holder || t("treasury.noBankLinked"))}</div>
+        </div>
+        <div style="text-align:right">
+          <div>${esc(bank?.routing_code || "")}</div>
+        </div>
+      </div>
+    </div>
+    <div class="card bank-info-panel">
       <div>
-        <h2><span class="card-icon">${icon("wallet")}</span>${esc(bank ? `${bank.bank_name} — ${bank.account_label}` : t("treasury.noBankLinked"))}</h2>
+        <div class="card-head">
+          <h2><span class="card-icon">${icon("wallet")}</span>${esc(bank ? `${bank.bank_name} — ${bank.account_label}` : t("treasury.noBankLinked"))}</h2>
+          ${data.can_withdraw ? `<button class="button sm ${bank ? "secondary" : "magic"}" type="button" id="treasury-bank-inline">${esc(bank ? t("treasury.editBank") : t("treasury.linkBank"))}</button>` : ""}
+        </div>
         <p class="micro">${bank
           ? esc([bank.account_holder, bank.routing_code, bank.account_number_masked, `${t("treasury.openingBalance")}: ${money(bank.opening_balance_cents || 0)}`].filter(Boolean).join(" · "))
           : esc(t("treasury.noBankSub"))}</p>
       </div>
-      ${data.can_withdraw ? `<button class="button sm ${bank ? "secondary" : "magic"}" type="button" id="treasury-bank-inline">${esc(bank ? t("treasury.editBank") : t("treasury.linkBank"))}</button>` : ""}
+      <div class="grid-2">
+        <div class="mini-stat"><i>${icon("shield")}</i><span>${esc(t("treasury.safeHome"))}</span><b>${esc(money(s.safe_to_withdraw_cents || 0))}</b></div>
+        <div class="mini-stat"><i>${icon("finance")}</i><span>${esc(t("treasury.payoutsMade"))}</span><b>${esc(money(s.payouts_cents || 0))}</b></div>
+      </div>
     </div>
   </section>`;
 
@@ -2383,11 +2433,15 @@ async function securityView() {
 
   const headActions = otherCount > 0 ? `<button class="button danger" type="button" id="revoke-other-sessions">${icon("logout")}<span>${esc(t("security.signOutOthers"))} (${otherCount})</span></button>` : "";
 
+  const ringColor = data.grade === "strong" ? "#10b981" : (data.grade === "good" ? "#f59e0b" : "#ef4444");
+
   app.innerHTML = shell(t("nav.security"), `<div class="sec-grid">
     <section class="card sec-score-card">
       <div class="sec-score-head">
         <div><p class="eyebrow">${esc(t("security.scoreTitle"))}</p><h2 class="sec-score-num">${score}<span>/100</span></h2><span class="pill" data-status="${data.grade === "strong" ? "confirmed" : (data.grade === "good" ? "held" : "overdue")}">${esc(gradeLabel)}</span></div>
-        <div class="sec-shield-art">${icon("security")}</div>
+        <div class="sec-ring-wrap" style="--ring-pct:${Math.max(0, Math.min(100, score))};--ring-color:${ringColor}" aria-hidden="true">
+          <div class="sec-ring-val"><strong>${score}</strong><span>/100</span></div>
+        </div>
       </div>
       <div class="sec-bar" aria-hidden="true"><i style="width:${score}%"></i></div>
       <p class="micro">${esc(t("security.scoreHint"))}</p>
