@@ -235,7 +235,6 @@ function navItems() {
     return [
       ["home", t("nav.home")],
       ["people", label("participant_plural")],
-      ["schedule", t("nav.schedule")],
       ["enrolments", t("nav.bookings")],
       ["staff", t("nav.staff")],
       ["roster", t("nav.roster")],
@@ -247,7 +246,6 @@ function navItems() {
   const items = [
     ["home", t("nav.home")],
     ["people", label("participant_plural")],
-    ["schedule", t("nav.schedule")],
     ["enrolments", t("nav.bookings")],
     ["emails", t("nav.emails")],
     ["staff", t("nav.staff")],
@@ -274,7 +272,7 @@ const demand = () => demandModule ||= createDemand({api, shell, esc, t, money, c
 let brandModule = null;
 const brandKit = () => brandModule ||= createBrandKit({api, shell, esc, t, money, cash, pill, empty, icon, formatDay, state, render: () => render(), app, toast, initials, label, applyBrand: () => applyBrand()});
 // The four destinations that sit on the phone tab bar; everything else is one tap away under More.
-const TAB_BAR = {owner: ["home", "schedule", "enrolments", "finance"], manager: ["home", "schedule", "enrolments", "finance"], staff: ["home", "schedule", "roster", "attendance"], family: ["home", "enrolments", "finance", "messages"]};
+const TAB_BAR = {owner: ["home", "enrolments", "roster", "finance"], manager: ["home", "enrolments", "roster", "finance"], staff: ["home", "roster", "timesheets", "people"], family: ["home", "enrolments", "finance", "messages"]};
 
 function go(view) {
   playSound("tap");
