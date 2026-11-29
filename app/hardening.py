@@ -61,7 +61,8 @@ def asset_version() -> str:
     return digest.hexdigest()[:10]
 
 
-def install(app, *, settings, document_script: str, database=None, stored_settings=None) -> None:
+def install(app, *, settings, document_script: str, database=None, stored_settings=None, brand=None) -> None:
+    """`brand` is optional hooks from app.brandkit: `page_head(html, base_url)` and `manifest_icons(kit)` plus `resolve(conn)`."""
     production = settings.environment == "production" if hasattr(settings, "environment") else os.environ.get("KIT_ENV") == "production"
     https = (settings.public_url or "").startswith("https://")
     frame_ancestors = os.environ.get("KIT_FRAME_ANCESTORS", "'none'").strip() or "'none'"
@@ -120,9 +121,9 @@ def install(app, *, settings, document_script: str, database=None, stored_settin
 
     index_source = (STATIC / "index.html").read_text(encoding="utf-8")
 
-    def render_index() -> str:
-        html = index_source
-        for name in ("theme.css", "kit.css", "demand.css", "auth.css", "app.js", "boot.js"):
+    def render_index(base_url: str = "") -> str:
+        html = brand["page_head"](index_source, base_url) if brand else index_source
+        for name in ("theme.css", "kit.css", "demand.css", "brand.css", "auth.css", "app.js", "boot.js"):
             html = html.replace(f'/static/{name}"', f'/static/{name}?v={version}"')
         if allow_index:
             html = html.replace('<meta name="robots" content="noindex,nofollow">', '<meta name="robots" content="index,follow">')
@@ -132,17 +133,18 @@ def install(app, *, settings, document_script: str, database=None, stored_settin
 
     @app.get("/manifest.webmanifest")
     def manifest():
-        name, short, colour = settings.business_name, settings.business_name, "#6d4aff"
+        name, short, colour, icons = settings.business_name, settings.business_name, "#6d4aff", None
         if database is not None and stored_settings is not None:
             with database.session() as conn:
                 stored = stored_settings(conn)
+                colour = stored.get("brand_accent") or colour
+                icons = brand["manifest_icons"](brand["resolve"](conn)) if brand else None
             name = stored.get("business_name") or name
             short = name
-            colour = stored.get("brand_accent") or colour
         body = {
             "name": name, "short_name": short[:24], "start_url": "/?source=pwa", "scope": "/", "display": "standalone",
             "background_color": "#06070c", "theme_color": "#06070c", "description": "Bookings, clients and invoices.",
-            "icons": [
+            "icons": icons or [
                 {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
                 {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
                 {"src": "/static/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},

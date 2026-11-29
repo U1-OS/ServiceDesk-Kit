@@ -18,6 +18,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import auth_routes
+from . import books
+from . import brandkit
+from .brandkit import core as brand_core
 from . import booking as booking_service
 from . import credits as credit_service
 from . import intake as intake_service
@@ -695,14 +698,9 @@ def create_app():
                 import json
                 payload["labels"] = {**payload["labels"], **json.loads(stored["labels"])}
             payload["business_type"] = stored.get("business_type", "")
-            extra = onboard["brand_overrides"](stored) if onboard else {}
-            if extra.get("logo"):
-                payload["logo"] = extra["logo"]
-            if extra.get("accent"):
-                payload["colours"] = {**payload["colours"], "blue": extra["accent"]}
-            if extra.get("contact"):
-                payload["contact"] = {**payload["contact"], **extra["contact"]}
-            payload["hours"] = extra.get("hours", {})
+            payload.update(brand_core.public(brand(conn)))
+            stored_hours = onboard["brand_overrides"](stored).get("hours", {}) if onboard else {}
+            payload["hours"] = stored_hours
             payload["needs_setup"] = user_count == 0 and not settings.demo
             payload["presets"] = {key: value for key, value in PRESETS.items()}
             region = region_settings(conn)
@@ -1179,13 +1177,8 @@ def create_app():
     app.state.seed_money = demo_money
 
     def brand(conn) -> dict:
-        stored = stored_settings(conn)
-        extra = onboard["brand_overrides"](stored) if onboard else {}
-        return {
-            "business_name": stored.get("business_name") or settings.business_name,
-            "logo": extra.get("logo") or settings.logo, "colours": settings.colours,
-            "contact": {**settings.contact, **extra.get("contact", {})},
-        }
+        # One source of truth for the business's look and legal details (see app/brandkit/core.py).
+        return brand_core.resolve(stored_settings(conn), settings)
 
     def currency_for(conn) -> str:
         return region_settings(conn)["currency"]
@@ -2418,6 +2411,15 @@ def create_app():
         brand=brand, currency_for=currency_for, own_invoice=own_invoice, invoice_email=invoice_email, deliver_due=deliver_due,
         visible_participant=visible_participant, region_settings=region_settings,
     )
+    brand_hooks = brandkit.register(
+        app, settings=settings, database=database, session_user=session_user, management=management, http_call=http_call,
+        stored_settings=stored_settings, save_setting=save_setting, brand=brand, tax_cfg=tax_cfg,
+    )
+    books.register(
+        app, settings=settings, database=database, session_user=session_user, management=management, http_call=http_call,
+        stored_settings=stored_settings, save_setting=save_setting, brand=brand, tax_cfg=tax_cfg, business_today=business_today,
+        currency_for=currency_for, region_settings=region_settings, deliver_due=deliver_due,
+    )
 
     def payments_status() -> dict:
         stripe = getattr(app.state, "stripe", None)
@@ -2427,7 +2429,8 @@ def create_app():
 
     onboard.update(onboarding.register(
         app, settings=settings, database=database, management=management, stored_settings=stored_settings,
-        save_setting=save_setting, payments_status=payments_status,
+        save_setting=save_setting, payments_status=payments_status, store_logo=brand_hooks["setup_guide_logo"],
+        brand_changed=brand_hooks["bump"],
     ))
 
     @app.exception_handler(PortalError)
@@ -2442,12 +2445,13 @@ def create_app():
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
-    hardening.install(app, settings=settings, document_script=documents.SCRIPT, database=database, stored_settings=stored_settings)
+    hardening.install(app, settings=settings, document_script=documents.SCRIPT, database=database, stored_settings=stored_settings,
+                      brand={**brand_hooks, "resolve": brand})
 
     @app.api_route("/", methods=["GET", "HEAD"])
     @app.api_route("/manage", methods=["GET", "HEAD"])
     @app.api_route("/claim", methods=["GET", "HEAD"])
-    def home():
-        return HTMLResponse(app.state.render_index(), headers={"Cache-Control": "no-cache"})
+    def home(request: Request):
+        return HTMLResponse(app.state.render_index(str(request.base_url)), headers={"Cache-Control": "no-cache"})
 
     return app

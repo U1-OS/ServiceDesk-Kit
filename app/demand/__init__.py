@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import documents
+from ..brandkit import render as brand_render
 from .. import intake as intake_service
 from .. import invoicing
 from ..db import audit
@@ -394,7 +395,8 @@ def register(app, *, settings, database, session_user, management, staff_or_mana
             row = conn.execute(
                 "SELECT s.*, u.email, u.first_name, u.last_name FROM signatures s JOIN users u ON u.id=s.family_id WHERE s.id=?", (signature_id,)
             ).fetchone()
-            business = brand(conn)["business_name"]
+            kit = brand(conn)
+            tax_label = tax_cfg(conn).get("business_number_label", "")
         if not row or (user["role"] == "family" and row["family_id"] != user["id"]):
             raise HTTPException(404, t("error.notFound"))
         methods = {"typed": t("demand.sign.typed"), "drawn": t("demand.sign.drawn")}
@@ -407,15 +409,15 @@ h1{{font:600 28px/1.1 'Space Grotesk',Inter,sans-serif;letter-spacing:-.02em;mar
 pre{{white-space:pre-wrap;font:14px/1.6 Inter,system-ui,sans-serif;background:#f6f7fb;border:1px solid #e3e6ef;border-radius:12px;padding:16px}}
 .sig{{max-width:320px;max-height:120px;border-bottom:1px solid #c9cdd8}}.typed{{font:italic 34px/1.2 'Brush Script MT',cursive;margin:8px 0;border-bottom:1px solid #c9cdd8;display:inline-block;padding:0 12px}}
 dl{{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;font-size:13px}}dt{{color:#5b6070}}dd{{margin:0;word-break:break-all}}
-@media print{{body{{margin:0}}}}</style></head><body>
-<p class="micro">{html.escape(business)}</p><h1>{html.escape(t('demand.sign.certificate'))}</h1>
+@media print{{body{{margin:0}}}}</style>{brand_render.head_tags(kit)}</head><body>
+{brand_render.masthead(kit, tax_label)}<h1>{html.escape(t('demand.sign.certificate'))}</h1>
 <p class="micro">{html.escape(t('demand.sign.certificateBody'))}</p><pre>{html.escape(row['document_text'])}</pre>{mark}
 <dl><dt>{html.escape(t('demand.sign.signer'))}</dt><dd>{html.escape(row['signer_name'])} · {html.escape(row['email'])}</dd>
 <dt>{html.escape(t('demand.sign.when'))}</dt><dd>{html.escape(row['signed_at'])}</dd>
 <dt>{html.escape(t('demand.sign.how'))}</dt><dd>{html.escape(methods.get(row['method'], row['method']))}</dd>
 <dt>SHA-256</dt><dd>{html.escape(row['document_hash'])}</dd>
 <dt>IP</dt><dd>{html.escape(row['ip_address'])}</dd><dt>{html.escape(t('demand.sign.device'))}</dt><dd>{html.escape(row['user_agent'])}</dd></dl>
-</body></html>"""
+{brand_render.footer(kit)}</body></html>"""
         return HTMLResponse(body, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
     # ---------- quotes ----------
@@ -536,20 +538,20 @@ dl{{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;font-size:13
             return f"""<!doctype html><html lang="{esc(get_locale())}"><head><meta charset="utf-8"><title>{esc(item['number'])}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"><style>
 body{{font:15px/1.5 Inter,system-ui,sans-serif;color:#0b0d12;max-width:820px;margin:40px auto;padding:0 24px}}
-.top{{display:flex;justify-content:space-between;gap:24px;align-items:flex-start;border-bottom:3px solid #6d4aff;padding-bottom:16px}}
+.top{{display:flex;justify-content:space-between;gap:24px;align-items:flex-start;border-bottom:3px solid var(--brand);padding-bottom:16px}}
 h1{{font:600 34px/1 'Space Grotesk',Inter,sans-serif;letter-spacing:-.03em;margin:0}}.micro{{color:#5b6070;font-size:13px}}
 table{{width:100%;border-collapse:collapse;margin:24px 0}}th,td{{padding:10px 8px;border-bottom:1px solid #e3e6ef;text-align:left;vertical-align:top}}
 th{{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#5b6070}}.n{{text-align:right;font-variant-numeric:tabular-nums}}
-td small{{display:block;color:#6d4aff;font-size:11px;text-transform:uppercase;letter-spacing:.06em}}tr.off td{{color:#9aa0ae;text-decoration:line-through}}
+td small{{display:block;color:var(--brand-ink);font-size:11px;text-transform:uppercase;letter-spacing:.06em}}tr.off td{{color:#9aa0ae;text-decoration:line-through}}
 .total{{font:600 30px/1 'Space Grotesk',Inter,sans-serif;text-align:right;font-variant-numeric:tabular-nums}}
-.badge{{display:inline-block;border:1px solid #6d4aff;color:#6d4aff;border-radius:999px;padding:2px 10px;font-size:12px;text-transform:uppercase;letter-spacing:.06em}}
-@media print{{body{{margin:0}}}}</style></head><body>
-<div class="top"><div><p class="micro">{esc(business['business_name'])}</p><h1>{esc(t('demand.quote.docTitle'))}</h1>
+.badge{{display:inline-block;border:1px solid var(--brand-ink);color:var(--brand-ink);border-radius:999px;padding:2px 10px;font-size:12px;text-transform:uppercase;letter-spacing:.06em}}
+@media print{{body{{margin:0}}}}</style>{brand_render.head_tags(business)}</head><body>
+<div class="top"><div>{brand_render.masthead(business, cfg.get('business_number_label', ''))}<h1>{esc(t('demand.quote.docTitle'))}</h1>
 <p class="micro">{esc(item['number'])} · {esc(t('demand.quote.validUntil', date=item['valid_until']))}</p></div>
 <div><span class="badge">{esc(t('status.' + item['status']) if item['status'] in ('sent','accepted','declined','converted','draft') else item['status'])}</span>
 <p class="micro">{esc(t('demand.quote.preparedFor'))}<br><b>{esc((item['first_name'] or '') + ' ' + (item['last_name'] or ''))}</b><br>{esc(item['email'] or '')}</p></div></div>
 <h2>{esc(item['title'])}</h2><table><thead><tr><th>{esc(t('demand.quote.item'))}</th><th class="n">{esc(t('demand.quote.qty'))}</th><th class="n">{esc(t('demand.quote.unit'))}</th><th class="n">{esc(t('demand.quote.amount'))}</th></tr></thead><tbody>{rows}</tbody></table>
-<p class="total">{esc(money(item['amount_cents']))}</p>{tax_line}<p>{esc(item['notes'] or '')}</p>{sign_line}</body></html>"""
+<p class="total">{esc(money(item['amount_cents']))}</p>{tax_line}<p>{esc(item['notes'] or '')}</p>{sign_line}{brand_render.footer(business)}</body></html>"""
         return HTMLResponse(http_call(run), headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
     # ---------- vouchers and promo codes ----------
@@ -809,7 +811,8 @@ td small{{display:block;color:#6d4aff;font-size:11px;text-transform:uppercase;le
     @app.get("/gift", response_class=HTMLResponse)
     def gift_page():
         with database.session() as conn:
-            business = brand(conn)["business_name"]
+            kit = brand(conn)
+            business = kit["business_name"]
             currency = currency_for(conn)
         open_ = stripe.enabled and stripe.vouchers_online
         esc = html.escape
@@ -824,8 +827,8 @@ td small{{display:block;color:#6d4aff;font-size:11px;text-transform:uppercase;le
 <label>{esc(t('demand.voucher.message'))}<textarea name="message" maxlength="500"></textarea></label>
 <button class="go" type="submit">{esc(t('demand.voucher.buy'))}</button><p id="err" role="alert"></p></form>""" if open_ else f"<p>{esc(t('demand.voucher.notOnline'))}</p>"
         page = f"""<!doctype html><html lang="{esc(get_locale())}" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{esc(t('demand.voucher.pageTitle'))} · {esc(business)}</title><link rel="stylesheet" href="/static/theme.css"><link rel="stylesheet" href="/static/demand.css"></head>
-<body class="gift-page"><main class="gift-shell"><div class="gift-card-art" aria-hidden="true"><span>{esc(business)}</span><b>{esc(t('demand.voucher.pageTitle'))}</b></div>
+<title>{esc(t('demand.voucher.pageTitle'))} · {esc(business)}</title><link rel="stylesheet" href="/static/theme.css"><link rel="stylesheet" href="/static/demand.css">{brand_render.head_tags(kit)}<style>:root{{--primary:var(--brand);--accent:var(--brand-2)}}.gift-card-art{{color:var(--on-brand)}}.gift-card-art img{{max-height:34px;max-width:140px;object-fit:contain;background:#fff;border-radius:8px;padding:4px 8px;justify-self:start}}</style></head>
+<body class="gift-page"><main class="gift-shell"><div class="gift-card-art" aria-hidden="true">{f'<img src="{esc(kit["logo"])}" alt="">' if kit.get("has_logo") else ""}<span>{esc(business)}</span><b>{esc(t('demand.voucher.pageTitle'))}</b></div>
 <h1>{esc(t('demand.voucher.pageTitle'))}</h1><p class="lede">{esc(t('demand.voucher.pageBody', business=business))}</p>
 <p class="done" id="done" hidden>{esc(t('demand.voucher.thanks'))}</p>{form}</main>
 <script type="module" src="/static/gift.js"></script></body></html>"""
