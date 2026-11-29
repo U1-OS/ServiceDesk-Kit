@@ -1,0 +1,47 @@
+name: Bug
+description: Something in the portal does not work as the docs describe.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please do not include passwords, recovery codes, API keys, or real client data.
+        Security problems should follow [SECURITY.md](../SECURITY.md), not a public issue.
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect
+      description: What should have happened, and which docs page you followed if any.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: What you saw instead. Paste logs only after you have removed secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: A short list someone else can follow.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The release, tag, or commit you are running.
+  - type: dropdown
+    id: setup
+    attributes:
+      label: How you run it
+      options:
+        - Local (scripts/run-local.sh)
+        - Docker (docker compose)
+        - go-live.sh / production Docker
+        - Fly.io
+        - Render
+        - Other

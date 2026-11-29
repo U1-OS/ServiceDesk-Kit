@@ -1,18 +1,79 @@
-# Service portal kit
+<p align="center">
+  <img src="docs/assets/banner.webp" alt="ServiceDesk Kit: the public landing page with Apple, Google and email sign-in, and a live dashboard preview" width="1200">
+</p>
 
-A self-hosted back office for a service business: client accounts, staff, and an owner or manager. It covers enquiries, bookings, a waitlist, rosters, clock-in, attendance, private notes, session logs, notices, messages, invoices, and an audit trail.
+<h1 align="center">ServiceDesk Kit</h1>
 
-The words on the screen are configurable, so the same portal can run a studio, a tutoring service, a clinic, a fitness timetable, or a general appointment book.
+<p align="center"><strong>Buy once. Host it yourself. Keep your name on it.</strong></p>
 
-This folder is the whole product. It does not need any other directory in a parent checkout.
+<p align="center">
+  A self-hosted client portal, booking page and back office for a service business.<br>
+  Your server. Your brand. Your data.
+</p>
 
-## Screenshots
+<p align="center">
+  <img src="docs/assets/badges/python.svg" alt="Python 3.12">
+  <img src="docs/assets/badges/fastapi.svg" alt="FastAPI">
+  <img src="docs/assets/badges/tests.svg" alt="Tests included">
+  <img src="docs/assets/badges/licence.svg" alt="Licence draft">
+</p>
 
-Fictional demo pictures are in [docs/screenshots/](docs/screenshots/README.md): sign-in, client, staff and owner homes, phone width, Spanish and Chinese, plus the tax invoice, invoices and payments, and the settings for your data.
+<p align="center">
+  <a href="#-quick-start">Quick start</a> ·
+  <a href="#-what-you-get">Features</a> ·
+  <a href="#-how-it-compares">Compare</a> ·
+  <a href="#-pricing">Pricing</a> ·
+  <a href="#-docs">Docs</a> ·
+  <a href="SECURITY.md">Security</a>
+</p>
 
-## Go live in one command
+> [!NOTE]
+> This is a **self-hosted template**, not a hosted account run by us. The `LICENSE` is still a **draft** and must be approved before any sale. The Buy button is a placeholder until a store URL is added. The buyer zip is not in this repository; it belongs on Gumroad or Lemon Squeezy.
 
-On any small Linux server with Docker (a $5–6/month VPS is plenty), point your domain's DNS at it, then:
+## ✨ See the product
+
+All pictures use fictional demo data (Northside Studio / Harbour Pilates).
+
+| Owner home | Tax invoice | Public booking |
+| :---: | :---: | :---: |
+| <img src="docs/assets/screenshots/owner-home.webp" alt="Owner home with a 12-week income chart, amounts owed and an Up next timeline" width="400"> | <img src="docs/assets/screenshots/invoice.webp" alt="Australian tax invoice with a pay button, QR code and action bar" width="400"> | <img src="docs/assets/screenshots/booking.webp" alt="Public booking page with a day strip and open times" width="400"> |
+
+<p align="center">
+  <img src="docs/assets/screenshots/sign-in.webp" alt="Landing page: Book a time, with Apple, Google and email sign-in" width="900">
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/assets/screenshots/sign-in-phone.webp" alt="Landing page on a phone" width="240"><br><sub>Sign-in on a phone</sub></td>
+    <td align="center" width="33%"><img src="docs/assets/screenshots/owner-home-phone.webp" alt="Owner home on a phone" width="240"><br><sub>Owner home</sub></td>
+    <td align="center" width="33%"><img src="docs/assets/screenshots/two-factor-phone.webp" alt="Two-factor setup on a phone" width="240"><br><sub>Two-factor, required</sub></td>
+  </tr>
+</table>
+
+<details>
+<summary>More screenshots</summary>
+
+<br>
+
+| Manage a booking (no account) | Waitlist claim | Setup guide with QR |
+| :---: | :---: | :---: |
+| <img src="docs/assets/screenshots/manage-booking.webp" alt="A guest moving their booking from an email link" width="400"> | <img src="docs/assets/screenshots/waitlist-claim.webp" alt="Timed waitlist claim page" width="400"> | <img src="docs/assets/screenshots/setup-guide.webp" alt="Last step of the setup guide, with booking link and QR code" width="400"> |
+
+| Reports | Quotes | Refunds |
+| :---: | :---: | :---: |
+| <img src="docs/assets/screenshots/reports.webp" alt="Reports: revenue, no-show rate and retention" width="400"> | <img src="docs/assets/screenshots/quotes.webp" alt="Owner quotes list" width="400"> | <img src="docs/assets/screenshots/refunds.webp" alt="Refunds and returns with credit notes" width="400"> |
+
+| Gift voucher | Waiver | Receipt print |
+| :---: | :---: | :---: |
+| <img src="docs/assets/screenshots/gift-voucher.webp" alt="Gift voucher page" width="400"> | <img src="docs/assets/screenshots/waiver.webp" alt="Signed waiver" width="400"> | <img src="docs/assets/screenshots/receipt-print.webp" alt="Numbered receipt ready to print or save as PDF" width="400"> |
+
+Full catalogue: [launch/screenshots.md](launch/screenshots.md).
+
+</details>
+
+## 🚀 Quick start
+
+**Go live in one command** on any small Linux server with Docker (a $5–6/month VPS is plenty). Point your domain at it, then:
 
 ```sh
 ./scripts/go-live.sh book.yourbusiness.com you@yourbusiness.com
@@ -20,51 +81,17 @@ On any small Linux server with Docker (a $5–6/month VPS is plenty), point your
 
 That writes `.env` with fresh random secrets, starts the portal behind automatic HTTPS (Caddy and Let's Encrypt), and turns on nightly backups. Open your domain, create the owner account, and the **setup guide** walks you through logo, services, hours and payments. Copy `KIT_DATA_KEY` from `.env` into your password manager. Details: [docs/SETUP.md](docs/SETUP.md).
 
-## Features
+> [!TIP]
+> Same thing: `./scripts/deploy.sh production book.yourbusiness.com you@yourbusiness.com`. Fly.io and Render configs are included too (`./scripts/deploy.sh fly` or `render`).
 
-- **Guests manage their own bookings** from a link in the confirmation email: move or cancel inside your policy window, no account needed.
-- **A waitlist that fills itself:** when a seat frees up, the next person gets a timed claim link by email or text, and the seat is held for them.
-- **First-run setup guide:** business details, logo and colour, services, opening hours, payments, booking rules, and a go-live page with your booking link and QR code.
-- **Installable app** on phones and desktops, with an offline shell.
-- **Security headers and a strict CSP, rate limits, pinned and audited dependencies, automatic backups** with one-command restore.
-
-- Family, staff, manager, and owner sign-in. The client-facing role is labelled from config.
-- Session cookies store a hash server-side. Changes need a CSRF token. Roles and record checks stay in place.
-- Owner and manager accounts must turn on an authenticator and cannot turn it off.
-- Public enquiries land in a staff inbox.
-- Booking requests stay unconfirmed until staff or management confirm them. A full time goes on a waitlist, and a client can ask to rebook.
-- Rosters are drafted, then published. Staff clock themselves in and out.
-- Attendance writes a session log for that date.
-- Private notes are encrypted at rest. Client accounts do not receive them.
-- In-app notices publish immediately. Email notices stay held until a manager approves them.
-- Invoices are drafted, approved, and only then sent.
-- Australian tax invoices: "Tax invoice" heading, an ABN checked against the ATO check digit, GST per line, "Total price includes GST", and invoice numbers with no gaps. GST/VAT presets for 13 countries. Print or save any invoice or receipt as PDF.
-- Payments: record cash, bank, card or link payments, part payments, refunds and voids, with numbered receipts. Unpaid, part paid, paid and overdue status, an optional weekly overdue reminder, and money owed or received on the owner home.
-- Deposits count toward no-show and late-cancel fee invoices.
-- Reminders really send: SMTP email plus Twilio SMS/WhatsApp or any webhook, from a built-in background sender. With nothing configured, messages wait safely in the queue. The owner can see a delivery status panel and send a test.
-- Your data, any time: a one-click CSV zip of everything (secrets left out), or a SQLite database copy.
-- Optional Xero sync over OAuth 2.0: contacts matched by email, invoices pushed as drafts with the right GST treatment, and tokens encrypted and refreshed.
-- Clients reschedule their own bookings within your window, add them to their calendar, or subscribe to a private calendar feed. After a visit, a review request goes out once.
-- Xero is off unless you enable it. The portal still drafts, approves, and issues invoices with no accounting provider.
-- Public self-booking into open times, with an owner-set cancel window and a cancellation / no-show policy. A full time is refused. Standing confirmed places still hold a seat every week.
-- Session packs and memberships. Attendance spends one credit, the balance shows in the client portal, and a low balance is flagged.
-- Intake forms and waivers, with a field pack for each business type. When a form is required, a client account completes it before the first portal booking.
-- Optional deposits and payment links. Off by default. Use a Stripe Payment Link or a plain pay-by-bank link. Card numbers are rejected and never stored.
-- Languages: English, Spanish, French, German, Brazilian Portuguese and simplified Chinese. A signed-in language choice wins over the browser, which wins over the business default. Wording packs follow the active language.
-- Health and audit for the owner and manager.
-- **Brand kit** (Business → Brand kit in the sidebar): light and dark logos (SVG cleaned for safety, or PNG), an optional app icon, brand colours with automatic readable contrast, legal name, ABN, address, contact, footer and email signature, three invoice layouts and a live preview. One source of truth (`app/brandkit/core.py`) puts it on invoices, receipts, credit notes, statements, quotes, waiver certificates, gift vouchers, every email, the portal header, the favicon, the install-as-app icon and the share card.
-- **Profile photos** for clients, staff and owners: crop and zoom in the browser, re-encoded on the server to a small WebP plus JPEG with location and camera details removed, initials when there is no photo, and the Google sign-in picture copied once. Clients never see other clients' photos.
-- **Books:** scheduled payment reminders (up to five steps before, on and after the due date), customer statements (outstanding and activity, one client or everyone), expenses with receipt photos and GST credits, a GST/BAS helper (G1, 1A, 1B) with profit and loss, and bank CSV import with suggested matches, auto-match and undo.
-- A first-run wizard when the database has no accounts, plus one-click demo sign-in while demo mode is on. Demo mode refuses to run in production.
-
-## Quick start
+**On your machine:**
 
 ```sh
 python -m pip install -r requirements.txt
 ./scripts/run-local.sh
 ```
 
-Open http://127.0.0.1:8000 . With demo mode on, the sign-in page has one-click buttons for the fictional owner, staff, and client accounts. The database is filled the first time it is empty.
+Open http://127.0.0.1:8000 . With demo mode on, the sign-in page has one-click buttons for the fictional owner, staff, and client accounts.
 
 | Role | Email | Authenticator |
 | --- | --- | --- |
@@ -75,6 +102,9 @@ Open http://127.0.0.1:8000 . With demo mode on, the sign-in page has one-click b
 
 Two-factor is mandatory for every account. The shared demo password is `DemoPortal!26`, and every demo account uses the same demo authenticator key. Both are returned by `GET /api/demo`, which exists only while demo mode is on. The one-click demo buttons skip sign-in and two-factor (demo mode only). These accounts are fiction.
 
+> [!WARNING]
+> Turn demo mode off and set a real session secret before you put this in front of clients. Production will not start with demo mode, a short secret, or a placeholder secret.
+
 Clients can also sign up and sign in with Google, Apple, or email and password. See [docs/SETUP.md](docs/SETUP.md#8-sign-in-with-google-apple-or-email-and-two-factor-for-everyone).
 
 To seed without starting the server:
@@ -83,116 +113,134 @@ To seed without starting the server:
 python scripts/seed_demo.py
 ```
 
-The script does nothing if any account already exists, and it refuses `KIT_ENV=production`.
+**Local demo container:** `./scripts/deploy.sh local` (Docker Compose with demo mode on). Do not expose it publicly; the demo password is published.
 
-## Look and feel
+## ✨ What you get
 
-The portal ships dark-first with a full light mode (the sun / moon button, remembered per device).
+- **📅 Guests manage their own bookings** from a link in the confirmation email: move or cancel inside your policy window, no account needed.
+- **📅 A waitlist that fills itself:** when a seat frees up, the next person gets a timed claim link by email or text, and the seat is held for them.
+- **🚀 First-run setup guide:** business details, logo and colour, services, opening hours, payments, booking rules, and a go-live page with your booking link and a QR code.
+- **📱 Installable app** on phones and desktops, with an offline shell.
+- **🔐 Security headers and a strict CSP, rate limits, pinned and audited dependencies, automatic backups** with one-command restore.
+- Family, staff, manager, and owner sign-in. Sign up with **Google, Apple, or email**. Two-factor is required for everyone.
+- Public self-booking into open times. Standing weekly bookings. Session packs and memberships.
+- **💳 Australian tax invoices:** "Tax invoice" heading, an ABN checked against the ATO check digit, GST per line, "Total price includes GST", numbers with no gaps. GST/VAT presets for 13 countries. Pay-link button and a scan-to-pay QR code. Print or save any invoice, receipt or credit note as an A4 or Letter PDF.
+- Payments: cash, bank, card or link, part payments, refunds and voids, with numbered receipts. Clients can request a refund. Returned items can be tracked.
+- **💳 Card payments through your own Stripe account**, with no platform cut. The portal never stores card numbers.
+- Reminders really send: SMTP email plus Twilio SMS/WhatsApp or any webhook. A delivery status panel and a test send. Nothing goes out until you configure it.
+- Quotes with optional extras, accepted by e-signature. Signed waivers. Gift vouchers and promo codes.
+- **📊 Reports:** revenue, no-shows, retention and who owes. Close a day (rain or illness) and email every client.
+- **🎨 Brand kit** (Business → Brand kit): light and dark logos (SVG cleaned for safety, or PNG), optional app icon, brand colours with automatic readable contrast, legal name, ABN, address, contact, footer and email signature, three invoice layouts and a live preview — applied automatically across invoices, receipts, credit notes, statements, quotes, waivers, vouchers, emails, the portal, favicon, installable-app icon and share card.
+- **👤 Profile photos** for clients, staff and owners: in-browser crop and zoom, re-encoded on the server to small WebP + JPEG with location/camera metadata removed, initials fallback, and one-time copy of the Google sign-in photo. Clients never see other clients' photos.
+- **📒 Lightweight books:** scheduled payment reminders (up to five steps before, on and after the due date), customer statements (outstanding and activity, one client or everyone), expenses with receipt photos and GST credits, a GST/BAS helper (G1, 1A, 1B) with profit and loss, and bank CSV import with suggested matches, auto-match and undo.
+- Optional Xero sync over OAuth 2.0: contacts matched by email, invoices pushed as drafts. Off by default.
+- **🌍 Six languages:** English, Spanish, French, German, Brazilian Portuguese and simplified Chinese.
+- Your data, any time: a one-click CSV zip (secrets left out), or a SQLite database copy. Nightly backups when you use the go-live script.
 
-- **Public page:** a landing hero with a large headline, a glowing orb and grid floor that follow the pointer slightly, a decorative live preview of the dashboard, and a frosted sign-in card (floating labels, show password, the authenticator code tucked behind a link). In demo mode a Try the demo button opens a dialog with the three roles.
-- **Booking:** three steps (time, details, confirm). Pick a day on a scrollable strip, pick a time chip, then confirm. On phones the summary becomes a sticky confirm bar, and a booked time ends with a check mark and a small confetti burst.
-- **Dashboard:** a bento layout with a large 12-week received chart, KPI tiles, an Up next timeline with who is booked, and shortcuts. The sidebar is grouped into sections and can collapse to icons. The top bar has Cmd/Ctrl+K search, a notification bell for things that need attention, and an account menu. On phones the main pages sit on a floating tab bar; everything else is under More.
+<p align="center">
+  <img src="docs/assets/screenshots/invoice-print.webp" alt="Printable tax invoice with bank details, pay link and QR code" width="720">
+</p>
 
-- Everything is plain CSS and JavaScript: `static/theme.css` (tokens and components), `static/kit.css` (layout), `static/ui.js` (icons, charts, the quick-jump menu). No framework and no CDN.
-- Fonts are bundled in `static/fonts/` (Inter and Space Grotesk, SIL Open Font Licence, licence files alongside), subset to Latin and served with `font-display: swap`. Chinese text uses the system font.
-- Motion is short (150-250 ms) and decorative. With `prefers-reduced-motion` it is switched off, including the confetti and the pointer parallax. Printed invoices and receipts stay white.
+## 🎨 Brand kit, profile photos and books
 
-## Configuration
+Upload your logo and colours once. They apply automatically to invoices, quotes, receipts, credit notes, statements, waivers, vouchers, emails, the booking page, the portal, sign-in, favicon, the phone app icon and the share card. Clients, staff and owners get profile photos (Google sign-in photos are copied once automatically). Also included: staged payment reminders, customer statements, expenses with receipt photos, a GST/BAS helper with profit and loss, and bank CSV import with matching.
 
-Copy `config.example.json` to `config.json` and copy `.env.example` to `.env`. Point `KIT_CONFIG` at your JSON file.
+| Logo and colours | Branded invoice | Branded email |
+| :---: | :---: | :---: |
+| <img src="docs/assets/screenshots/brand/brand-settings.webp" alt="Brand kit settings: logo and colours" width="400"> | <img src="docs/assets/screenshots/brand/invoice-branded.webp" alt="Invoice with the business logo and colours applied automatically" width="400"> | <img src="docs/assets/screenshots/brand/email-branded.webp" alt="Email header with the business logo" width="400"> |
 
-The JSON file sets:
+<details>
+<summary>More brand kit previews</summary>
 
-- business name, tagline, and logo path
-- colours: `blue` is the signature (buttons, active nav, charts) and `gold` is the glow accent; `navy`, `ink` and `paper` tune the header and light mode. The defaults are electric violet `#6d4aff` and cyan `#22d3ee`.
-- contact email, phone, and address
-- currency and timezone
-- labels: client, service, and appointment words (`Client` / `Service` / `Appointment` by default). The first-run wizard can switch these to a tutoring, music, fitness, clinic, or dance pack.
+<br>
 
-Environment variables override the file for secrets and switches:
+| Profile photos | Customer statement | Payment reminders |
+| :---: | :---: | :---: |
+| <img src="docs/assets/screenshots/brand/photo-crop.webp" alt="In-browser photo crop and zoom" width="400"> | <img src="docs/assets/screenshots/brand/statement-branded.webp" alt="Branded customer statement" width="400"> | <img src="docs/assets/screenshots/brand/reminders-stages.webp" alt="Scheduled payment reminder stages" width="400"> |
 
-| Variable | Purpose |
+| Expenses | Bank import | GST / BAS helper |
+| :---: | :---: | :---: |
+| <img src="docs/assets/screenshots/brand/expenses.webp" alt="Expenses with receipt photos" width="400"> | <img src="docs/assets/screenshots/brand/bank-import.webp" alt="Bank statement import and matching" width="400"> | <img src="docs/assets/screenshots/brand/tax-helper.webp" alt="GST and profit-and-loss helper" width="400"> |
+
+</details>
+
+## 📊 How it compares
+
+Honest comparison of the **self-hosted template in `main`** (PRs #11–#17) with typical Xero and Square plans. This is not a claim that the kit is a full accounting suite or a card terminal.
+
+| | ServiceDesk Kit | Xero | Square |
+| --- | --- | --- | --- |
+| Price | **$179 once** ($129 for the first 20 buyers) | Monthly subscription (prices have risen over time) | Monthly appointment plans, plus processing fees |
+| Where it runs | **Your** server, or a host you choose | Their cloud | Their cloud |
+| Your data | On infrastructure you control; one-click export; nightly backups | In their account | In their account |
+| Bookings, waitlist, guest manage links | Yes | No (accounting) | Appointments on paid plans |
+| Australian tax invoices, credit notes, QR pay | Yes | Yes | Invoices (support varies by country) |
+| Brand kit, profile photos & lightweight books | Yes (logos on docs/mail, statements, reminders, expenses, GST/BAS helper, bank CSV import) | Yes (full accounting & bank feeds) | Branding on paid tiers; no BAS/books |
+| Card payments | Your own Stripe account, no platform cut | Payments add-on | Square processing fees |
+| Reminders | Email and SMS through **your** providers, no markup | Yes | Yes |
+| Two-factor | Required for every account | Available | Available |
+| Client portal in your name | Yes | Statements / client tools | Booking site |
+| Languages included | Six | Varies by market | Varies by market |
+| Payroll, POS, live bank feeds | No | Yes (accounting, payroll, live feeds) | POS and hardware; payroll as an add-on |
+
+We are not affiliated with Xero or Square. Prices and plans change; check their sites before you compare.
+
+## 🔐 Security
+
+Two-factor is required for everyone. Sessions are hashed on the server, changes need a CSRF token, and a strict content security policy and security headers are on by default. Sign-in and public booking are rate-limited. Private notes are encrypted at rest. Dependencies are pinned and audited in CI. The go-live script turns on HTTPS and nightly backups.
+
+How to report a problem: [SECURITY.md](SECURITY.md). Please do not open a public issue for a vulnerability.
+
+## 💳 Pricing
+
+| | Price |
 | --- | --- |
-| `KIT_ENV` | `development` or `production` |
-| `KIT_DEMO` | `true` seeds fiction and shows the demo banner. Refused in production. |
-| `KIT_SESSION_SECRET` | Required in production. At least 32 characters. Never commit it. |
-| `KIT_SQLITE_PATH` | SQLite file. Default `data/portal.db`. |
-| `KIT_DATABASE_URL` or `DATABASE_URL` | PostgreSQL URL. When set, SQLite is not used. |
-| `KIT_XERO_ENABLED` | `false` by default. |
-| `KIT_XERO_CLIENT_ID` / `KIT_XERO_CLIENT_SECRET` | Buyer credentials. Leave empty until Xero is wanted. |
-| `KIT_SMTP_HOST` / `KIT_SMTP_PORT` / `KIT_SMTP_FROM` | Leave the host empty to keep mail queued. Nothing is sent until a host and from address are set. |
-| `KIT_SMTP_USERNAME` / `KIT_SMTP_PASSWORD` / `KIT_SMTP_TLS` | Optional SMTP login. `KIT_SMTP_TLS` defaults to true. |
-| `KIT_PAYMENTS_ENABLED` | `false` by default. Bookings and invoices work with no payment step. |
-| `KIT_PAYMENT_MODE` | `off`, `stripe`, or `link`. |
-| `KIT_STRIPE_PAYMENT_LINK` | An https Payment Link created in Stripe. The portal does not call Stripe and does not take card details. |
-| `KIT_PAYMENT_LINK` / `KIT_PAYMENT_INSTRUCTIONS` | Plain https link and a pay-by-bank note, used when mode is `link`. |
-| `KIT_COOKIE_SECURE` | Set `true` behind HTTPS. |
-| `KIT_DEFAULT_LOCALE` | Fallback language before setup saves one. `en`, `es`, `fr`, `de`, `pt` (Brazilian Portuguese) or `zh-Hans`. |
-| `KIT_BUSINESS_NAME`, `KIT_CURRENCY`, `KIT_TIMEZONE` | Optional overrides. |
-| `KIT_PUBLIC_URL`, `KIT_OUTBOUND_INTERVAL_SECONDS`, `KIT_SMTP_SSL`, `KIT_SMS_*`, `KIT_TWILIO_*`, `KIT_XERO_REDIRECT_URI`, `KIT_XERO_ACCOUNT_CODE`, `KIT_XERO_TAX_TYPE_*`, `KIT_XERO_INVOICE_STATUS` | Messaging, SMS/WhatsApp and Xero. See [docs/SETUP.md](docs/SETUP.md). |
+| Launch offer, first 20 buyers | **$129 USD**, one-time |
+| Solo, one-time | **$179 USD** |
 
-Production will not start with demo mode, a short secret, or a placeholder secret.
+One business per purchase (once the licence is approved). Source code, docs, and 12 months of updates. After that you can keep running what you have. Lemon Squeezy is the planned store, with Gumroad as backup.
 
-## Xero
+**Buy:** store link coming. Nothing is listed, and no payment is taken, until the licence is approved and the owner gives an explicit OK.
 
-Off by default (`KIT_XERO_ENABLED=false`). Invoices still move from draft, to approved, to issued, and payments are tracked inside the portal. Nothing is sent to Xero.
+Studio ($299) and Agency ($449) licences, and a hosted monthly subscription, are planned later and are not for sale yet.
 
-To turn it on, create a Xero web app, set `KIT_XERO_CLIENT_ID`, `KIT_XERO_CLIENT_SECRET` and `KIT_PUBLIC_URL`, then choose **Connect to Xero** under Settings as the owner. Approved invoices are pushed as drafts. Step-by-step instructions are in [docs/SETUP.md](docs/SETUP.md#7-xero-optional). A custom transport on `app.state.xero` still works for other accounting tools.
+## 📚 Docs
 
-## Booking, mail, credits, intake and payments
+| Guide | What it covers |
+| --- | --- |
+| [Docs index](docs/README.md) | Map of every guide |
+| [Setup](docs/SETUP.md) | Going live, tax, payments, mail, Xero, Google/Apple sign-in, backups |
+| [Buyer start guide](launch/BUYER-README.md) | The short guide that ships to buyers |
+| [Security policy](SECURITY.md) | How to report a problem, and the shipped defaults |
+| [Database schema](docs/database-schema.md) | Tables, invoices, credits, audit |
+| [Launch pack](launch/README.md) | Draft listing copy, terms and research (not a live listing) |
+| [Product site](site/index.html) | Static marketing site, ready for GitHub Pages, Vercel or Cloudflare Pages |
 
-Open times come from active services. Each upcoming date shows the seats left after confirmed term places and dated bookings. The public page can book a free seat. A client who already has an account can book the same times after sign-in. The owner sets the cancel window in hours, the reminder lead time, and the cancellation and no-show text under Settings. Clients can cancel until that window closes. Staff can cancel later, mark the visit attended, or record a no-show.
+## ❓ FAQ
 
-Creating a booking queues a confirmation and a reminder. A background sender delivers due email every `KIT_OUTBOUND_INTERVAL_SECONDS` once `KIT_SMTP_HOST` and `KIT_SMTP_FROM` are set, and texts once `KIT_SMS_PROVIDER` is `twilio` or `webhook`. `POST /api/outbound/process` does the same on demand. With nothing configured, the rows stay `queued`. See [docs/SETUP.md](docs/SETUP.md#3-reminders-that-really-send).
+**Do I need to be a developer?**
+No, but you need to be comfortable pasting one command into a server, or have someone who is. This is not a hosted app that appears by magic after you pay.
 
-Packs and memberships are a balance of sessions. Recording one does not require a payment. If you pass an amount, the portal also drafts an invoice. Marking someone present or late spends one credit from the oldest active pack. Changing that mark to absent or excused puts the credit back. The client portal shows the balance and a low-balance warning.
+**How do clients pay me?**
+Invoices can show your bank details and a payment reference, a Stripe Payment Link, or another pay link you already use. Card payments can go through your own Stripe account. The portal never stores card numbers.
 
-The first-run wizard installs an intake form for the chosen business type and requires it before that account's first portal booking. Owners can change the fields, the waiver text, and whether it is required. Answers are encrypted at rest, same as private notes. Public booking by someone who does not yet have an account is not blocked by that form.
+**Are the invoices valid tax invoices in Australia?**
+When you turn GST on and add your ABN, invoices follow the ATO's tax-invoice checklist. Check with your accountant for your situation. This is not tax advice.
 
-Payments stay off until `KIT_PAYMENTS_ENABLED=true`. Stripe mode stores only the Payment Link URL you created in Stripe. Link mode stores an https address and a pay-by-bank note. A deposit on a booking is copied from the booking settings only while payments are on. The portal rejects values that look like card numbers.
+**Can I get my data out?**
+Yes, any time: a CSV zip of everything, or the whole database file. Production also backs up every night.
 
-## Languages
+**Is this a subscription?**
+The template is not. $179 once (or $129 for the first 20 buyers), plus 12 months of updates. A hosted monthly version is being built separately and is not for sale yet.
 
-Catalogs live in `static/i18n/`. English (`en.json`) is the source. Spanish, French, German, Brazilian Portuguese (`pt.json`) and simplified Chinese (`zh-Hans.json`) are machine translations. Review them before a sale. Each file has `"review": "machine"` except English, which is `"review": "source"`.
+**Can I use it for more than one business?**
+The intended licence covers one business and one live install. A second business needs a second licence. **Final terms need the owner's approval.**
 
-Add a language by copying `en.json`, translating every key, and adding the code to `LOCALES` in `app/i18n.py` and `ALIASES` in both `app/i18n.py` and `static/i18n.js`. `python scripts/check_i18n.py` fails if a catalog is missing a key, has an extra key, or if the code calls a key that is not in English.
+## ⚖️ Licence
 
-The active language is chosen in this order: the language saved on the account, the language chosen in the header (stored in the `portal_locale` cookie), the browser `Accept-Language` header, then the business default. Setup and Settings store the business locale, country, currency, time zone, week start, date style and tax label. Times are stored in UTC and shown in the business time zone, or in a personal time zone when the account has one. Wording packs (client, service, appointment and the other business types) are translated in every catalog.
+`LICENSE` is a **draft** single-business licence. It needs the owner's approval before any sale. Suggested terms: one business, you may change the code for that business's own use, no resale or redistribution, no warranty.
 
-The layout uses logical CSS properties so a future right-to-left language can be added without flipping every rule by hand. No right-to-left language is included yet.
-
-## Deploy
-
-Your own server, with HTTPS and backups (recommended):
-
-```sh
-./scripts/deploy.sh production book.yourbusiness.com you@yourbusiness.com
-```
-
-Same as `./scripts/go-live.sh` above. It uses `docker-compose.prod.yml`: the portal (production mode, SQLite in a volume, non-root, health-checked), Caddy for HTTPS, and a backup container. Re-run it after an upgrade; your `.env` and data are kept.
-
-Local demo container:
-
-```sh
-./scripts/deploy.sh local
-```
-
-That is `docker compose up --build`. The compose file turns demo mode on and stores SQLite in a volume. Do not expose it publicly; the demo password is published.
-
-Fly.io example: edit the app name in `fly.toml`, set the secrets in Fly, then `./scripts/deploy.sh fly`.
-
-Render example: use `render.yaml` and `./scripts/deploy.sh render`. The command prints the dashboard step. Secrets stay in the host, not in git.
-
-`GET /api/health` is the health check. It reports database type, whether Xero is enabled and whether texts are configured. It does not return secrets or customer records.
-
-## Upgrading
-
-1. Back up: `python -m app.backup` (or `docker compose -f docker-compose.prod.yml exec backup python -m app.backup`).
-2. Keep `config.json` and `.env`. Replace the application files.
-3. Start the app again. New tables are created with `CREATE TABLE IF NOT EXISTS`, and new columns are added in place (schema version 5). Existing rows are left in place.
-4. There is no destructive migration. Read the new README before you start.
-
-## Tests
+## 🧪 Tests
 
 ```sh
 python -m pip install -r requirements-dev.txt
@@ -209,22 +257,21 @@ KIT_TEST_POSTGRES_URL=postgresql://kit:password@127.0.0.1:5432/kit python -m pyt
 
 With the URL set, `tests/test_brand_kit.py` runs every brand, photo and books test on both SQLite and PostgreSQL.
 
-## Split this folder into its own repository
+The product workflow is described in [docs/ci/quality.yml](docs/ci/quality.yml). Copy it to `.github/workflows/quality.yml` if you split this folder into its own repository.
 
-From the parent checkout:
+## Deploy and upgrades
 
-```sh
-git subtree split --prefix=staff-portal-kit -b service-portal-export
-```
+- Production: `./scripts/deploy.sh production your.domain you@yourbusiness.com` (same as go-live).
+- `GET /api/health` is the health check. It does not return secrets or customer records.
+- To upgrade: back up (`python -m app.backup`), keep `config.json` and `.env`, replace the application files, and start again. New tables and columns are added in place. There is no destructive migration.
 
-Or copy this directory somewhere new and run `git init` there.
+---
 
-The workflow that belongs to the product is `.github/workflows/quality.yml` inside this folder. A parent checkout may also have a workflow that runs the same commands so the folder is tested before it is split. That parent file is not part of this product and is not required after the split.
-
-After the split, the new repository root is this folder. Install, configure, and deploy as above.
-
-## Still to decide
-
-- `LICENSE` is a draft single-business licence. It needs the owner's approval before any sale.
-- Approved email notices still wait for a mail provider of their own. Booking mail uses the SMTP settings above and stays queued when those settings are empty.
-- Add field encryption only if you replace the included note encryption. Private notes and authenticator secrets are encrypted at rest with `KIT_DATA_KEY` (or a key file in local demo). Back up that key with the database. Changing it makes existing notes unreadable.
+<p align="center">
+  <a href="#servicedesk-kit">Top</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="docs/SETUP.md">Setup</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="launch/README.md">Launch pack</a> ·
+  <a href="LICENSE">Licence</a>
+</p>

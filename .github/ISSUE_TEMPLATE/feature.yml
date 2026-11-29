@@ -1,0 +1,27 @@
+name: Feature idea
+description: Suggest an improvement to the portal.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for the idea. Please keep this about the product, and do not include real client data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve
+      description: Who needs it, and what they cannot do today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: A short description of what you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: extras
+    attributes:
+      label: Anything else
+      description: Links, sketches, or how you work around it today (optional).

@@ -2,9 +2,9 @@
 
 Living status for the next agent (Codex, Antigravity, or anyone else). Read [AGENTS.md](AGENTS.md) first. **Update this file at the end of every session**, including a new row in the [session log](#session-log).
 
-As of **Sunday 29 November 2026, evening, Australia/Melbourne (AEDT, UTC+11)**.
+As of **Sunday 29 November 2026, late evening, Australia/Melbourne (AEDT, UTC+11)**.
 
-`main` is at `9f7fedd` (`Merge pull request #15 from U1-OS/perfection-pass`). The repo is private: [U1-OS/ServiceDesk-Kit](https://github.com/U1-OS/ServiceDesk-Kit).
+`main` is at `af8e27a` (`Merge pull request #16 from U1-OS/agent-handoff`, with PR #17 `brand-kit-v2` also merged at `ecb49b7`). The repo is private: [U1-OS/ServiceDesk-Kit](https://github.com/U1-OS/ServiceDesk-Kit).
 
 ## How to resume in 5 minutes
 
@@ -26,7 +26,7 @@ Starter prompts you can paste are in [docs/PROMPTS.md](docs/PROMPTS.md).
 
 ## Current state
 
-Pull requests **#11 through #15 are merged into `main`**. Andrew merges; do not merge anything yourself. No listing, public Pages site or paid deploy is live.
+Pull requests **#11 through #17 are merged into `main`** (PR #18 was a duplicate of #17 and was closed). Andrew merges; do not merge anything yourself. No listing, public Pages site or paid deploy is live.
 
 ### What is on `main`
 
@@ -35,13 +35,13 @@ Pull requests **#11 through #15 are merged into `main`**. Andrew merges; do not 
 - **Booking and demand (PRs #14, #15):** Invoice a visit (one or a batch). Weekly or monthly memberships and session packs. Standing weekly bookings. Close a day and email every client. Quotes with optional extras, accepted by e-signature. Signed waivers with a printable certificate. Gift vouchers and promo codes. Guests can move or cancel from a signed email link, no login. Self-filling waitlist with a timed claim link. Closed days stay closed.
 - **Sign-in (PR #13):** Google and Apple (OIDC; Apple `.p8`, private relay, name on first sign-in only) plus email and password. Details prefilled from the provider. Automatic linking by verified email. Two-factor required for everyone (authenticator or passkey; recovery codes; optional email codes for clients). Providers stay off until keys are set. See `docs/SETUP.md` section 8.
 - **Hardening and go-live (PR #15):** First-run 7-step setup guide ending with the booking link and a QR code. Accessibility pass (axe issues on the audited screens brought to 0). Mobile performance improved. Strict security headers and CSP, rate limits, installable app with an offline shell, nightly backups and restore, `scripts/go-live.sh` for one-command HTTPS deploy. Full test suite on SQLite and PostgreSQL. Sample CI in `docs/ci/quality.yml`.
+- **Brand kit, profile photos and lightweight books (PR #17):** One brand kit (`app/brandkit/core.py`: light/dark SVG or PNG logos, optional app icon, brand colours with automatic readable contrast, legal footer, email signature, three invoice layouts, live preview) applied automatically across invoices, receipts, credit notes, statements, quotes, waivers, vouchers, emails, portal, favicon, PWA icon and share card. Profile photos for clients, staff and owners (in-browser crop/zoom, EXIF stripped, initials fallback, one-time Google photo copy). Lightweight books: scheduled payment reminders (up to five stages), customer statements, expenses with receipt photos and GST credits, GST/BAS helper (G1, 1A, 1B) with profit and loss, and bank CSV import with matching and undo.
+- **Agent handoff (PR #16):** `AGENTS.md`, `GEMINI.md`, `.agent/rules/project.md`, `HANDOFF.md` and `docs/PROMPTS.md`.
 - **Also already on `main`:** SMTP email and Twilio or webhook texts, optional Xero draft invoice sync, CSV/SQLite export, read-only ICS calendar feeds, review requests, six languages, encrypted private notes and intake answers, audit trail, rosters and clock-in.
-
-The first-run guide already lets a business set a logo and a colour. A fuller brand kit (logos on every document and email, profile photos, books) is in flight on `brand-kit`, not yet on `main`.
 
 ### Tests on `main`
 
-PR #15 reported 97 passing on SQLite (1 skipped, PostgreSQL-only) and 98 passing on PostgreSQL, with `check_i18n` and `check_unbranded` clean. Re-run the suite after every change.
+112 passing on SQLite (1 skipped, PostgreSQL-only), with `check_i18n` (1,608 keys across 6 languages) and `check_unbranded` clean. Re-run the suite after every change.
 
 ## Business context
 
@@ -73,14 +73,13 @@ These were running when this handoff was written. Check GitHub first — a branc
 
 | Branch | What it does | GitHub status as of this handoff |
 | --- | --- | --- |
-| `brand-kit` | One brand kit (logo, colours, legal footer, email signature, invoice layouts) applied automatically to invoices, receipts, credit notes, statements, quotes, waivers, vouchers, emails, the portal, favicon, the installable-app manifest and the share image. Profile photos for clients, staff and owners (crop, metadata stripped, initials fallback, Google picture import). Books: scheduled payment reminders (up to five stages), customer statements, expenses with receipt photos, GST/BAS helper (G1, 1A, 1B) and profit and loss, bank CSV import and reconciliation. | Pushed as `017345b`. **No PR open yet.** Based on `20c9a12`, which is **before PR #15**, so rebase onto `main` before opening the PR. Do not force push. |
+| `github-showcase` | Launch pack, docs and compressed screenshots in the repo (not the zip). Rebuilt README with galleries and a fair comparison against Xero and Square. Dark static product site (`site/`) with pricing and placeholder Buy button, ready for GitHub Pages (`docs/ci/pages.yml`, manual `workflow_dispatch` once copied to `.github/workflows/`) or Vercel/Cloudflare Pages. | Rebased onto `main` (`af8e27a`), updated for merged PR #17, broken footer links in screenshot docs fixed, `pages.yml` staged in `docs/ci/pages.yml`, checks and 112 tests passing. Pushed to GitHub with an open PR into `main` (waiting on Andrew to merge; Pages stays off). |
 | `hosted-saas` | Hosted monthly subscription: marketing, pricing, security and legal pages with click-to-accept at sign-up; seller console; tenancy; Stripe billing (placeholder prices); platform database. Draft legal text includes terms, privacy, refunds, a data processing addendum, cookies, acceptable use and subprocessors. | Substantial local work under `app/saas/`, `static/saas/` and `tests/test_saas.py`. **Not on GitHub yet.** Also started from `20c9a12`; rebase onto `main`. A lawyer should review the drafts, and Andrew must OK them, before any go-live. |
-| `security-hardening` | Deeper security on top of PR #15: review pages and actions for break-ins and leaks; a list of signed-in devices with sign-out-everywhere; new-sign-in alerts; leaked-password checks; two-factor again before risky actions; tighter secret and backup handling; a stronger audit log; scans on every change. | Branched from current `main` (`9f7fedd`). Early local work includes `app/sec/` (password hashing upgrade and a breached-password check using the Have I Been Pwned range API, with a local common-password fallback). **Not on GitHub yet.** |
-| `github-showcase` | Put the launch pack, docs and screenshots into the repo (not the zip). Rebuild the README with screenshots and a comparison against Xero and Square. Add a dark product site with pricing and a Buy button, ready for GitHub Pages and also for Vercel (Pages on a private repo needs a paid GitHub plan). Nothing goes public until Andrew turns Pages on or OKs a Vercel deploy. | Branch created from current `main`. **No commits on GitHub yet.** |
+| `security-hardening` | Deeper security on top of PR #15: review pages and actions for break-ins and leaks; a list of signed-in devices with sign-out-everywhere; new-sign-in alerts; leaked-password checks; two-factor again before risky actions; tighter secret and backup handling; a stronger audit log; scans on every change. | Branched from `9f7fedd`. Early local work includes `app/sec/` (password hashing upgrade and a breached-password check using the Have I Been Pwned range API, with a local common-password fallback). **Not on GitHub yet.** Rebase onto latest `main`. |
 
 If you take one of these over, rebase onto `main`, push the branch (no force), open the PR, and update this section.
 
-Older branches such as `futuristic-ui`, `polish-pass`, `social-sign-in`, `customer-demand` and `perfection-pass` are already merged. Leave them alone unless you need to read history. Do not revive them for new work.
+Older branches such as `futuristic-ui`, `polish-pass`, `social-sign-in`, `customer-demand`, `perfection-pass`, `agent-handoff` (PR #16) and `brand-kit-v2` (PR #17; `brand-kit` PR #18 closed as duplicate) are already merged. Leave them alone unless you need to read history. Do not revive them for new work.
 
 ## Waiting on Andrew
 
@@ -119,4 +118,5 @@ Append a row at the end of every session. Times are Australia/Melbourne (AEDT, U
 
 | When (AEDT) | Who | Branch / PR | What happened |
 | --- | --- | --- | --- |
-| 29 Nov 2026, evening | Handoff for Codex and Antigravity (requested in t64u) | `agent-handoff` | Added `AGENTS.md`, `GEMINI.md`, `.agent/rules/project.md`, `HANDOFF.md` and `docs/PROMPTS.md`. Opened a pull request into `main`. Did not merge. |
+| 29 Nov 2026, evening | Handoff for Codex and Antigravity (requested in t64u) | `agent-handoff` / PR #16 | Added `AGENTS.md`, `GEMINI.md`, `.agent/rules/project.md`, `HANDOFF.md` and `docs/PROMPTS.md`. Merged into `main`. |
+| 29 Nov 2026, 23:23 | Antigravity (continuing Grok Bot's `github-showcase`, t63u/t66u) | `github-showcase` | Imported `github-showcase` from local transfer bundle, rebased onto latest `main` (`af8e27a`), updated README/site/launch/screenshot docs for merged PR #17 (`brand-kit-v2`), fixed 6 broken relative footer links in screenshot READMEs, moved `pages.yml` to `docs/ci/pages.yml` (matching `docs/ci/quality.yml` since the CLI token omits `workflow` scope), verified `check_unbranded`, `check_i18n` (1,608 keys) and `pytest` (112 passed, 1 skipped), pushed branch and opened PR into `main`. Did not merge or turn Pages on. |

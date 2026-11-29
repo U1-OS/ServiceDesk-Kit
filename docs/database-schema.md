@@ -1,4 +1,11 @@
-# Database schema design
+<p align="center">
+  <img src="assets/header.webp" alt="ServiceDesk Kit" width="1200">
+</p>
+
+# 📊 Database schema design
+
+> [!NOTE]
+> This is the design note for the schema. Runtime behaviour follows the application code and `docs/SETUP.md`.
 
 This is a target design for the ServiceDesk Kit database. It is not a migration, and it does not change the running application. The tables in `app/db.py` stay the source of truth until a later change applies one of the phases below.
 
@@ -8,7 +15,7 @@ Later phases that do change a constraint the app relies on are marked **app-coup
 
 `schema_migrations` already records versions `1` and `2` when the app starts, even though `SCHEMA` is applied as one script. The next free version is `3`.
 
-## What the database is today
+## ✨ What the database is today
 
 SQLite is the default. PostgreSQL is used when `KIT_DATABASE_URL` or `DATABASE_URL` is set. `PostgresConn.executescript` rewrites the shared `SCHEMA` string:
 
@@ -25,7 +32,7 @@ Invoices are one description and one `amount_cents`, with status `draft`, `appro
 
 `audit_log` is append-only application logging. `portal_settings` is a key/value bag for booking policy, labels, and business type.
 
-## Portability
+## 🌍 Portability
 
 New SQL has to run through the same two engines.
 
@@ -50,7 +57,7 @@ Foreign keys on money and attendance use the default `NO ACTION` (do not cascade
 
 Both engines already run with a transaction per request (`Database.session`). Counters and credit spends rely on that transaction, not on engine-specific locks in the SQL the app can express today. The PostgreSQL wrapper does not surface `FOR UPDATE`. Where a race matters, use a compare-and-set update (`UPDATE ... WHERE next_number=?`) and retry when the following `SELECT` does not show the expected value. SQLite serialises writers. PostgreSQL will fail the loser of a unique constraint, which the app already turns into `Conflict`.
 
-## Tenant and location strategy
+## ✨ Tenant and location strategy
 
 One column is the tenant id: `organization_id`. There is no second `tenant_id`. A location is a site inside a tenant, not a tenant.
 
@@ -68,7 +75,7 @@ When a second business shares the database:
 
 Do not add `organization_id` to `schema_migrations`. That table is the install, not a tenant.
 
-## People
+## ✨ People
 
 Three ideas stay separate.
 
@@ -130,7 +137,7 @@ Staff do not see invoices today (`GET /api/invoices` returns 403). The seed shou
 
 Location-scoped assignments matter only after a second location exists. With one location, `location_id` on the assignment is null.
 
-## Services, schedule, bookings, attendance, credits
+## 📅 Services, schedule, bookings, attendance, credits
 
 ### Services and the timetable
 
@@ -172,7 +179,7 @@ Target behaviour, app-coupled: the ledger is append-only. A reversal is a new ro
 
 Spending one credit for `present` or `late`, and putting it back for `absent` or `excused`, stays the business rule. The schema does not invent a second credit type.
 
-## Payments
+## 💳 Payments
 
 No card data. There is no column for a card number, CVC, expiry, track, or a processor payload that might contain them. `processor` is a short name such as `stripe`. `processor_ref` is an opaque id that processor returns (a payment intent or charge id), never a card token and never the digits. The application already rejects values that look like card numbers. The same check applies to `processor_ref`, `payment_url`, and `payment_note`.
 
@@ -207,7 +214,7 @@ Phase 7 backfills a `payments` row from those, with `invoice_id` or `booking_id`
 
 A refund is a new `payments` row, `kind = 'refund'`, `refund_of_id` set, amount up to the unrefunded remainder of the original. If the original was allocated to an invoice, a negative allocation (or an allocation to a credit note) reduces the amount paid. The original row can move to `refunded` when the remainder is zero. No card data is required to record that the refund happened outside the app.
 
-## Invoicing
+## 💳 Invoicing
 
 The target is close to a Xero sales invoice, without becoming a full ledger. The portal remains the place invoices are drafted and approved. Accounting sync still runs only after approval, which is the rule `XeroIntegration.push_approved_invoice` already enforces. Xero stays optional. `provider` and `provider_id` on `invoices` stay, because send writes them.
 
@@ -298,7 +305,7 @@ A guardian, Priya, holds the account. Leo and Amina are participants. Priya's us
 4. Leo is marked present. One credit is spent from the oldest active pack, through `credit_ledger`, as today.
 5. A missed visit is marked `no_show`. The credit rule for bookings is unchanged (a no-show is not `attended`, so it does not spend). If the business charges a fee, that is a new draft invoice and a `noshow_fee` payment, not a card charge.
 
-## Encryption, soft delete, timestamps, audit
+## 🔐 Encryption, soft delete, timestamps, audit
 
 ### Standard columns
 
@@ -347,7 +354,7 @@ There is no database trigger for audit, for the portability reasons above. Calle
 
 Login attempts stay in `login_attempts` (email, success, time). That table is a throttle, not an audit product. A retention delete of old attempts is safe. A retention delete of `audit_log` is not part of this design.
 
-## Mobile applications
+## 📱 Mobile applications
 
 iOS and Android share this backend. The PWA keeps the cookie session on `/api/...`. Mobile uses `/api/v1/...` and bearer tokens. The two can run against the same tables.
 
@@ -403,7 +410,7 @@ Bookings and payments also store `idempotency_key` on the row, with a partial un
 
 Web cookie routes do not have to send the header. Mobile v1 does.
 
-## Diagrams
+## 📊 Diagrams
 
 People, tenancy, and permissions:
 
@@ -465,7 +472,7 @@ erDiagram
   users ||--o{ idempotency_keys : retries
 ```
 
-## Table by table
+## 📊 Table by table
 
 Conventions for every new table: `id INTEGER PRIMARY KEY AUTOINCREMENT`, `organization_id` unless the table is install-wide, `created_at`, `updated_at`. Soft-delete tables also have `deleted_at`. Types are the portable ones from the portability section. "Added" means a column on a table that already exists.
 
@@ -589,7 +596,7 @@ Conventions for every new table: `id INTEGER PRIMARY KEY AUTOINCREMENT`, `organi
 
 **push_deliveries** (new). `device_id`, `kind`, `entity_type`, `entity_id`, `status`, `created_at`, `sent_at`.
 
-## Mapping and migration phases
+## 🚀 Mapping and migration phases
 
 Current rows are not rewritten in place beyond backfills that copy them into new columns or new tables. The running application keeps working after each early phase because it does not read the new objects and its inserts still list the old columns.
 
@@ -672,7 +679,7 @@ Only when one install must host two businesses and a person might belong to both
 
 Each phase is one `schema_migrations` version, applied once, forward only. Early phases do not delete columns the application reads: `users.role`, `participants.family_id`, `classes.instructor_id`, `invoices.amount_cents`, `invoices.status`, booking deposit columns, or `invoice_payments`.
 
-## API surface for the mobile apps
+## 📱 API surface for the mobile apps
 
 v1 is JSON. Errors stay a stable object: `{"detail": "..."}` matches the current HTTP errors, and v1 may add `"code"` beside `detail` without removing it. Amounts are integer cents. Times are the same UTC text the database stores. Identifiers are integers, except tokens and idempotency keys, which are strings.
 
@@ -728,7 +735,7 @@ Payment request bodies accept `payment_url`, `payment_note`, `method`, `amount_c
 
 Offline writes the phone may queue are booking create, booking cancel, and message send. Each carries an idempotency key stored on the device until the server response is saved. Attendance, payments, refunds, invoice issue, and credit changes are online only.
 
-## Open questions
+## ✨ Open questions
 
 1. **GST inclusive or exclusive.** This design treats advertised prices as inclusive for an Australian consumer service, controlled by `organizations.tax_inclusive`. A business that quotes ex-GST would set that to `0`. Confirm before invoice code starts extracting tax. Historical invoices stay tax-free in the backfill either way.
 2. **Blocking issue on a missing ABN.** The seller tax number is a column, not a gate. Some businesses will want issue refused until `legal_name` and `tax_number` are set.
@@ -750,3 +757,15 @@ Offline writes the phone may queue are booking create, booking cancel, and messa
 18. **Payroll.** Workers can be rostered and can clock in. This design does not pay them, export timesheets, or store tax file numbers.
 19. **Accounting depth.** Sync stores remote ids for invoices first, matching today's send path. Payments, credit notes, and contacts can follow. There is no general ledger, reconciliation, or bank feed.
 20. **Retention.** Login attempts, expired idempotency keys, and consumed auth challenges can be deleted. Audit rows and issued invoices cannot, under this design. A legal retention period is not set here.
+
+
+---
+
+<p align="center">
+  <a href="../README.md">Home</a> ·
+  <a href="README.md">Docs</a> ·
+  <a href="SETUP.md">Setup</a> ·
+  <a href="../SECURITY.md">Security</a> ·
+  <a href="../launch/README.md">Launch pack</a> ·
+  <a href="../LICENSE">Licence</a>
+</p>
