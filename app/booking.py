@@ -451,3 +451,69 @@ def set_outcome(conn, booking_id: int, user: dict, status: str) -> dict:
     updated = conn.execute("SELECT * FROM bookings WHERE id=?", (booking_id,)).fetchone()
     lesson = conn.execute("SELECT title, start_time FROM classes WHERE id=?", (row["class_id"],)).fetchone()
     return _public_view(updated, lesson)
+
+
+def _move(conn, settings, row, *, class_id: int, occurrence_date: str) -> dict:
+    if row["status"] != "booked":
+        raise PortalError(409, t("error.cancelBooked"))
+    if int(class_id) == int(row["class_id"]) and occurrence_date == row["occurrence_date"]:
+        raise PortalError(409, t("error.sameTime"))
+    # Free the old seat first so a move inside the same full time still works.
+    mailer.skip_queued(conn, row["id"], "Booking was moved to another time.")
+    conn.execute("UPDATE bookings SET status='cancelled', cancelled_at=? WHERE id=?", (now_iso(), row["id"]))
+    created = create_booking(
+        conn, settings, class_id=class_id, occurrence_date=occurrence_date, name=row["guest_name"],
+        email=row["guest_email"], phone=row["guest_phone"], participant_id=row["participant_id"],
+        family_id=row["family_id"], enforce_public=False,
+    )
+    conn.execute("UPDATE bookings SET rescheduled_from=? WHERE id=?", (row["id"], created["id"]))
+    conn.execute("UPDATE payments SET booking_id=? WHERE booking_id=? AND invoice_id IS NULL", (created["id"], row["id"]))
+    created["rescheduled_from"] = row["id"]
+    return created
+
+
+def reschedule_booking(conn, settings, booking_id: int, user: dict, *, class_id: int, occurrence_date: str) -> dict:
+    row = _load(conn, booking_id)
+    if not _owns(conn, row, user):
+        raise PortalError(404, t("error.bookingMissing"))
+    if user["role"] == "family":
+        lesson = conn.execute("SELECT * FROM classes WHERE id=?", (row["class_id"],)).fetchone()
+        start = _start(row["occurrence_date"], lesson["start_time"], settings.timezone)
+        if cancel_blocked(start, read_policy(conn)["cancel_window_hours"]):
+            raise PortalError(409, t("error.rescheduleClosed"))
+    return _move(conn, settings, row, class_id=class_id, occurrence_date=occurrence_date)
+
+
+def reschedule_with_token(conn, settings, token: str, *, class_id: int, occurrence_date: str) -> dict:
+    row = conn.execute("SELECT * FROM bookings WHERE cancel_token_hash=?", (_token_hash(token or ""),)).fetchone()
+    if not row:
+        raise PortalError(404, t("error.bookingMissing"))
+    lesson = conn.execute("SELECT * FROM classes WHERE id=?", (row["class_id"],)).fetchone()
+    start = _start(row["occurrence_date"], lesson["start_time"], settings.timezone)
+    if cancel_blocked(start, read_policy(conn)["cancel_window_hours"]):
+        raise PortalError(409, t("error.rescheduleClosed"))
+    return _move(conn, settings, row, class_id=class_id, occurrence_date=occurrence_date)
+
+
+def queue_review_request(conn, booking_id: int, *, business: str, review_link: str, delay_hours: int) -> bool:
+    """After a visit is marked attended, ask once for a review (email and/or text)."""
+    if not review_link:
+        return False
+    row = conn.execute("SELECT * FROM bookings WHERE id=?", (booking_id,)).fetchone()
+    if not row or row.get("review_requested_at") or row["status"] != "attended":
+        return False
+    email = (row.get("guest_email") or "").strip()
+    phone = (row.get("guest_phone") or "").strip()
+    if not email and not phone:
+        return False
+    when = (datetime.now(timezone.utc) + timedelta(hours=delay_hours)).isoformat()
+    body = t("mail.body.review", business=business, link=review_link)
+    subject = t("mail.subject.review_request", business=business)
+    if email:
+        mailer.enqueue(conn, channel="email", kind="review_request", to_address=email, subject=subject, body=body,
+                       booking_id=booking_id, scheduled_for=when)
+    if phone:
+        mailer.enqueue(conn, channel="sms", kind="review_request", to_address=phone, subject="", body=body[:500],
+                       booking_id=booking_id, scheduled_for=when)
+    conn.execute("UPDATE bookings SET review_requested_at=? WHERE id=?", (now_iso(), booking_id))
+    return True
