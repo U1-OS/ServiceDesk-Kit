@@ -1451,7 +1451,7 @@ async function staffView() {
       </div>
       <div class="grid-2">
         <label class="field">${esc(t("safety.emergencyContact"))}<input class="input" name="emergency_contact" value="${esc(w?.emergency_contact || "")}" maxlength="160"></label>
-        ${!isEdit ? `<label class="field">${esc(t("safety.personRole"))}<select class="input" name="role"><option value="staff">Staff</option><option value="manager">Manager</option></select></label>` : `<label class="field">${esc(t("staff.hourlyRate"))}<input class="input" name="hourly_rate" inputmode="decimal" value="${esc(centsToInput(w?.hourly_rate_cents || 0))}"></label>`}
+        ${!isEdit ? `<label class="field">${esc(t("safety.personRole"))}<select class="input" name="role"><option value="staff">Staff</option><option value="manager">Manager</option></select></label>` : (data.can_view_pay ? `<label class="field">${esc(t("staff.hourlyRate"))}<input class="input" name="hourly_rate" inputmode="decimal" value="${esc(centsToInput(w?.hourly_rate_cents || 0))}"></label>` : `<div></div>`)}
       </div>`,
     async (f) => {
       const payload = {
@@ -1758,9 +1758,9 @@ async function timesheetsView() {
   const pcfg = data.payroll_settings || {pay_cycle: "fortnightly", auto_generate: true, super_rate_pct: 11.5, standard_day_hours: 8.0};
   const period = data.period || {start: "", end: "", cycle: pcfg.pay_cycle};
   const payslips = data.payslips || [];
-  const manage = isManager();
+  const canViewPay = Boolean(data.can_view_pay);
 
-  const headActions = manage ? `<a class="button secondary" href="/api/timesheets/csv" download>${esc(t("timesheets.exportCsv"))}</a>` : "";
+  const headActions = canViewPay ? `<a class="button secondary" href="/api/timesheets/csv" download>${esc(t("timesheets.exportCsv"))}</a>` : "";
   const clockedTime = open?.clock_in ? new Intl.DateTimeFormat(i18n.locale(), {timeStyle: "short", timeZone: activeZone()}).format(new Date(open.clock_in)) : "";
   const clockCard = `<section class="clock-banner ${open ? "is-in" : ""}">
     <div class="clock-meta"><span class="clock-dot" aria-hidden="true"></span><div><h2>${esc(open ? t("roster.clockedIn") : t("roster.clockedOut"))}</h2><p>${esc(open ? t("roster.clockedSince", {time: clockedTime}) : t("timesheets.clockHint"))}</p></div></div>
@@ -1773,11 +1773,11 @@ async function timesheetsView() {
   const kpis = `<div class="kpi-row">
     ${metricCard({label: t("timesheets.activeNow"), value: s.active_now || 0, icon: "clock"}, 0)}
     ${metricCard({label: t("timesheets.totalHours"), value: Math.round((s.total_minutes || 0) / 60), icon: "schedule"}, 1)}
-    ${metricCard({label: t("timesheets.grossPay"), value: s.total_pay_cents || 0, kind: "money", icon: "wallet"}, 2)}
-    ${metricCard({label: t("timesheets.estSuper"), value: s.total_super_cents || 0, kind: "money", icon: "trend"}, 3)}
+    ${canViewPay ? metricCard({label: t("timesheets.grossPay"), value: s.total_pay_cents || 0, kind: "money", icon: "wallet"}, 2) : ""}
+    ${canViewPay ? metricCard({label: t("timesheets.estSuper"), value: s.total_super_cents || 0, kind: "money", icon: "trend"}, 3) : ""}
   </div>`;
 
-  const cycleBar = manage ? `<form id="payroll-cycle-form" class="inline-bar" style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+  const cycleBar = canViewPay ? `<form id="payroll-cycle-form" class="inline-bar" style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
     <label class="field" style="min-width:150px;margin:0">${esc(t("payroll.cycle"))}
       <select class="input" name="pay_cycle">
         <option value="weekly" ${pcfg.pay_cycle === "weekly" ? "selected" : ""}>${esc(t("payroll.weekly"))}</option>
@@ -1803,10 +1803,7 @@ async function timesheetsView() {
       <td><span class="who"><span class="emp-code">${esc(w.employee_code)}</span><strong>${esc(w.name)}</strong></span></td>
       <td class="num">${Number(w.worked_hours || 0).toFixed(2)}h</td>
       <td><span class="micro">${esc(leaveSummary)}</span></td>
-      <td class="num">${cash(w.hourly_rate_cents || 0)}</td>
-      <td class="num">${cash(w.super_cents || 0)}</td>
-      <td class="num"><strong>${cash(w.gross_pay_cents || 0)}</strong></td>
-      <td class="row-actions"><a class="button sm secondary" href="/api/payroll/payslip/${w.staff_id}/print?start=${encodeURIComponent(period.start)}&end=${encodeURIComponent(period.end)}" target="_blank" rel="noopener">${icon("finance")}${esc(t("timesheets.payslip"))}</a></td>
+      ${canViewPay ? `<td class="num">${cash(w.hourly_rate_cents || 0)}</td><td class="num">${cash(w.super_cents || 0)}</td><td class="num"><strong>${cash(w.gross_pay_cents || 0)}</strong></td><td class="row-actions"><a class="button sm secondary" href="/api/payroll/payslip/${w.staff_id}/print?start=${encodeURIComponent(period.start)}&end=${encodeURIComponent(period.end)}" target="_blank" rel="noopener">${icon("finance")}${esc(t("timesheets.payslip"))}</a></td>` : ""}
     </tr>`;
   }).join("");
 
@@ -1814,16 +1811,16 @@ async function timesheetsView() {
     <td><span class="who"><span class="emp-code">${esc(e.employee_code || "")}</span><strong>${esc(`${e.first_name || ""} ${e.last_name || ""}`.trim())}</strong></span></td>
     <td>${esc(formatDay(String(e.clock_in || "").slice(0, 10)))}<span class="micro">${esc(String(e.clock_in || "").slice(11, 16))}${e.clock_out ? ` – ${esc(String(e.clock_out).slice(11, 16))}` : ""}</span></td>
     <td class="num">${e.duration_minutes ? `${(Number(e.duration_minutes) / 60).toFixed(2)}h` : "—"}</td>
-    <td class="num">${cash(e.gross_pay_cents || 0)}</td>
+    ${canViewPay ? `<td class="num">${cash(e.gross_pay_cents || 0)}</td>` : ""}
     <td>${pill(e.status)}</td>
   </tr>`).join("");
 
   app.innerHTML = shell(t("nav.timesheets"), `${kpis}${clockCard}
     <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("wallet")}</span>${esc(t("timesheets.payrollTitle"))}</h2></div>${cycleBar}
-      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th class="num">${esc(t("timesheets.hours"))}</th><th>${esc(t("payroll.leaveTimeOff"))}</th><th class="num">${esc(t("staff.hourlyRate"))}</th><th class="num">${esc(t("timesheets.estSuper"))}</th><th class="num">${esc(t("timesheets.grossPay"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${payrollRows || `<tr><td colspan="7">${empty("timesheets.none")}</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th class="num">${esc(t("timesheets.hours"))}</th><th>${esc(t("payroll.leaveTimeOff"))}</th>${canViewPay ? `<th class="num">${esc(t("staff.hourlyRate"))}</th><th class="num">${esc(t("timesheets.estSuper"))}</th><th class="num">${esc(t("timesheets.grossPay"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th>` : ""}</tr></thead><tbody>${payrollRows || `<tr><td colspan="${canViewPay ? 7 : 3}">${empty("timesheets.none")}</td></tr>`}</tbody></table></div>
     </section>
     <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("clock")}</span>${esc(t("timesheets.logTitle"))} <span class="count">${entries.length}</span></h2></div>
-      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th>${esc(t("roster.date"))}</th><th class="num">${esc(t("timesheets.hours"))}</th><th class="num">${esc(t("timesheets.grossPay"))}</th><th>${esc(t("common.status"))}</th></tr></thead><tbody>${logRows || `<tr><td colspan="5">${empty("timesheets.none")}</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.staffMember"))}</th><th>${esc(t("roster.date"))}</th><th class="num">${esc(t("timesheets.hours"))}</th>${canViewPay ? `<th class="num">${esc(t("timesheets.grossPay"))}</th>` : ""}<th>${esc(t("common.status"))}</th></tr></thead><tbody>${logRows || `<tr><td colspan="${canViewPay ? 5 : 4}">${empty("timesheets.none")}</td></tr>`}</tbody></table></div>
     </section>`, headActions);
 
   app.querySelector("#payroll-cycle-form")?.addEventListener("submit", async (event) => {

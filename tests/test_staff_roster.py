@@ -138,3 +138,13 @@ def test_worker_profiles_auto_emp_codes_and_leave_workflow(make_client):
     # Staff cannot download another staff member's resume
     forbidden_resume = client.get(f"/api/staff/{w['id']}/resume")
     assert forbidden_resume.status_code == 403
+
+    # Only owners can view staff pay rates, earnings, payslips, or payroll CSV
+    assert staff_view.json()["can_view_pay"] is False
+    assert self_card["hourly_rate_cents"] == 0
+    ts_staff = client.get("/api/timesheets")
+    assert ts_staff.status_code == 200
+    assert ts_staff.json()["can_view_pay"] is False
+    assert ts_staff.json()["summary"]["total_pay_cents"] == 0
+    assert client.get(f"/api/payroll/payslip/{world['staff']}/print").status_code == 403
+    assert client.get("/api/timesheets/csv").status_code == 403

@@ -1110,7 +1110,10 @@ def create_app():
                 (out_ts, loc, mins, use_rate, gross, open_row["id"]),
             )
             audit(conn, user["id"], "clock_out", "time_entry", open_row["id"], f"{mins}m {loc}".strip())
-        return {"id": open_row["id"], "status": "closed", "duration_minutes": mins, "gross_pay_cents": gross}
+        res = {"id": open_row["id"], "status": "closed", "duration_minutes": mins}
+        if user["role"] == "owner":
+            res["gross_pay_cents"] = gross
+        return res
 
     def _payroll_cfg(conn) -> dict:
         kv = stored_settings(conn)
@@ -1132,8 +1135,9 @@ def create_app():
             "standard_day_hours": day_hrs,
         }
 
-    def _payroll_period_bounds(today_d: date, cycle: str) -> tuple[date, date]:
+    def _payroll_period_bounds(today_d, cycle: str):
         import calendar
+        from datetime import date, timedelta
         if cycle == "weekly":
             start = today_d - timedelta(days=today_d.weekday())
             return start, start + timedelta(days=6)
@@ -1147,7 +1151,8 @@ def create_app():
             monday = monday - timedelta(days=7)
         return monday, monday + timedelta(days=13)
 
-    def _compute_period_payslips(conn, start_d: date, end_d: date, pcfg: dict, *, only_staff_id: int | None = None) -> list[dict]:
+    def _compute_period_payslips(conn, start_d, end_d, pcfg: dict, *, only_staff_id: int | None = None) -> list[dict]:
+        from datetime import date
         from .books import staffing
         staffing.ensure_employee_codes(conn)
         start_s, end_s = start_d.isoformat(), end_d.isoformat()
@@ -1227,6 +1232,8 @@ def create_app():
 
     @app.put("/api/payroll/settings")
     def update_payroll_settings(payload: PayrollSettingsIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
         with database.session() as conn:
             pairs = [
                 ("payroll_cycle", payload.pay_cycle),
@@ -1246,6 +1253,7 @@ def create_app():
     @app.get("/api/timesheets")
     def timesheets(start: str = "", end: str = "", user: dict = Depends(staff_or_management)):
         from .books import staffing
+        is_owner = user["role"] == "owner"
         with database.session() as conn:
             staffing.ensure_employee_codes(conn)
             pcfg = _payroll_cfg(conn)
@@ -1281,13 +1289,27 @@ def create_app():
                 (user["id"],),
             ).fetchone()
         entries = [dict(r) for r in rows]
+        open_entry = dict(open_mine) if open_mine else None
+        if not is_owner:
+            for e in entries:
+                e["hourly_rate_cents"] = 0
+                e["gross_pay_cents"] = 0
+            if open_entry:
+                open_entry["hourly_rate_cents"] = 0
+            for p in payslips:
+                p["hourly_rate_cents"] = 0
+                p["ordinary_pay_cents"] = 0
+                p["paid_leave_pay_cents"] = 0
+                p["gross_pay_cents"] = 0
+                p["super_cents"] = 0
         total_mins = sum(int(p["worked_minutes"]) for p in payslips)
-        total_pay = sum(int(p["gross_pay_cents"]) for p in payslips)
-        total_super = sum(int(p["super_cents"]) for p in payslips)
+        total_pay = sum(int(p["gross_pay_cents"]) for p in payslips) if is_owner else 0
+        total_super = sum(int(p["super_cents"]) for p in payslips) if is_owner else 0
         active_now = sum(1 for e in entries if e.get("status") == "open")
         return {
             "entries": entries,
-            "open_entry": dict(open_mine) if open_mine else None,
+            "open_entry": open_entry,
+            "can_view_pay": is_owner,
             "payroll_settings": pcfg,
             "period": {"start": p_start.isoformat(), "end": p_end.isoformat(), "cycle": pcfg["pay_cycle"]},
             "payslips": payslips,
@@ -1301,6 +1323,8 @@ def create_app():
 
     @app.get("/api/timesheets/csv")
     def timesheets_csv(user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
         import csv, io
         from .books import staffing
         with database.session() as conn:
@@ -1331,8 +1355,8 @@ def create_app():
 
     @app.get("/api/payroll/payslip/{staff_id}/print")
     def payroll_payslip_print(staff_id: int, start: str = "", end: str = "", user: dict = Depends(staff_or_management)):
-        if user["role"] == "staff" and user["id"] != staff_id:
-            raise HTTPException(403, t("error.ownAccount"))
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
         from html import escape
         from .books import staffing
         with database.session() as conn:

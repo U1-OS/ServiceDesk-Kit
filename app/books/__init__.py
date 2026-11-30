@@ -937,11 +937,12 @@ def register(app, *, settings, database, session_user, management, http_call, st
             raise HTTPException(403, t("error.staffOnly"))
         with database.session() as conn:
             workers = staffing.list_workers(conn)
+            is_owner = user["role"] == "owner"
             if user["role"] == "staff":
                 safe_workers = []
                 for w in workers:
                     if w["id"] == user["id"]:
-                        safe_workers.append({**w, "is_self": True})
+                        safe_workers.append({**w, "hourly_rate_cents": 0, "is_self": True})
                     else:
                         # Privacy rule: staff can only see coworkers' name, photo, title & direct message
                         safe_workers.append({
@@ -963,14 +964,20 @@ def register(app, *, settings, database, session_user, management, http_call, st
                         })
                 workers = safe_workers
             else:
-                workers = [{**w, "is_self": w["id"] == user["id"]} for w in workers]
-            return {"workers": workers, "can_manage": user["role"] in {"owner", "manager"}}
+                workers = [
+                    {**w, **({} if is_owner else {"hourly_rate_cents": 0}), "is_self": w["id"] == user["id"]}
+                    for w in workers
+                ]
+            return {"workers": workers, "can_manage": user["role"] in {"owner", "manager"}, "can_view_pay": is_owner}
 
     @app.post("/api/staff", status_code=201)
     def staff_create(payload: WorkerCreateIn, user: dict = Depends(management)):
         def run():
+            data = payload.model_dump()
+            if user["role"] != "owner":
+                data["hourly_rate_cents"] = 0
             with database.session() as conn:
-                return staffing.create_worker(conn, payload.model_dump(), actor_id=user["id"])
+                return staffing.create_worker(conn, data, actor_id=user["id"])
         return http_call(run)
 
     @app.put("/api/staff/{user_id}")
@@ -978,8 +985,15 @@ def register(app, *, settings, database, session_user, management, http_call, st
         if user["role"] not in {"owner", "manager"} and user["id"] != user_id:
             raise HTTPException(403, t("error.staffOnly"))
         def run():
+            data = payload.model_dump()
             with database.session() as conn:
-                return staffing.update_worker(conn, user_id, payload.model_dump(), actor_id=user["id"])
+                if user["role"] != "owner":
+                    cur = conn.execute("SELECT hourly_rate_cents FROM staff_profiles WHERE user_id=?", (user_id,)).fetchone()
+                    data["hourly_rate_cents"] = int(cur["hourly_rate_cents"]) if cur and cur["hourly_rate_cents"] else 0
+                updated = staffing.update_worker(conn, user_id, data, actor_id=user["id"])
+                if user["role"] != "owner":
+                    updated["hourly_rate_cents"] = 0
+                return updated
         return http_call(run)
 
     @app.put("/api/staff/{user_id}/resume")
