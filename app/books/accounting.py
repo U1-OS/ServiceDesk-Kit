@@ -632,6 +632,273 @@ def universal_search(conn, query: str) -> dict:
     return {"query": q, "results": results[:25]}
 
 
+# ---------- Smart Bank Auto-Reconciliation Rules & Payout Fee Splitter ----------
+def list_bank_rules(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT r.*, c.name AS account_name FROM bank_rules r "
+        "LEFT JOIN chart_of_accounts c ON c.code=r.account_code ORDER BY r.id DESC"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_bank_rule(conn, payload: dict, actor_id: int) -> dict:
+    ensure_default_coa(conn)
+    match_text = (payload.get("match_text") or "").strip()[:120]
+    if not match_text:
+        raise PortalError(400, "Match keyword is required.")
+    rid = conn.execute(
+        "INSERT INTO bank_rules(match_text, account_code, category, tax_default, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?)",
+        (
+            match_text,
+            (payload.get("account_code") or "6900").strip()[:16],
+            (payload.get("category") or "general").strip()[:40],
+            (payload.get("tax_default") or "Taxable").strip()[:32],
+            actor_id,
+            now_iso(),
+        ),
+    ).lastrowid
+    audit(conn, actor_id, "bank_rule_create", "bank_rule", rid, match_text)
+    return next(r for r in list_bank_rules(conn) if r["id"] == rid)
+
+
+def delete_bank_rule(conn, rule_id: int, actor_id: int) -> dict:
+    conn.execute("DELETE FROM bank_rules WHERE id=?", (rule_id,))
+    audit(conn, actor_id, "bank_rule_delete", "bank_rule", rule_id)
+    return {"deleted": True, "id": rule_id}
+
+
+def apply_bank_rules(conn, actor_id: int) -> dict:
+    rules = list_bank_rules(conn)
+    if not rules:
+        return {"matched": 0}
+    open_lines = conn.execute(
+        "SELECT id, posted_on, description, amount_cents FROM bank_lines WHERE status='open' ORDER BY id LIMIT 200"
+    ).fetchall()
+    matched = 0
+    ts = now_iso()
+    for line in open_lines:
+        desc_low = str(line["description"] or "").lower()
+        amt = int(line["amount_cents"] or 0)
+        for r in rules:
+            if r["match_text"].lower() in desc_low:
+                if amt < 0:
+                    exp_id = conn.execute(
+                        "INSERT INTO expenses(spent_on, supplier, category, description, amount_cents, tax_cents, method, created_by, created_at) "
+                        "VALUES(?,?,?,?,?,0,'bank',?,?)",
+                        (line["posted_on"], r["match_text"], r["category"], line["description"][:200], abs(amt), actor_id, ts),
+                    ).lastrowid
+                    conn.execute(
+                        "UPDATE bank_lines SET status='matched', match_kind='expense', match_id=?, matched_by=?, matched_at=? WHERE id=?",
+                        (exp_id, actor_id, ts, line["id"]),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE bank_lines SET status='matched', match_kind='rule', match_id=?, matched_by=?, matched_at=? WHERE id=?",
+                        (r["id"], actor_id, ts, line["id"]),
+                    )
+                matched += 1
+                break
+    audit(conn, actor_id, "bank_rules_apply", "bank_rule", None, f"matched={matched}")
+    return {"matched": matched}
+
+
+def record_fee_split(conn, payload: dict, actor_id: int) -> dict:
+    """Split a gross Stripe/Square/gateway sale into net bank deposit + processing fee via balanced journal."""
+    gross = int(payload.get("gross_cents") or 0)
+    net = int(payload.get("net_cents") or 0)
+    provider = (payload.get("provider") or "Stripe").strip()[:40]
+    ref = (payload.get("reference") or f"{provider} payout split").strip()[:60]
+    on = (payload.get("entry_date") or date.today().isoformat()).strip()
+    if gross <= 0 or net <= 0 or net > gross:
+        raise PortalError(400, "Net deposit must be greater than 0 and less than or equal to gross sale.")
+    fee = gross - net
+    lines = [
+        {"account_code": "1000", "debit_cents": net, "credit_cents": 0, "description": f"{provider} net bank deposit"},
+        {"account_code": "4000", "debit_cents": 0, "credit_cents": gross, "description": f"{provider} gross sales"},
+    ]
+    if fee > 0:
+        lines.append({"account_code": "6900", "debit_cents": fee, "credit_cents": 0, "description": f"{provider} processing fees"})
+    journal = create_journal(
+        conn,
+        {"entry_date": on, "reference": ref, "memo": f"{provider} payout fee split (gross {gross/100:.2f}, fee {fee/100:.2f})", "lines": lines},
+        actor_id,
+    )
+    return {"journal": journal, "gross_cents": gross, "net_cents": net, "fee_cents": fee}
+
+
+# ---------- Smart Receipt & Bill Auto-Scan Parser ----------
+def scan_bill_text(conn, raw_text: str) -> dict:
+    import re
+    text = (raw_text or "").strip()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    supplier = lines[0][:80] if lines else ""
+    inv_m = re.search(r"(?:invoice|inv|bill|ref)[\s#:.-]*([A-Z0-9][A-Z0-9-]{2,20})", text, re.I)
+    bill_number = inv_m.group(1) if inv_m else ""
+    date_m = re.search(r"(\d{4}-\d{2}-\d{2})", text)
+    issue_date = date_m.group(1) if date_m else date.today().isoformat()
+    amounts = [float(m.replace(",", "")) for m in re.findall(r"(?:\$|AUD|USD|GBP|EUR)?\s*(\d{1,3}(?:,\d{3})*\.\d{2})", text)]
+    total_cents = round(max(amounts) * 100) if amounts else 0
+    gst_m = re.search(r"(?:gst|vat|tax)[^\d]{0,12}(\d{1,3}(?:,\d{3})*\.\d{2})", text, re.I)
+    tax_cents = round(float(gst_m.group(1).replace(",", "")) * 100) if gst_m else 0
+    account_code = "6900"
+    low = text.lower()
+    for r in list_bank_rules(conn):
+        if r["match_text"].lower() in low:
+            account_code = r["account_code"]
+            break
+    else:
+        if any(k in low for k in ("rent", "power", "electric", "water", "energy", "utility")):
+            account_code = "6100"
+        elif any(k in low for k in ("software", "cloud", "aws", "google", "openai", "adobe", "xero", "hosting")):
+            account_code = "6200"
+        elif any(k in low for k in ("supply", "equipment", "hardware", "officeworks", "bunnings")):
+            account_code = "6300"
+    return {
+        "supplier_name": supplier,
+        "bill_number": bill_number,
+        "issue_date": issue_date,
+        "due_date": (date.fromisoformat(issue_date) + timedelta(days=14)).isoformat(),
+        "amount_cents": total_cents,
+        "tax_cents": tax_cents,
+        "account_code": account_code,
+    }
+
+
+# ---------- Quotes & Estimates -> 1-Click Convert to Invoice ----------
+def list_quotes(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT q.*, u.first_name, u.last_name, u.email "
+        "FROM business_quotes q JOIN users u ON u.id=q.family_id ORDER BY q.id DESC LIMIT 60"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_quote(conn, payload: dict, actor_id: int) -> dict:
+    fid = int(payload.get("family_id") or 0)
+    if not conn.execute("SELECT 1 FROM users WHERE id=?", (fid,)).fetchone():
+        raise PortalError(404, "Client not found.")
+    title = (payload.get("title") or "").strip()[:140]
+    amt = int(payload.get("amount_cents") or 0)
+    if not title or amt <= 0:
+        raise PortalError(400, "Quote title and positive amount are required.")
+    cnt = conn.execute("SELECT COUNT(*) AS n FROM business_quotes").fetchone()["n"] + 1
+    qnum = f"QUO-{cnt:04d}"
+    while conn.execute("SELECT 1 FROM business_quotes WHERE quote_number=?", (qnum,)).fetchone():
+        cnt += 1
+        qnum = f"QUO-{cnt:04d}"
+    valid = (payload.get("valid_until") or (date.today() + timedelta(days=30)).isoformat()).strip()
+    qid = conn.execute(
+        "INSERT INTO business_quotes(quote_number, family_id, title, description, amount_cents, valid_until, status, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,'sent',?,?)",
+        (qnum, fid, title, (payload.get("description") or "").strip()[:500], amt, valid, actor_id, now_iso()),
+    ).lastrowid
+    audit(conn, actor_id, "quote_create", "business_quote", qid, f"{qnum} {amt}c")
+    return next(q for q in list_quotes(conn) if q["id"] == qid)
+
+
+def convert_quote_to_invoice(conn, quote_id: int, *, today_d: date, tax_cfg: dict, seller: dict, actor_id: int) -> dict:
+    q = conn.execute("SELECT * FROM business_quotes WHERE id=?", (quote_id,)).fetchone()
+    if not q:
+        raise PortalError(404, "Quote not found.")
+    if q["status"] == "converted" and q["invoice_id"]:
+        return {"quote_id": quote_id, "invoice_id": q["invoice_id"], "already_converted": True}
+    tax_on = bool(tax_cfg.get("tax_registered") and int(tax_cfg.get("tax_rate_bp") or 0) > 0)
+    inv = invoicing.create_invoice(
+        conn,
+        family_id=int(q["family_id"]),
+        lines=[{"description": f"{q['title']}" + (f" — {q['description']}" if q["description"] else ""), "quantity": 1, "unit_cents": int(q["amount_cents"]), "taxable": tax_on}],
+        notes=f"Converted from {q['quote_number']}",
+        kind="invoice",
+        booking_id=None,
+        actor_id=actor_id,
+        cfg=tax_cfg,
+    )
+    approved = invoicing.approve(conn, inv["id"], actor_id=actor_id, cfg=tax_cfg, seller=seller, today=today_d)
+    conn.execute("UPDATE business_quotes SET status='converted', invoice_id=? WHERE id=?", (inv["id"], quote_id))
+    audit(conn, actor_id, "quote_convert", "business_quote", quote_id, f"inv={approved['number']}")
+    return {"quote_id": quote_id, "invoice_id": inv["id"], "invoice_number": approved["number"]}
+
+
+# ---------- Multi-Location / Multi-Entity Switcher ----------
+def ensure_default_entity(conn, *, default_name: str, tax_number: str, currency: str) -> None:
+    if conn.execute("SELECT COUNT(*) AS n FROM business_entities WHERE active=1").fetchone()["n"] > 0:
+        return
+    conn.execute(
+        "INSERT INTO business_entities(name, tax_number, location, currency, is_default, active, created_at) "
+        "VALUES(?, ?, 'Headquarters', ?, 1, 1, ?)",
+        (default_name or "Main Business", tax_number or "", currency or "AUD", now_iso()),
+    )
+
+
+def list_entities(conn, *, default_name: str = "Main Business", tax_number: str = "", currency: str = "AUD") -> list[dict]:
+    ensure_default_entity(conn, default_name=default_name, tax_number=tax_number, currency=currency)
+    rows = conn.execute("SELECT * FROM business_entities WHERE active=1 ORDER BY is_default DESC, id ASC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_entity(conn, payload: dict, actor_id: int) -> dict:
+    name = (payload.get("name") or "").strip()[:120]
+    if not name:
+        raise PortalError(400, "Branch or entity name is required.")
+    eid = conn.execute(
+        "INSERT INTO business_entities(name, tax_number, location, currency, is_default, active, created_at) "
+        "VALUES(?,?,?,?,0,1,?)",
+        (
+            name,
+            (payload.get("tax_number") or "").strip()[:40],
+            (payload.get("location") or "").strip()[:80],
+            (payload.get("currency") or "AUD").strip().upper()[:3],
+            now_iso(),
+        ),
+    ).lastrowid
+    audit(conn, actor_id, "entity_create", "business_entity", eid, name)
+    return dict(conn.execute("SELECT * FROM business_entities WHERE id=?", (eid,)).fetchone())
+
+
+def set_active_entity(conn, entity_id: int, actor_id: int) -> dict:
+    row = conn.execute("SELECT * FROM business_entities WHERE id=? AND active=1", (entity_id,)).fetchone()
+    if not row:
+        raise PortalError(404, "Entity not found.")
+    conn.execute("UPDATE business_entities SET is_default=0")
+    conn.execute("UPDATE business_entities SET is_default=1 WHERE id=?", (entity_id,))
+    audit(conn, actor_id, "entity_switch", "business_entity", entity_id, row["name"])
+    return dict(conn.execute("SELECT * FROM business_entities WHERE id=?", (entity_id,)).fetchone())
+
+
+# ---------- Direct Bank Batch Payment File (Australian Standard ABA 120-char) ----------
+def generate_aba_batch(conn, *, brand: dict, today_d: date) -> str:
+    bank = treasury.get_bank_account(conn)
+    sender_name = ((bank["account_holder"] if bank else "") or brand.get("business_name") or "BUSINESS")[:26].upper()
+    sender_bsb = ((bank["routing_code"] if bank else "") or "000-000")[:7].ljust(7)
+    sender_acct = ((bank["account_number"] if bank else "") or "000000000")[:9].rjust(9)
+    proc_date = today_d.strftime("%d%m%y")
+    header = (
+        "0" + (" " * 17) + "01" + "CBA" + (" " * 7)
+        + sender_name.ljust(26) + "000000" + "BATCH PAY   " + proc_date + (" " * 40)
+    )[:120]
+    bills = conn.execute("SELECT * FROM supplier_bills WHERE status='unpaid' ORDER BY due_date ASC, id ASC").fetchall()
+    lines = [header]
+    total_cents = 0
+    for b in bills:
+        amt = int(b["amount_cents"] or 0)
+        total_cents += amt
+        recip = str(b["supplier_name"] or "SUPPLIER")[:32].upper().ljust(32)
+        ref = str(b["bill_number"] or f"BILL-{b['id']}")[:18].upper().ljust(18)
+        detail = (
+            "1" + "000-000" + "000000000" + " " + "50"
+            + f"{amt:010d}" + recip + ref + sender_bsb + sender_acct
+            + sender_name[:16].ljust(16) + "00000000"
+        )[:120]
+        lines.append(detail)
+    trailer = (
+        "7" + "999-999" + (" " * 12) + f"{total_cents:010d}" + f"{total_cents:010d}"
+        + f"{0:010d}" + (" " * 24) + f"{len(bills):06d}" + (" " * 40)
+    )[:120]
+    lines.append(trailer)
+    return "\r\n".join(lines) + "\r\n"
+
+
 def statements_html(conn, *, today_d: date, brand: dict, tax_cfg: dict, currency: str) -> str:
     bs = balance_sheet(conn, tax_cfg=tax_cfg, today_d=today_d)
     biz = escape(brand.get("business_name") or tax_cfg.get("legal_name") or "Business")

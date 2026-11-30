@@ -248,6 +248,38 @@ CREATE TABLE IF NOT EXISTS business_projects (
   created_by INTEGER REFERENCES users(id),
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bank_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  match_text TEXT NOT NULL,
+  account_code TEXT NOT NULL DEFAULT '6900',
+  category TEXT NOT NULL DEFAULT 'general',
+  tax_default TEXT NOT NULL DEFAULT 'Taxable',
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS business_quotes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  quote_number TEXT NOT NULL UNIQUE,
+  family_id INTEGER NOT NULL REFERENCES users(id),
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  valid_until TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'sent' CHECK (status IN ('draft','sent','accepted','converted','declined')),
+  invoice_id INTEGER REFERENCES invoices(id),
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS business_entities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  tax_number TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '',
+  currency TEXT NOT NULL DEFAULT 'AUD',
+  is_default INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
 """
 
 

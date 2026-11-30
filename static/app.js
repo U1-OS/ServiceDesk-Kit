@@ -754,31 +754,33 @@ function setupView() {
 }
 
 const HUB_MAP = {
-  people: ["people", "enrolments", "emails"],
-  enrolments: ["people", "enrolments", "emails"],
-  emails: ["people", "enrolments", "emails"],
-  treasury: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  finance: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  refunds: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  expenses: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  bank: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  tax: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  accounting: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  roster: ["roster", "timesheets", "staff", "safety"],
-  timesheets: ["roster", "timesheets", "staff", "safety"],
-  staff: ["roster", "timesheets", "staff", "safety"],
-  safety: ["roster", "timesheets", "staff", "safety"],
-  settings: ["settings", "brand", "security"],
-  brand: ["settings", "brand", "security"],
-  security: ["settings", "brand", "security"],
+  people: ["people", "emails"],
+  emails: ["people", "emails"],
+  finance: ["finance", "refunds"],
+  refunds: ["finance", "refunds"],
+  treasury: ["treasury", "bank"],
+  bank: ["treasury", "bank"],
+  accounting: ["accounting", "expenses", "tax"],
+  expenses: ["accounting", "expenses", "tax"],
+  tax: ["accounting", "expenses", "tax"],
+  roster: ["roster", "safety"],
+  safety: ["roster", "safety"],
+  settings: ["settings", "security"],
+  security: ["settings", "security"],
 };
 
 const NAV_SECTIONS = () => [
-  [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "treasury", "roster", "schedule", "enrolments", "finance", "messages"]],
-  [t("nav.sectionTeam"), ["timesheets", "staff", "safety"]],
-  [t("nav.sectionBusiness"), ["settings", "brand", "security"]],
+  [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "enrolments", "schedule", "messages"]],
+  [t("nav.treasury"), ["finance", "treasury", "accounting"]],
+  [t("nav.sectionTeam"), ["roster", "timesheets", "staff", "safety"]],
+  [t("nav.sectionBusiness"), ["brand", "settings", "security"]],
 ];
-const OWNER_SIDEBAR_IDS = new Set(["mfa", "guide", "home", "people", "treasury", "roster", "settings"]);
+const OWNER_SIDEBAR_IDS = new Set([
+  "mfa", "guide", "home", "people", "enrolments",
+  "finance", "treasury", "accounting",
+  "roster", "timesheets", "staff",
+  "brand", "settings",
+]);
 const navCollapsed = () => document.body.classList.contains("nav-collapsed");
 function setNavCollapsed(value) {
   document.body.classList.toggle("nav-collapsed", value);
@@ -2496,13 +2498,15 @@ async function accountingView() {
   const journals = data.journals || [];
   const inventory = data.inventory || [];
   const projects = data.projects || [];
+  const bankRules = data.bank_rules || [];
+  const quotes = data.quotes || [];
+  const entities = data.entities || [];
   const clients = data.clients || [];
   const todayIso = new Date().toISOString().slice(0, 10);
 
   const headActions = `<a class="button secondary" href="/api/accounting/statements/print" target="_blank" rel="noopener">${icon("finance")}<span>${esc(t("acct.printStatements"))}</span></a>
     <a class="button secondary" href="/api/accounting/trial-balance.csv" download>${esc(t("acct.trialBalanceCsv"))}</a>
-    ${data.can_pay ? `<button class="button secondary" type="button" id="acct-tax-vault">${icon("shield")}<span>${esc(t("acct.autoTaxVault"))}</span></button>` : ""}
-    <button class="button secondary" type="button" id="acct-send-reminders">${icon("bell")}<span>${esc(t("acct.sendReminders"))}</span></button>
+    ${data.can_pay ? `<a class="button secondary" href="/api/accounting/batch-pay.aba" download>${esc(t("acct.abaExport"))}</a>` : ""}
     <button class="button magic" type="button" id="acct-add-bill">${icon("plus")}<span>${esc(t("acct.newBill"))}</span></button>`;
 
   const fc = bs.forecast_30d || {};
@@ -2572,51 +2576,102 @@ async function accountingView() {
     <td class="num"><strong>${cash(j.total_cents)}</strong></td>
   </tr>`).join("");
 
-  const universalSearchBar = `<section class="card" style="padding:16px 18px;margin-bottom:18px;display:grid;gap:12px">
-    <label class="search-box" style="width:100%">${icon("search")}<input type="search" id="acct-uni-search" placeholder="${esc(t("acct.universalSearchPh"))}" aria-label="${esc(t("acct.universalSearchPh"))}"></label>
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <button class="button sm secondary" type="button" id="acct-add-rec">${icon("clock")}<span>${esc(t("acct.newRecurring"))}</span></button>
-      <button class="button sm secondary" type="button" id="acct-add-inv">${icon("plus")}<span>${esc(t("acct.newInventory"))}</span></button>
-      <button class="button sm secondary" type="button" id="acct-add-proj">${icon("sparkle")}<span>${esc(t("acct.newProject"))}</span></button>
-      <button class="button sm secondary" type="button" id="acct-add-journal">${icon("audit")}<span>${esc(t("acct.newJournal"))}</span></button>
+  const entityBar = `<div class="finance-bar" style="margin-bottom:16px">
+    <div class="chip-row" role="group" aria-label="${esc(t("acct.entities"))}">
+      ${entities.map((e) => `<button type="button" class="chip" data-switch-entity="${e.id}" aria-pressed="${e.is_default ? "true" : "false"}">${esc(e.name)}${e.location ? ` · ${esc(e.location)}` : ""}</button>`).join("")}
     </div>
+    ${data.can_pay ? `<button class="button sm secondary" type="button" id="acct-add-entity">${icon("plus")}<span>${esc(t("acct.newEntity"))}</span></button>` : ""}
+  </div>`;
+
+  const quoteRows = quotes.map((q) => `<tr>
+    <td><span class="mono"><strong>${esc(q.quote_number)}</strong></span><span class="micro">${esc(q.title)}</span></td>
+    <td>${esc(`${q.first_name || ""} ${q.last_name || ""}`.trim())}</td>
+    <td>${esc(q.valid_until ? formatDay(q.valid_until) : "—")}</td>
+    <td class="num"><strong>${cash(q.amount_cents)}</strong></td>
+    <td>${pill(q.status)}</td>
+    <td class="row-actions">${q.status !== "converted" ? `<button class="button sm magic" type="button" data-convert-quote="${q.id}">${esc(t("acct.convertInvoice"))}</button>` : `<span class="micro">Converted</span>`}</td>
+  </tr>`).join("");
+
+  const ruleRows = bankRules.map((r) => `<tr>
+    <td><strong>${esc(r.match_text)}</strong></td>
+    <td><span class="mono">${esc(r.account_code)}</span> ${esc(r.account_name || "")}</td>
+    <td><span class="tag">${esc(r.category)}</span></td>
+    <td class="row-actions"><button class="button sm ghost danger" type="button" data-del-rule="${r.id}">${esc(t("invoice.void"))}</button></td>
+  </tr>`).join("");
+
+  const acctTab = state.acctTab || "overview";
+  const acctTabsBar = `<div class="acct-subtabs" role="tablist">
+    <button type="button" class="chip" data-acct-tab="overview" aria-pressed="${acctTab === "overview"}">${esc(t("acct.ageingTitle"))}</button>
+    <button type="button" class="chip" data-acct-tab="bills" aria-pressed="${acctTab === "bills"}">Bills &amp; Quotes</button>
+    <button type="button" class="chip" data-acct-tab="automation" aria-pressed="${acctTab === "automation"}">Bank Rules &amp; Recurring</button>
+    <button type="button" class="chip" data-acct-tab="ops" aria-pressed="${acctTab === "ops"}">Inventory &amp; Projects</button>
+    <button type="button" class="chip" data-acct-tab="ledger" aria-pressed="${acctTab === "ledger"}">Journals &amp; COA</button>
+  </div>`;
+
+  const universalSearchBar = `<section class="card acct-search-card">
+    <label class="search-box" style="width:100%">${icon("search")}<input type="search" id="acct-uni-search" placeholder="${esc(t("acct.universalSearchPh"))}" aria-label="${esc(t("acct.universalSearchPh"))}"></label>
     <div id="acct-uni-results" style="display:none"></div>
   </section>`;
 
-  app.innerHTML = shell(t("nav.accounting"), `${kpis}${universalSearchBar}
-    <section class="card table-card">
-      <div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("acct.billsTitle"))} <span class="count">${bills.length}</span></h2></div>
-      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.supplier"))}</th><th>${esc(t("acct.account"))}</th><th>${esc(t("invoice.due"))}</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${billRows || `<tr><td colspan="6">${empty("acct.noBills")}</td></tr>`}</tbody></table></div>
-    </section>
-    <div class="grid-2">
-      <section class="card table-card">
-        <div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("acct.inventoryTitle"))} <span class="count">${inventory.length}</span></h2></div>
-        <div class="table-wrap"><table class="table"><thead><tr><th>SKU</th><th>${esc(t("people.name"))}</th><th class="num">Cost / Sell</th><th class="num">Qty</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${invRows || `<tr><td colspan="5">${empty("acct.noInventory")}</td></tr>`}</tbody></table></div>
-      </section>
-      <section class="card table-card">
-        <div class="card-head"><h2><span class="card-icon">${icon("trend")}</span>${esc(t("acct.projectsTitle"))} <span class="count">${projects.length}</span></h2></div>
-        <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.code"))}</th><th>${esc(t("people.name"))}</th><th class="num">Rev</th><th class="num">Cost</th><th class="num">Profit</th></tr></thead><tbody>${projRows || `<tr><td colspan="5">${empty("acct.noProjects")}</td></tr>`}</tbody></table></div>
-      </section>
-    </div>
-    <section class="card table-card">
-      <div class="card-head"><h2><span class="card-icon">${icon("clock")}</span>${esc(t("acct.recurringTitle"))} <span class="count">${recurring.length}</span></h2><button class="button sm secondary" type="button" id="acct-run-due">${icon("play")}<span>${esc(t("acct.runDueNow"))}</span></button></div>
-      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(label("family"))}</th><th>${esc(t("acct.cadence"))}</th><th>${esc(t("acct.nextRun"))}</th><th class="num">${esc(t("finance.amount"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${recRows || `<tr><td colspan="5">${empty("acct.noRecurring")}</td></tr>`}</tbody></table></div>
-    </section>
-    <section class="card table-card">
-      <div class="card-head"><h2><span class="card-icon">${icon("audit")}</span>${esc(t("acct.journalsTitle"))} <span class="count">${journals.length}</span></h2></div>
-      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.date"))}</th><th>Memo</th><th>Double-Entry Lines</th><th class="num">${esc(t("finance.amount"))}</th></tr></thead><tbody>${jRows || `<tr><td colspan="4">${empty("acct.noJournals")}</td></tr>`}</tbody></table></div>
-    </section>
-    <section class="card table-card">
-      <div class="card-head"><h2><span class="card-icon">${icon("trend")}</span>${esc(t("acct.ageingTitle"))}</h2></div>
+  const tabOverview = `<section class="card table-card">
+      <div class="card-head">
+        <h2><span class="card-icon">${icon("trend")}</span>${esc(t("acct.ageingTitle"))}</h2>
+        <div class="row-actions">
+          ${data.can_pay ? `<button class="button sm secondary" type="button" id="acct-tax-vault">${icon("shield")}<span>${esc(t("acct.autoTaxVault"))}</span></button>` : ""}
+          <button class="button sm secondary" type="button" id="acct-send-reminders">${icon("bell")}<span>${esc(t("acct.sendReminders"))}</span></button>
+        </div>
+      </div>
       <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.category"))}</th><th class="num">${esc(t("acct.current"))}</th><th class="num">1–30d</th><th class="num">31–60d</th><th class="num">60+d</th></tr></thead><tbody>
         <tr><td><strong>${esc(t("acct.receivables"))}</strong></td><td class="num">${cash(ar.current || 0)}</td><td class="num">${cash(ar.d1_30 || 0)}</td><td class="num">${cash(ar.d31_60 || 0)}</td><td class="num">${cash(ar.d60_plus || 0)}</td></tr>
         <tr><td><strong>${esc(t("acct.payables"))}</strong></td><td class="num">${cash(ap.current || 0)}</td><td class="num">${cash(ap.d1_30 || 0)}</td><td class="num">${cash(ap.d31_60 || 0)}</td><td class="num">${cash(ap.d60_plus || 0)}</td></tr>
       </tbody></table></div>
+    </section>`;
+
+  const tabBills = `<section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("acct.billsTitle"))} <span class="count">${bills.length}</span></h2><button class="button sm secondary" type="button" id="acct-scan-bill">${icon("upload")}<span>${esc(t("acct.scanBill"))}</span></button></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.supplier"))}</th><th>${esc(t("acct.account"))}</th><th>${esc(t("invoice.due"))}</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${billRows || `<tr><td colspan="6">${empty("acct.noBills")}</td></tr>`}</tbody></table></div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("acct.quotesTitle"))} <span class="count">${quotes.length}</span></h2><button class="button sm secondary" type="button" id="acct-add-quote">${icon("plus")}<span>${esc(t("acct.newQuote"))}</span></button></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Quote</th><th>${esc(label("family"))}</th><th>Valid until</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${quoteRows || `<tr><td colspan="6">${empty("acct.noQuotes")}</td></tr>`}</tbody></table></div>
+    </section>`;
+
+  const tabAuto = `<section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("bolt")}</span>${esc(t("acct.bankRulesTitle"))} <span class="count">${bankRules.length}</span></h2><div class="row-actions"><button class="button sm secondary" type="button" id="acct-fee-split">${icon("bolt")}<span>${esc(t("acct.feeSplit"))}</span></button><button class="button sm secondary" type="button" id="acct-apply-rules">${icon("play")}<span>${esc(t("acct.applyRules"))}</span></button><button class="button sm secondary" type="button" id="acct-add-rule">${icon("plus")}<span>${esc(t("acct.newRule"))}</span></button></div></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Keyword match</th><th>${esc(t("acct.account"))}</th><th>${esc(t("acct.category"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${ruleRows || `<tr><td colspan="4">${empty("acct.noRules")}</td></tr>`}</tbody></table></div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("clock")}</span>${esc(t("acct.recurringTitle"))} <span class="count">${recurring.length}</span></h2><div class="row-actions"><button class="button sm secondary" type="button" id="acct-run-due">${icon("play")}<span>${esc(t("acct.runDueNow"))}</span></button><button class="button sm secondary" type="button" id="acct-add-rec">${icon("plus")}<span>${esc(t("acct.newRecurring"))}</span></button></div></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(label("family"))}</th><th>${esc(t("acct.cadence"))}</th><th>${esc(t("acct.nextRun"))}</th><th class="num">${esc(t("finance.amount"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${recRows || `<tr><td colspan="5">${empty("acct.noRecurring")}</td></tr>`}</tbody></table></div>
+    </section>`;
+
+  const tabOps = `<section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("acct.inventoryTitle"))} <span class="count">${inventory.length}</span></h2><button class="button sm secondary" type="button" id="acct-add-inv">${icon("plus")}<span>${esc(t("acct.newInventory"))}</span></button></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>SKU</th><th>${esc(t("people.name"))}</th><th class="num">Cost / Sell</th><th class="num">Qty</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${invRows || `<tr><td colspan="5">${empty("acct.noInventory")}</td></tr>`}</tbody></table></div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("trend")}</span>${esc(t("acct.projectsTitle"))} <span class="count">${projects.length}</span></h2><button class="button sm secondary" type="button" id="acct-add-proj">${icon("plus")}<span>${esc(t("acct.newProject"))}</span></button></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.code"))}</th><th>${esc(t("people.name"))}</th><th class="num">Rev</th><th class="num">Cost</th><th class="num">Profit</th></tr></thead><tbody>${projRows || `<tr><td colspan="5">${empty("acct.noProjects")}</td></tr>`}</tbody></table></div>
+    </section>`;
+
+  const tabLedger = `<section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("audit")}</span>${esc(t("acct.journalsTitle"))} <span class="count">${journals.length}</span></h2><button class="button sm secondary" type="button" id="acct-add-journal">${icon("plus")}<span>${esc(t("acct.newJournal"))}</span></button></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.date"))}</th><th>Memo</th><th>Double-Entry Lines</th><th class="num">${esc(t("finance.amount"))}</th></tr></thead><tbody>${jRows || `<tr><td colspan="4">${empty("acct.noJournals")}</td></tr>`}</tbody></table></div>
     </section>
     <section class="card table-card">
       <div class="card-head"><h2><span class="card-icon">${icon("treasury")}</span>${esc(t("acct.coaTitle"))} <span class="count">${coa.length}</span></h2><button class="button sm secondary" type="button" id="acct-add-coa">${icon("plus")}<span>${esc(t("acct.newAccount"))}</span></button></div>
-      <div class="table-wrap" style="max-height:360px;overflow-y:auto"><table class="table"><thead><tr><th>${esc(t("acct.code"))}</th><th>${esc(t("people.name"))}</th><th>${esc(t("treasury.type"))}</th><th>Tax</th></tr></thead><tbody>${coaRows}</tbody></table></div>
-    </section>`, headActions);
+      <div class="table-wrap" style="max-height:380px;overflow-y:auto"><table class="table"><thead><tr><th>${esc(t("acct.code"))}</th><th>${esc(t("people.name"))}</th><th>${esc(t("treasury.type"))}</th><th>Tax</th></tr></thead><tbody>${coaRows}</tbody></table></div>
+    </section>`;
+
+  const activePane = ({overview: tabOverview, bills: tabBills, automation: tabAuto, ops: tabOps, ledger: tabLedger})[acctTab] || tabOverview;
+
+  app.innerHTML = shell(t("nav.accounting"), `${entityBar}${kpis}${universalSearchBar}${acctTabsBar}${activePane}`, headActions);
+
+  app.querySelectorAll("[data-acct-tab]").forEach((btn) => btn.addEventListener("click", () => {
+    playSound("tap");
+    state.acctTab = btn.dataset.acctTab;
+    render();
+  }));
 
   app.querySelector("#acct-add-bill")?.addEventListener("click", () => {
     const coaOpts = coa.filter((c) => c.acct_type === "expense").map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${esc(c.name)}</option>`).join("");
@@ -2720,6 +2775,129 @@ async function accountingView() {
     toast(res.transferred_cents > 0 ? `${money(res.transferred_cents)} reserved to Auto Tax Vault.` : (res.message || "Tax vault up to date."), "good");
     render();
   });
+
+  app.querySelector("#acct-scan-bill")?.addEventListener("click", () => {
+    const coaOpts = coa.filter((c) => c.acct_type === "expense").map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${esc(c.name)}</option>`).join("");
+    openDialog(`<h2>${esc(t("acct.scanBill"))}</h2>
+      <p class="micro">${esc(t("acct.scanBillHint"))}</p>
+      <label class="field">Receipt / invoice text<textarea class="textarea" name="raw_text" rows="5" placeholder="Paste supplier email or receipt text (e.g. Studio Power Co, Invoice #PWR-901, Total $245.00, GST $22.27)" required></textarea></label>`,
+    async (f) => {
+      const parsed = await api("/api/accounting/scan-bill", {method: "POST", body: JSON.stringify({raw_text: f.get("raw_text")})});
+      await api("/api/accounting/bills", {method: "POST", body: JSON.stringify({
+        supplier_name: parsed.supplier_name || "Scanned Supplier",
+        bill_number: parsed.bill_number || "",
+        account_code: parsed.account_code || "6900",
+        issue_date: parsed.issue_date || todayIso,
+        due_date: parsed.due_date || todayIso,
+        amount_cents: parsed.amount_cents || 100,
+        tax_cents: parsed.tax_cents || 0,
+        note: "Auto-scanned from receipt/bill text",
+      })});
+      playSound("success");
+      toast(`${parsed.supplier_name || "Bill"} scanned & saved (${money(parsed.amount_cents || 0)}).`, "good");
+    });
+  });
+
+  app.querySelector("#acct-add-quote")?.addEventListener("click", () => {
+    const clientOpts = clients.map((c) => `<option value="${c.id}">${esc(`${c.first_name} ${c.last_name}`.trim())} · ${esc(c.email)}</option>`).join("");
+    openDialog(`<h2>${esc(t("acct.newQuote"))}</h2>
+      <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${clientOpts}</select></label>
+      <label class="field">Title<input class="input" name="title" maxlength="140" required></label>
+      <label class="field">${esc(t("invoice.description"))}<textarea class="textarea" name="description" maxlength="500"></textarea></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" placeholder="0.00" required></label>
+        <label class="field">Valid until<input class="input" name="valid_until" type="date" value="${todayIso}"></label>
+      </div>`,
+    async (f) => {
+      await api("/api/accounting/quotes", {method: "POST", body: JSON.stringify({
+        family_id: Number(f.get("family_id")), title: f.get("title"),
+        description: f.get("description") || "", amount_cents: toCents(f.get("amount")),
+        valid_until: f.get("valid_until") || "",
+      })});
+      playSound("success");
+      toast(t("acct.quoteSaved"), "good");
+    });
+  });
+
+  app.querySelectorAll("[data-convert-quote]").forEach((btn) => btn.addEventListener("click", async () => {
+    const res = await api(`/api/accounting/quotes/${btn.dataset.convertQuote}/convert`, {method: "POST", body: "{}"});
+    playSound("success");
+    toast(`Converted to invoice ${res.invoice_number || ""}`, "good");
+    render();
+  }));
+
+  app.querySelector("#acct-add-rule")?.addEventListener("click", () => {
+    const coaOpts = coa.map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${esc(c.name)}</option>`).join("");
+    openDialog(`<h2>${esc(t("acct.newRule"))}</h2>
+      <label class="field">If bank description contains<input class="input" name="match_text" maxlength="120" placeholder="e.g. OPENAI, TELSTRA, RENT" required></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("acct.account"))}<select class="input" name="account_code">${coaOpts}</select></label>
+        <label class="field">${esc(t("acct.category"))}<input class="input" name="category" value="software" maxlength="40"></label>
+      </div>`,
+    async (f) => {
+      await api("/api/accounting/bank-rules", {method: "POST", body: JSON.stringify({
+        match_text: f.get("match_text"), account_code: f.get("account_code") || "6900", category: f.get("category") || "general",
+      })});
+      playSound("success");
+      toast(t("acct.ruleSaved"), "good");
+    });
+  });
+
+  app.querySelector("#acct-apply-rules")?.addEventListener("click", async () => {
+    const res = await api("/api/accounting/bank-rules/apply", {method: "POST", body: "{}"});
+    playSound("success");
+    toast(`${res.matched || 0} bank line(s) auto-reconciled.`, "good");
+    render();
+  });
+
+  app.querySelectorAll("[data-del-rule]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/accounting/bank-rules/${btn.dataset.delRule}`, {method: "DELETE"});
+    playSound("tap");
+    render();
+  }));
+
+  app.querySelector("#acct-fee-split")?.addEventListener("click", () => {
+    openDialog(`<h2>${esc(t("acct.feeSplit"))}</h2>
+      <p class="micro">${esc(t("acct.feeSplitHint"))}</p>
+      <div class="grid-2">
+        <label class="field">Provider<select class="input" name="provider"><option value="Stripe">Stripe</option><option value="Square">Square</option><option value="Apple Pay">Apple Pay</option><option value="Google Pay">Google Pay</option><option value="PayID">PayID</option></select></label>
+        <label class="field">${esc(t("roster.date"))}<input class="input" name="entry_date" type="date" value="${todayIso}" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">Gross sale amount<input class="input" name="gross" inputmode="decimal" placeholder="1000.00" required></label>
+        <label class="field">Net bank deposit<input class="input" name="net" inputmode="decimal" placeholder="970.50" required></label>
+      </div>`,
+    async (f) => {
+      const res = await api("/api/accounting/fee-split", {method: "POST", body: JSON.stringify({
+        provider: f.get("provider"), entry_date: f.get("entry_date"),
+        gross_cents: toCents(f.get("gross")), net_cents: toCents(f.get("net")),
+      })});
+      playSound("success");
+      toast(`Posted fee split (fee ${money(res.fee_cents || 0)}).`, "good");
+    });
+  });
+
+  app.querySelector("#acct-add-entity")?.addEventListener("click", () => {
+    openDialog(`<h2>${esc(t("acct.newEntity"))}</h2>
+      <label class="field">${esc(t("people.name"))}<input class="input" name="name" maxlength="120" placeholder="e.g. Sydney Branch" required></label>
+      <div class="grid-2">
+        <label class="field">Location<input class="input" name="location" maxlength="80" placeholder="City / Region"></label>
+        <label class="field">ABN / Tax ID<input class="input" name="tax_number" maxlength="40"></label>
+      </div>`,
+    async (f) => {
+      await api("/api/accounting/entities", {method: "POST", body: JSON.stringify({
+        name: f.get("name"), location: f.get("location") || "", tax_number: f.get("tax_number") || "",
+      })});
+      playSound("success");
+      toast(t("acct.entitySaved"), "good");
+    });
+  });
+
+  app.querySelectorAll("[data-switch-entity]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/accounting/entities/${btn.dataset.switchEntity}/activate`, {method: "POST", body: "{}"});
+    playSound("tap");
+    render();
+  }));
 
   app.querySelector("#acct-add-inv")?.addEventListener("click", () => {
     openDialog(`<h2>${esc(t("acct.newInventory"))}</h2>
@@ -3123,10 +3301,29 @@ async function settingsView() {
     });
     return;
   }
-  const [policy, health] = await Promise.all([api("/api/booking-policy"), api("/api/health")]);
+  const [policy, health, ucfg] = await Promise.all([
+    api("/api/booking-policy"),
+    api("/api/health"),
+    api("/api/universal-config").catch(() => ({active: {}, countries: [], industries: []})),
+  ]);
   const locales = (state.config.locales || []).map((item) => `<option value="${esc(item.id)}" ${item.id===state.config.locale ? "selected" : ""}>${esc(item.name)}</option>`).join("");
   const zones = (state.config.time_zones || []).map((zone) => `<option value="${esc(zone)}" ${zone===(state.session.user.time_zone || state.config.time_zone) ? "selected" : ""}>${esc(zone)}</option>`).join("");
-  app.innerHTML = shell(t("nav.settings"), `<form id="locale-form" class="panel"><h2>${esc(t("settings.locale"))}</h2><label class="field">${esc(t("settings.myLanguage"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.myZone"))}<select class="input" name="time_zone"><option value="">${esc(t("settings.zoneHint"))}</option>${zones}</select></label><p class="micro">${esc(t("settings.zoneHint"))}</p><button class="button" type="submit">${esc(t("settings.save"))}</button><p id="locale-result" role="status"></p></form>
+  const uActive = ucfg.active || {};
+  const countryOpts = (ucfg.countries || []).map((c) => `<option value="${esc(c.code)}" ${c.code === uActive.country ? "selected" : ""}>${esc(`${c.name} (${c.currency} · ${c.tax_label} ${(c.tax_rate_bp / 100).toFixed(0)}%)`)}</option>`).join("");
+  const industryOpts = (ucfg.industries || []).map((ind) => `<option value="${esc(ind.code)}" ${ind.code === uActive.industry ? "selected" : ""}>${esc(ind.name)}</option>`).join("");
+  const universalCard = state.session.user.role === "owner" ? `<form id="universal-config-form" class="panel">
+    <div class="card-head">
+      <h2><span class="card-icon">${icon("globe")}</span>${esc(t("settings.universalTitle"))}</h2>
+      <a class="button sm secondary" href="/api/universal-config/export" download>${esc(t("settings.universalExport"))}</a>
+    </div>
+    <p class="micro">${esc(t("settings.universalHint"))}</p>
+    <div class="grid-2">
+      <label class="field">${esc(t("settings.universalCountry"))}<select class="input" name="country">${countryOpts}</select></label>
+      <label class="field">${esc(t("settings.universalIndustry"))}<select class="input" name="industry">${industryOpts}</select></label>
+    </div>
+    <div class="row-actions"><button class="button magic" type="submit">${esc(t("settings.universalApply"))}</button></div>
+  </form>` : "";
+  app.innerHTML = shell(t("nav.settings"), `${universalCard}<form id="locale-form" class="panel"><h2>${esc(t("settings.locale"))}</h2><label class="field">${esc(t("settings.myLanguage"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.myZone"))}<select class="input" name="time_zone"><option value="">${esc(t("settings.zoneHint"))}</option>${zones}</select></label><p class="micro">${esc(t("settings.zoneHint"))}</p><button class="button" type="submit">${esc(t("settings.save"))}</button><p id="locale-result" role="status"></p></form>
     <form id="region-form" class="panel"><h2>${esc(t("settings.region"))}</h2><div class="row-actions"><button class="button sm secondary" type="button" id="auto-adapt-region">${icon("globe")}<span>${esc(t("settings.autoAdapt"))}</span></button></div><label class="field">${esc(t("settings.locale"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.country"))}<input class="input" name="country" maxlength="2" value="${esc(state.config.country || "")}" required></label><label class="field">${esc(t("settings.currency"))}<input class="input" name="currency" maxlength="3" value="${esc(state.config.currency || "")}" required></label><label class="field">${esc(t("settings.timeZone"))}<select class="input" name="time_zone">${zones}</select></label><label class="field">${esc(t("settings.weekStart"))}<select class="input" name="week_start"><option value="1" ${Number(state.config.week_start)===1 ? "selected" : ""}>${esc(t("settings.monday"))}</option><option value="0" ${Number(state.config.week_start)===0 ? "selected" : ""}>${esc(t("settings.sunday"))}</option></select></label><label class="field">${esc(t("settings.dateStyle"))}<select class="input" name="date_style"><option value="short" ${state.config.date_style==="short" ? "selected" : ""}>${esc(t("settings.styleShort"))}</option><option value="medium" ${state.config.date_style!=="short" && state.config.date_style!=="long" ? "selected" : ""}>${esc(t("settings.styleMedium"))}</option><option value="long" ${state.config.date_style==="long" ? "selected" : ""}>${esc(t("settings.styleLong"))}</option></select></label><label class="field">${esc(t("settings.taxLabel"))}<input class="input" name="tax_label" value="${esc(state.config.tax_label || "")}" required></label><button class="button" type="submit">${esc(t("settings.regionSave"))}</button><p id="region-result" role="status"></p><p class="error" id="region-error" role="alert"></p></form>
     <form id="policy-form" class="panel"><p>${esc(health.mailer_configured ? t("settings.mailOn") : t("settings.mailOff"))} ${esc(health.payments_enabled ? t("settings.payOn") : t("settings.payOff"))} ${esc(t("settings.cardNote"))}</p>
     <label class="field"><span>${esc(t("settings.public"))}</span><input type="checkbox" name="public_enabled" ${policy.public_enabled ? "checked" : ""}></label>
@@ -3138,6 +3335,19 @@ async function settingsView() {
     <label class="field"><span>${esc(t("settings.waitAuto"))}</span><input type="checkbox" name="waitlist_auto" ${policy.waitlist_auto !== false ? "checked" : ""}></label>
     <label class="field">${esc(t("settings.waitMinutes"))}<input class="input" name="waitlist_claim_minutes" type="number" min="10" max="2880" value="${esc(policy.waitlist_claim_minutes || 120)}" required></label>
     <button class="button" type="submit">${esc(t("settings.save"))}</button><p id="policy-result" role="status"></p><p class="error" id="policy-error" role="alert"></p></form>`);
+  app.querySelector("#universal-config-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const f = new FormData(event.currentTarget);
+    await api("/api/universal-config", {method: "PUT", body: JSON.stringify({
+      country: f.get("country"),
+      industry: f.get("industry"),
+    })});
+    state.config = await api("/api/public-config");
+    applyBrand();
+    playSound("success");
+    toast(t("settings.universalSaved"), "good");
+    render();
+  });
   app.querySelector("#policy-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = new FormData(event.target);
@@ -3234,6 +3444,29 @@ async function signOut() {
 }
 document.querySelector("#sign-out").addEventListener("click", () => { closeAccount(); signOut(); });
 document.querySelector("#account-theme").addEventListener("click", () => setTheme(isLight() ? "dark" : "light"));
+const navLayoutBtn = document.querySelector("#nav-layout-toggle");
+const paintNavLayoutBtn = () => {
+  if (!navLayoutBtn) return;
+  const mode = document.documentElement.dataset.navLayout === "top" ? "top" : "left";
+  navLayoutBtn.innerHTML = icon("panel");
+  navLayoutBtn.title = mode === "top" ? "Switch to left sidebar" : "Switch to top menu bar";
+};
+paintNavLayoutBtn();
+navLayoutBtn?.addEventListener("click", () => {
+  const next = document.documentElement.dataset.navLayout === "top" ? "left" : "top";
+  document.documentElement.dataset.navLayout = next;
+  try { localStorage.setItem("kit-nav-layout", next); } catch (_) {}
+  paintNavLayoutBtn();
+  playSound("tap");
+  toast(next === "top" ? "Switched to top menu bar." : "Switched to left sidebar.", "good");
+});
+document.addEventListener("pointermove", (e) => {
+  const card = e.target?.closest?.(".metric, .treasury-act");
+  if (!card) return;
+  const r = card.getBoundingClientRect();
+  card.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
+  card.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
+}, {passive: true});
 document.querySelector("#account-button").addEventListener("click", (event) => {
   const menu = document.querySelector("#account-menu");
   const open = menu.hidden;
