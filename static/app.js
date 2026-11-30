@@ -993,7 +993,7 @@ function metricCard(item, index, extra = "", targetView = "", sub = "") {
   ];
   const bars = miniBars[index % miniBars.length];
   const barTone = item.alert ? "var(--danger)" : (index % 2 === 0 ? "var(--primary)" : "var(--accent)");
-  const miniSvg = !item.trend ? `<svg class="kpi-spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">${bars.map((h, i) => `<rect x="${i * 15 + 2}" y="${28 - Math.round(h * 0.26)}" width="10" height="${Math.round(h * 0.26)}" rx="3" fill="${barTone}" opacity="${(0.28 + i * 0.09).toFixed(2)}"/>`).join("")}</svg>` : "";
+  const miniSvg = !item.trend && Number(item.value) > 0 ? `<svg class="kpi-spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">${bars.map((h, i) => `<rect x="${i * 15 + 2}" y="${28 - Math.round(h * 0.26)}" width="10" height="${Math.round(h * 0.26)}" rx="3" fill="${barTone}" opacity="${(0.28 + i * 0.09).toFixed(2)}"/>`).join("")}</svg>` : "";
   return `<article class="metric ${isMoney ? "money" : ""} ${item.alert ? "alert" : ""} ${targetView ? "is-link" : ""} ${extra}"${attrs}><div class="metric-top"><i class="metric-icon">${icon(art)}</i><span>${esc(item.label)}</span>${linkArrow}</div><strong class="metric-value" data-count-to="${Number(item.value) || 0}" data-count-kind="${isMoney ? "money" : "number"}">${esc(value)}</strong>${subHtml}${item.trend ? sparkline(item.trend, esc(t("home.revenueTrend"))) : miniSvg}</article>`;
 }
 
@@ -1072,16 +1072,15 @@ async function homeView() {
   let headActions = "";
   if (me.role === "owner" || me.role === "manager") {
     const range = state.chartRange || 12;
-    const rev12 = (data.revenue_weeks || []).reduce((sum, w) => sum + (Number(w.cents) || 0), 0);
     const bizName = state.config?.business_name || t("nav.home");
     const execHero = `<section class="exec-hero">
       <div class="exec-hero-copy">
-        <span class="exec-hero-pill"><span class="exec-hero-dot" aria-hidden="true"></span>${esc(bizName)}</span>
-        <h2>${esc(greetingFor(me.first_name))}</h2>
+        <span class="exec-hero-pill"><span class="exec-hero-dot" aria-hidden="true"></span>${esc(t("nav.home"))}</span>
+        <h2>${esc(bizName)}</h2>
         <p>${esc(t("home.bookingsTitle"))} · ${esc(numberFormat(m[3]?.value || 0))} ${esc(label("participant_plural"))}</p>
       </div>
       <div class="exec-hero-stats">
-        <div class="exec-hero-stat"><span>${esc(m[2]?.label || t("nav.invoices"))}</span><strong>${esc(money(rev12 || m[2]?.value || 0))}</strong></div>
+        <div class="exec-hero-stat"><span>${esc(m[2]?.label || t("nav.invoices"))}</span><strong>${esc(money(m[2]?.value || 0))}</strong></div>
         <div class="exec-hero-stat"><span>${esc(m[0]?.label || t("nav.invoices"))}</span><strong>${esc(money(m[0]?.value || 0))}</strong></div>
       </div>
     </section>`;

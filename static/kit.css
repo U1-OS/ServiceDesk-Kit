@@ -3136,6 +3136,7 @@ body {
 /* Zero-overflow responsive tables & compact inline actions */
 .table-card { overflow: hidden; }
 .table-wrap { overflow-x: auto; max-width: 100%; }
+#invoices-table { width: 100%; }
 #invoices-table td, #invoices-table th { padding: 11px 12px; }
 #invoices-table .row-actions {
   display: flex;
@@ -3163,10 +3164,20 @@ body {
     padding: 14px 10px 10px !important;
   }
   .workspace .menu-scroll {
-    gap: 14px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 16px !important;
+    align-content: start !important;
+    flex: 1 1 auto;
+  }
+  .workspace .menu-group {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 2px !important;
   }
   .workspace .menu button {
     min-height: 38px !important;
+    height: 38px !important;
     padding: 0 12px !important;
     font-size: 13.5px !important;
   }
