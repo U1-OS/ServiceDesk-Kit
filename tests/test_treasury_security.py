@@ -189,6 +189,58 @@ def test_linked_bank_payouts_and_auto_payslip_cycles(make_client):
     assert "EMPLOYEE PAYSLIP (Fortnightly)" in slip_html.text
     assert "Annual Leave (Paid)" in slip_html.text
 
+    # 5. Full Accounting Suite: COA, Bills to Pay (+ Pay from Bank), Recurring Invoices, Balance Sheet PDF
+    ov_acct = client.get("/api/accounting/overview")
+    assert ov_acct.status_code == 200, ov_acct.text
+    assert len(ov_acct.json()["coa"]) >= 16
+
+    coa_new = client.post(
+        "/api/accounting/coa",
+        json={"code": "6450", "name": "Insurance", "acct_type": "expense", "tax_default": "Taxable"},
+    )
+    assert coa_new.status_code == 201, coa_new.text
+
+    bill = client.post(
+        "/api/accounting/bills",
+        json={
+            "supplier_name": "Studio Power Co",
+            "bill_number": "PWR-882",
+            "account_code": "6100",
+            "issue_date": "2026-03-01",
+            "due_date": "2026-03-15",
+            "amount_cents": 24500,
+        },
+    )
+    assert bill.status_code == 201, bill.text
+    bid = bill.json()["id"]
+
+    paid_bill = client.post(f"/api/accounting/bills/{bid}/pay", json={"method": "payid", "reference": "PayID utilities"})
+    assert paid_bill.status_code == 200, paid_bill.text
+    assert paid_bill.json()["status"] == "paid"
+    assert paid_bill.json()["payout_id"] is not None
+
+    rec = client.post(
+        "/api/accounting/recurring",
+        json={
+            "family_id": world["family"],
+            "description": "Monthly Retainer",
+            "amount_cents": 19900,
+            "cadence": "monthly",
+            "next_run_date": "2026-01-01",
+            "auto_issue": True,
+        },
+    )
+    assert rec.status_code == 201, rec.text
+
+    ran = client.post("/api/accounting/recurring/run-due", json={})
+    assert ran.status_code == 200, ran.text
+    assert ran.json()["generated"] >= 1
+
+    stmt = client.get("/api/accounting/statements/print")
+    assert stmt.status_code == 200
+    assert "Balance Sheet" in stmt.text
+    assert "Aged Receivables" in stmt.text
+
     # Confirm only current session remains
     ov2 = client.get("/api/security/overview").json()
     assert len(ov2["sessions"]) == 1

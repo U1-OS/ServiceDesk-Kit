@@ -258,6 +258,7 @@ function navItems() {
     ["expenses", t("nav.expenses")],
     ["bank", t("nav.bank")],
     ["tax", t("nav.tax")],
+    ["accounting", t("nav.accounting")],
     ["brand", t("nav.brand")],
     ["security", t("nav.security")],
     ["settings", t("nav.settings")],
@@ -756,12 +757,13 @@ const HUB_MAP = {
   people: ["people", "enrolments", "emails"],
   enrolments: ["people", "enrolments", "emails"],
   emails: ["people", "enrolments", "emails"],
-  treasury: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
-  finance: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
-  refunds: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
-  expenses: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
-  bank: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
-  tax: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
+  treasury: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
+  finance: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
+  refunds: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
+  expenses: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
+  bank: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
+  tax: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
+  accounting: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
   roster: ["roster", "timesheets", "staff", "safety"],
   timesheets: ["roster", "timesheets", "staff", "safety"],
   staff: ["roster", "timesheets", "staff", "safety"],
@@ -946,7 +948,7 @@ async function render() {
     app.querySelectorAll(".menu [data-view]").forEach((button) => button.setAttribute("aria-current", button.dataset.view === state.view ? "page" : "false"));
     wait = setTimeout(() => { section.innerHTML = skeleton(); }, 140);
   }
-  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, staff: staffView, roster: rosterView, timesheets: timesheetsView, attendance: timesheetsView, emails: emailsView, notes: notesView, safety: safetyView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
+  const views = {home: homeView, people: peopleView, schedule: scheduleView, enrolments: enrolmentView, credits: creditsView, intake: intakeView, messages: messageView, staff: staffView, roster: rosterView, timesheets: timesheetsView, attendance: timesheetsView, emails: emailsView, notes: notesView, safety: safetyView, log: logView, notices: noticeView, finance: financeView, refunds: refundsView, treasury: treasuryView, accounting: accountingView, security: securityView, settings: settingsView, audit: auditView, enquiries: enquiryInbox, guide: () => onboard.view(), ...demand().views, ...brandKit().views};
   try {
     await (views[state.view] || homeView)();
   } catch (err) {
@@ -2478,6 +2480,169 @@ async function treasuryView() {
     render();
   }));
   bindRowFilter();
+}
+
+async function accountingView() {
+  const data = await api("/api/accounting/overview");
+  const bs = data.balance_sheet || {};
+  const assets = bs.assets || {};
+  const liab = bs.liabilities || {};
+  const eq = bs.equity || {};
+  const ar = bs.ageing?.receivables || {};
+  const ap = bs.ageing?.payables || {};
+  const coa = data.coa || [];
+  const bills = data.bills || [];
+  const recurring = data.recurring || [];
+  const clients = data.clients || [];
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  const headActions = `<a class="button secondary" href="/api/accounting/statements/print" target="_blank" rel="noopener">${icon("finance")}<span>${esc(t("acct.printStatements"))}</span></a>
+    <button class="button secondary" type="button" id="acct-add-rec">${icon("clock")}<span>${esc(t("acct.newRecurring"))}</span></button>
+    <button class="button magic" type="button" id="acct-add-bill">${icon("plus")}<span>${esc(t("acct.newBill"))}</span></button>`;
+
+  const kpis = `<div class="kpi-strip">
+    ${metricCard({label: t("acct.totalAssets"), value: assets.total_cents || 0, kind: "money", icon: "wallet"}, 0, "", "", `${t("acct.receivables")}: ${money(assets.accounts_receivable_cents || 0)}`)}
+    ${metricCard({label: t("acct.totalLiab"), value: liab.total_cents || 0, kind: "money", icon: "alert"}, 1, "", "", `${t("acct.payables")}: ${money(liab.accounts_payable_cents || 0)}`)}
+    ${metricCard({label: t("acct.netEquity"), value: eq.total_cents || 0, kind: "money", icon: "trend"}, 2, "is-safe", "", `${t("acct.asOf")} ${bs.as_of || todayIso}`)}
+    ${metricCard({label: t("acct.unpaidBills"), value: bills.filter((b) => b.status === "unpaid").length, icon: "finance"}, 3, "", "", `${t("acct.activeRecurring")}: ${recurring.filter((r) => r.active).length}`)}
+  </div>`;
+
+  const billRows = bills.map((b) => `<tr>
+    <td><strong>${esc(b.supplier_name)}</strong>${b.bill_number ? `<span class="micro">${esc(b.bill_number)}</span>` : ""}</td>
+    <td><span class="mono">${esc(b.account_code)}</span> ${esc(b.account_name || "")}</td>
+    <td>${esc(formatDay(b.due_date))}</td>
+    <td class="num"><strong>${cash(b.amount_cents)}</strong></td>
+    <td>${pill(b.is_overdue ? "overdue" : b.status)}</td>
+    <td class="row-actions">${b.status === "unpaid" && data.can_pay ? `<button class="button sm magic" type="button" data-pay-bill="${b.id}">${esc(t("acct.payFromBank"))}</button>` : ""}${b.payout_id ? `<a class="button sm ghost" href="/api/treasury/payouts/${b.payout_id}/receipt" target="_blank" rel="noopener">${esc(t("invoice.receipt"))}</a>` : ""}${b.status === "unpaid" ? `<button class="button sm ghost danger" type="button" data-void-bill="${b.id}">${esc(t("invoice.void"))}</button>` : ""}</td>
+  </tr>`).join("");
+
+  const recRows = recurring.map((r) => `<tr>
+    <td><strong>${esc(`${r.first_name || ""} ${r.last_name || ""}`.trim())}</strong><span class="micro">${esc(r.description)}</span></td>
+    <td><span class="pill" data-status="${r.active ? "confirmed" : "held"}">${esc(r.cadence)}</span></td>
+    <td>${esc(formatDay(r.next_run_date))}</td>
+    <td class="num"><strong>${cash(r.amount_cents)}</strong></td>
+    <td class="row-actions"><button class="button sm secondary" type="button" data-toggle-rec="${r.id}" data-rec-active="${r.active ? "0" : "1"}">${esc(r.active ? t("acct.pause") : t("acct.resume"))}</button></td>
+  </tr>`).join("");
+
+  const coaRows = coa.map((c) => `<tr>
+    <td><span class="mono"><strong>${esc(c.code)}</strong></span></td>
+    <td>${esc(c.name)}</td>
+    <td><span class="tag">${esc(c.acct_type)}</span></td>
+    <td>${esc(c.tax_default)}</td>
+  </tr>`).join("");
+
+  app.innerHTML = shell(t("nav.accounting"), `${kpis}
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("acct.billsTitle"))} <span class="count">${bills.length}</span></h2></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.supplier"))}</th><th>${esc(t("acct.account"))}</th><th>${esc(t("invoice.due"))}</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${billRows || `<tr><td colspan="6">${empty("acct.noBills")}</td></tr>`}</tbody></table></div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("clock")}</span>${esc(t("acct.recurringTitle"))} <span class="count">${recurring.length}</span></h2><button class="button sm secondary" type="button" id="acct-run-due">${icon("play")}<span>${esc(t("acct.runDueNow"))}</span></button></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(label("family"))}</th><th>${esc(t("acct.cadence"))}</th><th>${esc(t("acct.nextRun"))}</th><th class="num">${esc(t("finance.amount"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${recRows || `<tr><td colspan="5">${empty("acct.noRecurring")}</td></tr>`}</tbody></table></div>
+    </section>
+    <div class="grid-2">
+      <section class="card table-card">
+        <div class="card-head"><h2><span class="card-icon">${icon("trend")}</span>${esc(t("acct.ageingTitle"))}</h2></div>
+        <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.category"))}</th><th class="num">${esc(t("acct.current"))}</th><th class="num">1–30d</th><th class="num">31–60d</th><th class="num">60+d</th></tr></thead><tbody>
+          <tr><td><strong>${esc(t("acct.receivables"))}</strong></td><td class="num">${cash(ar.current || 0)}</td><td class="num">${cash(ar.d1_30 || 0)}</td><td class="num">${cash(ar.d31_60 || 0)}</td><td class="num">${cash(ar.d60_plus || 0)}</td></tr>
+          <tr><td><strong>${esc(t("acct.payables"))}</strong></td><td class="num">${cash(ap.current || 0)}</td><td class="num">${cash(ap.d1_30 || 0)}</td><td class="num">${cash(ap.d31_60 || 0)}</td><td class="num">${cash(ap.d60_plus || 0)}</td></tr>
+        </tbody></table></div>
+      </section>
+      <section class="card table-card">
+        <div class="card-head"><h2><span class="card-icon">${icon("treasury")}</span>${esc(t("acct.coaTitle"))} <span class="count">${coa.length}</span></h2><button class="button sm secondary" type="button" id="acct-add-coa">${icon("plus")}<span>${esc(t("acct.newAccount"))}</span></button></div>
+        <div class="table-wrap" style="max-height:320px;overflow-y:auto"><table class="table"><thead><tr><th>${esc(t("acct.code"))}</th><th>${esc(t("people.name"))}</th><th>${esc(t("treasury.type"))}</th><th>Tax</th></tr></thead><tbody>${coaRows}</tbody></table></div>
+      </section>
+    </div>`, headActions);
+
+  app.querySelector("#acct-add-bill")?.addEventListener("click", () => {
+    const coaOpts = coa.filter((c) => c.acct_type === "expense").map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${esc(c.name)}</option>`).join("");
+    openDialog(`<h2>${esc(t("acct.newBill"))}</h2>
+      <div class="grid-2">
+        <label class="field">${esc(t("acct.supplier"))}<input class="input" name="supplier_name" maxlength="120" required></label>
+        <label class="field">${esc(t("invoice.number"))}<input class="input" name="bill_number" maxlength="60" placeholder="e.g. SUP-1042"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" placeholder="0.00" required></label>
+        <label class="field">${esc(t("acct.account"))}<select class="input" name="account_code">${coaOpts}</select></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">${esc(t("roster.date"))}<input class="input" name="issue_date" type="date" value="${todayIso}" required></label>
+        <label class="field">${esc(t("invoice.due"))}<input class="input" name="due_date" type="date" value="${todayIso}" required></label>
+      </div>
+      <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="note" maxlength="400"></textarea></label>`,
+    async (f) => {
+      await api("/api/accounting/bills", {method: "POST", body: JSON.stringify({
+        supplier_name: f.get("supplier_name"), bill_number: f.get("bill_number") || "",
+        account_code: f.get("account_code") || "6900", issue_date: f.get("issue_date"),
+        due_date: f.get("due_date"), amount_cents: toCents(f.get("amount")), note: f.get("note") || "",
+      })});
+      playSound("success");
+      toast(t("acct.billSaved"), "good");
+    });
+  });
+
+  app.querySelector("#acct-add-rec")?.addEventListener("click", () => {
+    const clientOpts = clients.map((c) => `<option value="${c.id}">${esc(`${c.first_name} ${c.last_name}`.trim())} · ${esc(c.email)}</option>`).join("");
+    openDialog(`<h2>${esc(t("acct.newRecurring"))}</h2>
+      <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${clientOpts}</select></label>
+      <label class="field">${esc(t("invoice.description"))}<input class="input" name="description" maxlength="160" required></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" placeholder="0.00" required></label>
+        <label class="field">${esc(t("acct.cadence"))}<select class="input" name="cadence"><option value="weekly">Weekly</option><option value="fortnightly">Fortnightly</option><option value="monthly" selected>Monthly</option><option value="quarterly">Quarterly</option></select></label>
+      </div>
+      <label class="field">${esc(t("acct.nextRun"))}<input class="input" name="next_run_date" type="date" value="${todayIso}" required></label>`,
+    async (f) => {
+      await api("/api/accounting/recurring", {method: "POST", body: JSON.stringify({
+        family_id: Number(f.get("family_id")), description: f.get("description"),
+        amount_cents: toCents(f.get("amount")), cadence: f.get("cadence"),
+        next_run_date: f.get("next_run_date"), auto_issue: true,
+      })});
+      playSound("success");
+      toast(t("acct.recurringSaved"), "good");
+    });
+  });
+
+  app.querySelector("#acct-add-coa")?.addEventListener("click", () => {
+    openDialog(`<h2>${esc(t("acct.newAccount"))}</h2>
+      <div class="grid-2">
+        <label class="field">${esc(t("acct.code"))}<input class="input" name="code" maxlength="16" placeholder="e.g. 6450" required></label>
+        <label class="field">${esc(t("treasury.type"))}<select class="input" name="acct_type"><option value="expense">Expense</option><option value="revenue">Revenue</option><option value="asset">Asset</option><option value="liability">Liability</option><option value="equity">Equity</option></select></label>
+      </div>
+      <label class="field">${esc(t("people.name"))}<input class="input" name="name" maxlength="100" required></label>`,
+    async (f) => {
+      await api("/api/accounting/coa", {method: "POST", body: JSON.stringify({
+        code: f.get("code"), name: f.get("name"), acct_type: f.get("acct_type"), tax_default: "Taxable",
+      })});
+      playSound("success");
+      toast(t("acct.accountSaved"), "good");
+    });
+  });
+
+  app.querySelector("#acct-run-due")?.addEventListener("click", async () => {
+    const res = await api("/api/accounting/recurring/run-due", {method: "POST", body: "{}"});
+    playSound("success");
+    toast(`${res.generated || 0} invoice(s) generated.`, "good");
+    render();
+  });
+
+  app.querySelectorAll("[data-pay-bill]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/accounting/bills/${btn.dataset.payBill}/pay`, {method: "POST", body: JSON.stringify({method: "bank"})});
+    playSound("success");
+    toast(t("acct.billPaid"), "good");
+    render();
+  }));
+
+  app.querySelectorAll("[data-void-bill]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/accounting/bills/${btn.dataset.voidBill}`, {method: "DELETE"});
+    playSound("tap");
+    render();
+  }));
+
+  app.querySelectorAll("[data-toggle-rec]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/accounting/recurring/${btn.dataset.toggleRec}/toggle`, {method: "POST", body: JSON.stringify({active: btn.dataset.recActive === "1"})});
+    playSound("tap");
+    render();
+  }));
 }
 
 async function securityView() {

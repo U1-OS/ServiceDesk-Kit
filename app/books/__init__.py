@@ -21,7 +21,7 @@ from ..db import audit
 from ..errors import PortalError
 from ..i18n import t
 from ..security import now_iso
-from . import bank, expenses, reminders, safety, schema, staffing, statements, taxsummary, treasury
+from . import accounting, bank, expenses, reminders, safety, schema, staffing, statements, taxsummary, treasury
 
 DAY = r"^\d{4}-\d{2}-\d{2}$"
 OPT_DAY = r"^(\d{4}-\d{2}-\d{2})?$"
@@ -174,6 +174,42 @@ class LeaveRequestIn(Strict):
 
 class LeaveDecisionIn(Strict):
     decision: str = Field(pattern=r"^(approved|declined)$")
+
+
+class CoaIn(Strict):
+    code: str = Field(min_length=1, max_length=16)
+    name: str = Field(min_length=1, max_length=100)
+    acct_type: str = Field(pattern=r"^(asset|liability|equity|revenue|expense)$")
+    tax_default: str = Field(default="Taxable", max_length=32)
+
+
+class BillIn(Strict):
+    supplier_name: str = Field(min_length=1, max_length=120)
+    bill_number: str = Field(default="", max_length=60)
+    account_code: str = Field(default="6900", max_length=16)
+    issue_date: str = Field(default="", pattern=OPT_DAY)
+    due_date: str = Field(default="", pattern=OPT_DAY)
+    amount_cents: int = Field(gt=0, le=500_000_000)
+    tax_cents: int = Field(default=0, ge=0, le=500_000_000)
+    note: str = Field(default="", max_length=400)
+
+
+class BillPayIn(Strict):
+    method: str = Field(default="bank", pattern=r"^(bank|payid|card|stripe|apple_pay|google_pay|cash|other)$")
+    reference: str = Field(default="", max_length=120)
+
+
+class RecurringIn(Strict):
+    family_id: int
+    description: str = Field(min_length=1, max_length=160)
+    amount_cents: int = Field(gt=0, le=500_000_000)
+    cadence: str = Field(default="monthly", pattern=r"^(weekly|fortnightly|monthly|quarterly)$")
+    next_run_date: str = Field(default="", pattern=OPT_DAY)
+    auto_issue: bool = True
+
+
+class RecurringToggleIn(Strict):
+    active: bool
 
 
 def _csv_cell(value) -> str:
@@ -1095,3 +1131,93 @@ def register(app, *, settings, database, session_user, management, http_call, st
             with database.session() as conn:
                 return staffing.decide_leave(conn, leave_id, payload.decision, actor_id=user["id"])
         return http_call(run)
+
+    # ---------- Full Accounting Suite (Chart of Accounts, Bills to Pay, Recurring Invoices, Balance Sheet & Ageing) ----------
+    @app.get("/api/accounting/overview")
+    def accounting_overview(user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                today_d = business_today(conn)
+                cfg = tax_cfg(conn)
+                clients = conn.execute(
+                    "SELECT id, first_name, last_name, email FROM users WHERE role='family' AND active=1 ORDER BY first_name, last_name"
+                ).fetchall()
+                return {
+                    "balance_sheet": accounting.balance_sheet(conn, tax_cfg=cfg, today_d=today_d),
+                    "coa": accounting.list_coa(conn),
+                    "bills": accounting.list_bills(conn),
+                    "recurring": accounting.list_recurring(conn),
+                    "clients": [dict(r) for r in clients],
+                    "can_pay": user["role"] == "owner",
+                    "currency": currency_for(conn),
+                }
+        return http_call(run)
+
+    @app.post("/api/accounting/coa", status_code=201)
+    def accounting_add_coa(payload: CoaIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.add_coa(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/bills", status_code=201)
+    def accounting_create_bill(payload: BillIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_bill(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/bills/{bill_id}/pay")
+    def accounting_pay_bill(bill_id: int, payload: BillPayIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return accounting.pay_bill(conn, bill_id, method=payload.method, reference=payload.reference, actor_id=user["id"])
+        return http_call(run)
+
+    @app.delete("/api/accounting/bills/{bill_id}")
+    def accounting_void_bill(bill_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.void_bill(conn, bill_id, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/recurring", status_code=201)
+    def accounting_create_recurring(payload: RecurringIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_recurring(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/recurring/{rec_id}/toggle")
+    def accounting_toggle_recurring(rec_id: int, payload: RecurringToggleIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.toggle_recurring(conn, rec_id, payload.active, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/recurring/run-due")
+    def accounting_run_due(user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.run_due_recurring(
+                    conn,
+                    today_d=business_today(conn),
+                    tax_cfg=tax_cfg(conn),
+                    seller={"business_name": brand(conn)["business_name"]},
+                    actor_id=user["id"],
+                )
+        return http_call(run)
+
+    @app.get("/api/accounting/statements/print")
+    def accounting_statements_print(user: dict = Depends(management)):
+        with database.session() as conn:
+            html = accounting.statements_html(
+                conn,
+                today_d=business_today(conn),
+                brand=brand(conn),
+                tax_cfg=tax_cfg(conn),
+                currency=currency_for(conn),
+            )
+        return HTMLResponse(html)

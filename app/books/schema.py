@@ -168,6 +168,46 @@ CREATE TABLE IF NOT EXISTS owner_payouts (
   voided_by INTEGER REFERENCES users(id)
 );
 CREATE INDEX IF NOT EXISTS idx_owner_payouts_date ON owner_payouts(occurred_on DESC, id DESC);
+CREATE TABLE IF NOT EXISTS chart_of_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  acct_type TEXT NOT NULL CHECK (acct_type IN ('asset','liability','equity','revenue','expense')),
+  tax_default TEXT NOT NULL DEFAULT 'GST',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS supplier_bills (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  supplier_name TEXT NOT NULL,
+  bill_number TEXT NOT NULL DEFAULT '',
+  account_code TEXT NOT NULL DEFAULT '6900',
+  issue_date TEXT NOT NULL,
+  due_date TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  tax_cents INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'unpaid' CHECK (status IN ('unpaid','paid','void')),
+  paid_on TEXT,
+  payout_id INTEGER REFERENCES owner_payouts(id),
+  note TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_bills_due ON supplier_bills(status, due_date);
+CREATE TABLE IF NOT EXISTS recurring_invoices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  family_id INTEGER NOT NULL REFERENCES users(id),
+  description TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  cadence TEXT NOT NULL CHECK (cadence IN ('weekly','fortnightly','monthly','quarterly')),
+  next_run_date TEXT NOT NULL,
+  auto_issue INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  last_run_at TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recurring_inv_next ON recurring_invoices(active, next_run_date);
 """
 
 
