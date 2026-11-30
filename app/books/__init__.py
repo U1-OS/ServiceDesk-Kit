@@ -62,6 +62,29 @@ class AutomationToggleIn(Strict):
     enabled: bool
 
 
+class YearEndCloseIn(Strict):
+    close_date: str = Field(pattern=DAY)
+    fy_label: str = Field(default="FY 2025-26", max_length=40)
+
+
+class AccountantAccessIn(Strict):
+    accountant_name: str = Field(min_length=1, max_length=120)
+    firm_name: str = Field(default="", max_length=120)
+    email: str = Field(min_length=3, max_length=160)
+    expires_days: int = Field(default=30, ge=1, le=365)
+
+
+class LoyaltyAwardIn(Strict):
+    family_id: int = Field(gt=0)
+    points_delta: int = Field(ge=-100000, le=100000)
+    reason: str = Field(default="", max_length=200)
+
+
+class QuoteSignIn(Strict):
+    signer_name: str = Field(min_length=1, max_length=120)
+    signature_data: str = Field(min_length=20, max_length=250_000)
+
+
 class StageIn(Strict):
     days: int = Field(ge=-30, le=180)
     note: str = Field(default="", max_length=400)
@@ -1529,23 +1552,30 @@ def register(app, *, settings, database, session_user, management, http_call, st
         with database.session() as conn:
             return copilot.ask_copilot(conn, payload.question, user)
 
-    @app.get("/api/analytics/overview")
-    def analytics_overview(fy: str = "", user: dict = Depends(management)):
-        """Return real historical monthly revenue vs expenses, expense categories, and 30-day forecast."""
-        today = business_today(None) if False else date.today()
-        with database.session() as conn:
-            today = business_today(conn)
-            months = []
-            # Last 6 calendar months (real historical data only)
-            y, m = today.year, today.month
-            for i in range(5, -1, -1):
-                mm = m - i
-                yy = y
-                while mm <= 0:
-                    mm += 12
-                    yy -= 1
-                m_start = date(yy, mm, 1)
-                m_next = (m_start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    def _compute_analytics(conn, *, today: date, basis: str) -> dict:
+        clean_basis = "accrual" if basis == "accrual" else "cash"
+        months = []
+        y, m = today.year, today.month
+        for i in range(5, -1, -1):
+            mm = m - i
+            yy = y
+            while mm <= 0:
+                mm += 12
+                yy -= 1
+            m_start = date(yy, mm, 1)
+            m_next = (m_start.replace(day=28) + timedelta(days=4)).replace(day=1)
+            if clean_basis == "accrual":
+                rev_row = conn.execute(
+                    "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM invoices "
+                    "WHERE voided_at IS NULL AND status <> 'draft' AND issue_date >= ? AND issue_date < ?",
+                    (m_start.isoformat(), m_next.isoformat()),
+                ).fetchone()
+                exp_row = conn.execute(
+                    "SELECT (SELECT COALESCE(SUM(amount_cents), 0) FROM expenses WHERE spent_on >= ? AND spent_on < ?) + "
+                    "(SELECT COALESCE(SUM(amount_cents), 0) FROM supplier_bills WHERE status <> 'void' AND issue_date >= ? AND issue_date < ?) AS s",
+                    (m_start.isoformat(), m_next.isoformat(), m_start.isoformat(), m_next.isoformat()),
+                ).fetchone()
+            else:
                 rev_row = conn.execute(
                     "SELECT COALESCE(SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END), 0) AS s "
                     "FROM payments p JOIN invoices i ON i.id=p.invoice_id "
@@ -1556,69 +1586,101 @@ def register(app, *, settings, database, session_user, management, http_call, st
                     "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses WHERE spent_on >= ? AND spent_on < ?",
                     (m_start.isoformat(), m_next.isoformat()),
                 ).fetchone()
-                months.append({
-                    "label": m_start.strftime("%b"),
-                    "month": m_start.strftime("%Y-%m"),
-                    "revenue_cents": int(rev_row["s"] or 0),
-                    "expense_cents": int(exp_row["s"] or 0),
-                    "is_forecast": False,
-                })
-            # Category breakdown (real expenses only)
-            cats = [
-                {"category": r["category"], "total_cents": int(r["total_cents"] or 0)}
-                for r in conn.execute(
-                    "SELECT COALESCE(category, 'General') AS category, COALESCE(SUM(amount_cents), 0) AS total_cents "
-                    "FROM expenses GROUP BY category ORDER BY total_cents DESC LIMIT 6"
-                ).fetchall()
-            ]
-            open_invs = conn.execute(
-                """SELECT i.amount_cents, i.due_date,
-                          COALESCE((SELECT SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END)
-                                    FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0) AS paid_cents
-                   FROM invoices i WHERE i.voided_at IS NULL AND i.status IN ('issued','approved')"""
+            months.append({
+                "label": m_start.strftime("%b"),
+                "month": m_start.strftime("%Y-%m"),
+                "revenue_cents": int(rev_row["s"] or 0),
+                "expense_cents": int(exp_row["s"] or 0),
+                "is_forecast": False,
+            })
+        cats = [
+            {"category": r["category"], "total_cents": int(r["total_cents"] or 0)}
+            for r in conn.execute(
+                "SELECT COALESCE(category, 'General') AS category, COALESCE(SUM(amount_cents), 0) AS total_cents "
+                "FROM expenses GROUP BY category ORDER BY total_cents DESC LIMIT 6"
             ).fetchall()
-            open_ar = sum(max(0, int(r["amount_cents"] or 0) - int(r["paid_cents"] or 0)) for r in open_invs)
-            overdue_cnt = sum(
-                1 for r in open_invs
-                if int(r["amount_cents"] or 0) > int(r["paid_cents"] or 0) and (r["due_date"] or "") < today.isoformat()
-            )
-            open_ap = int(conn.execute(
-                "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM supplier_bills WHERE status = 'unpaid'"
+        ]
+        open_invs = conn.execute(
+            """SELECT i.amount_cents, i.due_date,
+                      COALESCE((SELECT SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END)
+                                FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0) AS paid_cents
+               FROM invoices i WHERE i.voided_at IS NULL AND i.status IN ('issued','approved')"""
+        ).fetchall()
+        open_ar = sum(max(0, int(r["amount_cents"] or 0) - int(r["paid_cents"] or 0)) for r in open_invs)
+        overdue_cnt = sum(
+            1 for r in open_invs
+            if int(r["amount_cents"] or 0) > int(r["paid_cents"] or 0) and (r["due_date"] or "") < today.isoformat()
+        )
+        open_ap = int(conn.execute(
+            "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM supplier_bills WHERE status = 'unpaid'"
+        ).fetchone()["s"] or 0)
+        bank_bal = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM bank_lines").fetchone()["s"] or 0)
+        clients_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM users WHERE role='family'").fetchone()["c"] or 0)
+        bookings_cnt = int(conn.execute(
+            "SELECT COUNT(*) AS c FROM bookings WHERE status='booked' AND occurrence_date >= ?",
+            (today.isoformat(),),
+        ).fetchone()["c"] or 0)
+        cfg = universal_config.get_universal_config(conn)
+        tax_rate = float(cfg.get("tax_rate_percent") or 10.0)
+        if clean_basis == "accrual":
+            rev_all = int(conn.execute(
+                "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM invoices WHERE voided_at IS NULL AND status <> 'draft'"
             ).fetchone()["s"] or 0)
-            bank_bal = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM bank_lines").fetchone()["s"] or 0)
-            clients_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM users WHERE role='family'").fetchone()["c"] or 0)
-            bookings_cnt = int(conn.execute(
-                "SELECT COUNT(*) AS c FROM bookings WHERE status='booked' AND occurrence_date >= ?",
-                (today.isoformat(),),
-            ).fetchone()["c"] or 0)
-            cfg = universal_config.get_universal_config(conn)
-            tax_rate = float(cfg.get("tax_rate_percent") or 10.0)
+            exp_all = int(conn.execute(
+                "SELECT (SELECT COALESCE(SUM(amount_cents), 0) FROM expenses) + "
+                "(SELECT COALESCE(SUM(amount_cents), 0) FROM supplier_bills WHERE status <> 'void') AS s"
+            ).fetchone()["s"] or 0)
+        else:
             rev_all = int(conn.execute(
                 "SELECT COALESCE(SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END), 0) AS s "
                 "FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.voided_at IS NULL AND i.voided_at IS NULL"
             ).fetchone()["s"] or 0)
             exp_all = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses").fetchone()["s"] or 0)
-            div = 1.0 + (tax_rate / 100.0) if tax_rate > 0 else 1.0
-            est_tax = int(round((rev_all - exp_all) - ((rev_all - exp_all) / div))) if tax_rate > 0 else 0
-            return {
-                "months": months,
-                "categories": cats,
-                "kpis": {
-                    "revenue_cents": rev_all,
-                    "expenses_cents": exp_all,
-                    "net_profit_cents": rev_all - exp_all,
-                    "bank_balance_cents": bank_bal,
-                    "open_ar_cents": open_ar,
-                    "open_ap_cents": open_ap,
-                    "overdue_count": overdue_cnt,
-                    "est_tax_cents": est_tax,
-                    "active_clients": clients_cnt,
-                    "upcoming_bookings": bookings_cnt,
-                    "forecast_30d_net_cents": bank_bal + open_ar - open_ap,
-                },
-                "tax_name": cfg.get("tax_name") or "GST",
-                "currency_symbol": cfg.get("currency_symbol") or "$",
-            }
+        div = 1.0 + (tax_rate / 100.0) if tax_rate > 0 else 1.0
+        est_tax = int(round((rev_all - exp_all) - ((rev_all - exp_all) / div))) if tax_rate > 0 else 0
+        return {
+            "basis": clean_basis,
+            "months": months,
+            "categories": cats,
+            "kpis": {
+                "revenue_cents": rev_all,
+                "expenses_cents": exp_all,
+                "net_profit_cents": rev_all - exp_all,
+                "bank_balance_cents": bank_bal,
+                "open_ar_cents": open_ar,
+                "open_ap_cents": open_ap,
+                "overdue_count": overdue_cnt,
+                "est_tax_cents": est_tax,
+                "active_clients": clients_cnt,
+                "upcoming_bookings": bookings_cnt,
+                "forecast_30d_net_cents": bank_bal + open_ar - open_ap,
+            },
+            "tax_name": cfg.get("tax_name") or "GST",
+            "currency_symbol": cfg.get("currency_symbol") or "$",
+        }
+
+    @app.get("/api/analytics/overview")
+    def analytics_overview(fy: str = "", basis: str = "cash", user: dict = Depends(management)):
+        """Return real historical monthly revenue vs expenses (cash or accrual), categories, and 30d forecast."""
+        with database.session() as conn:
+            return _compute_analytics(conn, today=business_today(conn), basis=basis)
+
+    @app.get("/api/analytics/export.csv")
+    def analytics_export_csv(basis: str = "cash", user: dict = Depends(management)):
+        with database.session() as conn:
+            data = _compute_analytics(conn, today=business_today(conn), basis=basis)
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["Month", "Basis", "Revenue", "Expenses", "Net Profit"])
+        for mo in data["months"]:
+            rev = mo["revenue_cents"] / 100.0
+            exp = mo["expense_cents"] / 100.0
+            w.writerow([mo["month"], data["basis"], f"{rev:.2f}", f"{exp:.2f}", f"{rev - exp:.2f}"])
+        return Response(
+            buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="financial-overview-{data["basis"]}.csv"'},
+        )
 
 
     # ---------- Accounting Engine V9: Fixed Assets, Lock Dates, Purchase Orders, Automation Centre ----------
@@ -1630,6 +1692,8 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "fixed_assets": accounting.list_fixed_assets(conn),
                 "purchase_orders": accounting.list_purchase_orders(conn),
                 "automations": accounting.list_automations(conn),
+                "accountant_access": accounting.list_accountant_access(conn) if user["role"] == "owner" else [],
+                "loyalty": accounting.list_loyalty(conn),
             }
 
     @app.put("/api/accounting/lock-date")
@@ -1681,4 +1745,91 @@ def register(app, *, settings, database, session_user, management, http_call, st
         def run():
             with database.session() as conn:
                 return accounting.run_automation_now(conn, rule_id, business_today(conn), user["id"])
+        return http_call(run)
+
+
+    # ---------- V10: Year-End Closing Wizard, Accountant Read-Only Role, Loyalty & Quote Signatures ----------
+    @app.post("/api/accounting/year-end-close")
+    def accounting_year_end_close(payload: YearEndCloseIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return accounting.year_end_close(
+                    conn, close_date=payload.close_date, fy_label=payload.fy_label, actor_id=user["id"]
+                )
+        return http_call(run)
+
+    @app.get("/api/accounting/accountant-access")
+    def accounting_list_accountants(user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        with database.session() as conn:
+            return {"access": accounting.list_accountant_access(conn)}
+
+    @app.post("/api/accounting/accountant-access", status_code=201)
+    def accounting_grant_accountant(payload: AccountantAccessIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return accounting.grant_accountant_access(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.delete("/api/accounting/accountant-access/{access_id}")
+    def accounting_revoke_accountant(access_id: int, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return accounting.revoke_accountant_access(conn, access_id, user["id"])
+        return http_call(run)
+
+    @app.get("/api/accounting/accountant-pack")
+    def accounting_readonly_pack(token: str = ""):
+        """Read-only financial export pack for invited external accountants (token-verified)."""
+        def run():
+            with database.session() as conn:
+                rec = accounting.verify_accountant_token(conn, token)
+                today_d = business_today(conn)
+                return {
+                    "read_only": True,
+                    "accountant": {"name": rec["accountant_name"], "firm": rec["firm_name"], "email": rec["email"]},
+                    "as_of": today_d.isoformat(),
+                    "lock_date": accounting.get_lock_date(conn),
+                    "balance_sheet": accounting.balance_sheet(conn, tax_cfg=tax_cfg(conn), today_d=today_d),
+                    "chart_of_accounts": accounting.list_coa(conn),
+                    "fixed_assets": accounting.list_fixed_assets(conn),
+                }
+        return http_call(run)
+
+    @app.get("/api/loyalty")
+    def loyalty_get(user: dict = Depends(management)):
+        with database.session() as conn:
+            return accounting.list_loyalty(conn)
+
+    @app.post("/api/loyalty/award", status_code=201)
+    def loyalty_award(payload: LoyaltyAwardIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.record_loyalty_points(
+                    conn,
+                    family_id=payload.family_id,
+                    points_delta=payload.points_delta,
+                    reason=payload.reason,
+                    actor_id=user["id"],
+                )
+        return http_call(run)
+
+    @app.post("/api/accounting/quotes/{quote_id}/sign")
+    def accounting_sign_quote(quote_id: int, payload: QuoteSignIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.sign_quote(
+                    conn,
+                    quote_id=quote_id,
+                    signer_name=payload.signer_name,
+                    signature_data=payload.signature_data,
+                    actor_id=user["id"],
+                )
         return http_call(run)

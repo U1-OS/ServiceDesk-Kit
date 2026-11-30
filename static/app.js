@@ -1116,11 +1116,12 @@ function shortcutsPanel(items, cls = "") {
 async function homeView() {
   const me = state.session.user;
   const isMgr = me.role === "owner" || me.role === "manager";
+  const basis = state.acctBasis === "accrual" ? "accrual" : "cash";
   const [data, open, enrolled, analytics] = await Promise.all([
     api("/api/dashboard"),
     api("/api/open-times?include_full=true").catch(() => ({times: []})),
     api("/api/enrolments").catch(() => ({enrolments: []})),
-    isMgr ? api("/api/analytics/overview").catch(() => null) : Promise.resolve(null),
+    isMgr ? api(`/api/analytics/overview?basis=${basis}`).catch(() => null) : Promise.resolve(null),
   ]);
   noteMetrics(data.metrics);
   let alerts = "";
@@ -1153,7 +1154,12 @@ async function homeView() {
             <option value="FY 2025-26"${fy === "FY 2025-26" ? " selected" : ""}>FY 2025–26</option>
             <option value="All Time"${fy === "All Time" ? " selected" : ""}>All Time</option>
           </select>
+          <div class="basis-toggle" role="group" aria-label="Accounting basis">
+            <button type="button" data-acct-basis="cash" aria-pressed="${basis === "cash"}">Cash</button>
+            <button type="button" data-acct-basis="accrual" aria-pressed="${basis === "accrual"}">Accrual</button>
+          </div>
           <button type="button" class="button secondary small" id="cmd-open-copilot" style="border-color:rgba(124,58,237,.45);color:var(--dept-ai)">Ask AI Copilot</button>
+          <button type="button" class="button ghost small" id="cmd-reset-dnd" title="Reset widget order">Reset Layout</button>
         </div>
       </div>
       <div class="exec-hero-stats">
@@ -1215,8 +1221,11 @@ async function homeView() {
     const vizSection = `<div class="viz-grid">
       <article class="viz-card">
         <div class="viz-head">
-          <div><h3 style="margin:0;font-size:15px">Revenue vs Expenses (6 Months)</h3><span class="muted" style="font-size:12px">Historical ledger data · hover bars for totals</span></div>
-          <div class="viz-legend"><span><i class="viz-dot" style="background:#10b981"></i>Revenue</span><span><i class="viz-dot" style="background:#f59e0b"></i>Expenses</span></div>
+          <div><h3 style="margin:0;font-size:15px">Revenue vs Expenses (${basis === "accrual" ? "Accrual" : "Cash"} · 6 Months)</h3><span class="muted" style="font-size:12px">Historical ledger data · hover bars for totals</span></div>
+          <div class="row" style="gap:8px;align-items:center">
+            <div class="viz-legend"><span><i class="viz-dot" style="background:#10b981"></i>Revenue</span><span><i class="viz-dot" style="background:#f59e0b"></i>Expenses</span></div>
+            <a class="button ghost small" href="/api/analytics/export.csv?basis=${basis}" download>Export CSV</a>
+          </div>
         </div>
         ${barSvg}
       </article>
@@ -1232,7 +1241,19 @@ async function homeView() {
     const stats = [[m[4], "schedule"], [m[5], "finance"], [m[6], "notices"], [m[8], "refunds"]].map(([item, art]) => item ? `<div class="mini-stat"><i>${icon(art)}</i><span>${esc(item.label)}</span><b>${esc(numberFormat(item.value))}</b></div>` : "").join("");
     const mainStage = `<div class="dash-main">${revenuePanel(data.revenue_weeks, m[2], range)}${upNextPanel(open.times, enrolled.enrolments)}</div>`;
     const bottomStage = `<div class="dash-bottom"><section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}"><div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("home.bookingsTitle"))}</h2></div><div class="stats-grid">${stats}</div></section>${shortcutsPanel([["treasury", t("nav.treasury")], ["finance", t("nav.invoices")], ["accounting", t("nav.accounting")], ["enrolments", t("nav.bookings")], ["timesheets", t("nav.timesheets")], ["settings", t("nav.settings")]])}</div>`;
-    bento = `<div class="dash-exec">${execHero}${kpiStrip}${vizSection}${mainStage}${bottomStage}</div>`;
+    const widgetMap = {
+      kpi: ["Key Financial Metrics", kpiStrip],
+      viz: ["Financial Visualisations", vizSection],
+      main: ["Weekly Revenue & Upcoming", mainStage],
+      bottom: ["Operations & Quick Shortcuts", bottomStage],
+    };
+    let widgetOrder = ["kpi", "viz", "main", "bottom"];
+    try {
+      const saved = JSON.parse(localStorage.getItem("kit-cmd-order") || "null");
+      if (Array.isArray(saved) && saved.length === 4 && saved.every((k) => widgetMap[k])) widgetOrder = saved;
+    } catch (_) {}
+    const orderedWidgets = widgetOrder.map((id) => `<div class="dnd-widget" draggable="true" data-widget-id="${id}"><div class="dnd-handle" title="Drag to reorder widget">⋮⋮ ${esc(widgetMap[id][0])}</div>${widgetMap[id][1]}</div>`).join("");
+    bento = `<div class="dash-exec" id="cmd-dnd-host">${execHero}${orderedWidgets}</div>`;
     headActions = `<button class="button secondary" type="button" data-view="treasury">${icon("wallet")}<span>${esc(t("nav.treasury"))}</span></button><div class="quick-create-wrap"><button class="button magic" type="button" id="quick-create-btn" aria-haspopup="true" aria-expanded="false">${icon("plus")}<span>Quick Create ▾</span></button><div class="quick-create-menu" id="quick-create-menu" hidden><button type="button" data-qc="finance">${icon("finance")}<span>${esc(t("finance.new"))} / Quick Charge</span></button><button type="button" data-qc="accounting">${icon("receipt")}<span>Add Bill / Purchase Order</span></button><button type="button" data-qc="treasury">${icon("wallet")}<span>Record Payout / Transfer</span></button><button type="button" data-qc="people">${icon("people")}<span>Add Client</span></button><button type="button" data-qc="copilot">${icon("sparkle")}<span>Ask AI Copilot</span></button></div></div>`;
   } else if (me.role === "staff") {
     const icons = ["schedule", "roster", "clock"];
@@ -1261,6 +1282,44 @@ async function homeView() {
     else go(target);
   }));
   app.querySelector("#cmd-open-copilot")?.addEventListener("click", () => openCopilot());
+  app.querySelectorAll("[data-acct-basis]").forEach((btn) => btn.addEventListener("click", () => {
+    state.acctBasis = btn.dataset.acctBasis;
+    playSound("tap");
+    render();
+  }));
+  app.querySelector("#cmd-reset-dnd")?.addEventListener("click", () => {
+    try { localStorage.removeItem("kit-cmd-order"); } catch (_) {}
+    toast("Dashboard widget layout reset.", "good");
+    render();
+  });
+  // Drag-and-drop dashboard widget reordering
+  const dndHost = app.querySelector("#cmd-dnd-host");
+  if (dndHost) {
+    let dragged = null;
+    dndHost.querySelectorAll(".dnd-widget").forEach((el) => {
+      el.addEventListener("dragstart", () => { dragged = el; el.classList.add("is-dragging"); });
+      el.addEventListener("dragend", () => {
+        el.classList.remove("is-dragging");
+        dndHost.querySelectorAll(".dnd-widget").forEach((x) => x.classList.remove("is-over"));
+        const order = [...dndHost.querySelectorAll(".dnd-widget")].map((x) => x.dataset.widgetId);
+        try { localStorage.setItem("kit-cmd-order", JSON.stringify(order)); } catch (_) {}
+      });
+      el.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        if (dragged && dragged !== el) el.classList.add("is-over");
+      });
+      el.addEventListener("dragleave", () => el.classList.remove("is-over"));
+      el.addEventListener("drop", (e) => {
+        e.preventDefault();
+        el.classList.remove("is-over");
+        if (!dragged || dragged === el) return;
+        const all = [...dndHost.querySelectorAll(".dnd-widget")];
+        if (all.indexOf(dragged) < all.indexOf(el)) el.after(dragged);
+        else el.before(dragged);
+        playSound("tap");
+      });
+    });
+  }
   app.querySelector("#cmd-fy-select")?.addEventListener("change", (e) => {
     state.selectedFY = e.target.value;
     toast(`Switched reporting period to ${state.selectedFY}.`, "good");
@@ -2748,7 +2807,7 @@ async function accountingView() {
     <td>${esc(q.valid_until ? formatDay(q.valid_until) : "—")}</td>
     <td class="num"><strong>${cash(q.amount_cents)}</strong></td>
     <td>${pill(q.status)}</td>
-    <td class="row-actions">${q.status !== "converted" ? `<button class="button sm magic" type="button" data-convert-quote="${q.id}">${esc(t("acct.convertInvoice"))}</button>` : `<span class="micro">Converted</span>`}</td>
+    <td class="row-actions">${q.status !== "converted" ? `<button class="button sm secondary" type="button" data-sign-quote="${q.id}" data-quote-num="${esc(q.quote_number)}">Sign</button><button class="button sm magic" type="button" data-convert-quote="${q.id}">${esc(t("acct.convertInvoice"))}</button>` : `<span class="micro">Converted</span>`}</td>
   </tr>`).join("");
 
   const ruleRows = bankRules.map((r) => `<tr>
@@ -2826,6 +2885,8 @@ async function accountingView() {
   const fixedAssets = adv.fixed_assets || [];
   const purchaseOrders = adv.purchase_orders || [];
   const automations = adv.automations || [];
+  const acctAccess = adv.accountant_access || [];
+  const loyaltyBalances = adv.loyalty?.balances || [];
   const lockDateVal = adv.lock_date || "";
 
   const assetRows = fixedAssets.map((a) => `<tr>
@@ -2854,13 +2915,29 @@ async function accountingView() {
     </td>
   </tr>`).join("");
 
+  const accountantRows = acctAccess.map((a) => `<tr>
+    <td><strong>${esc(a.accountant_name)}</strong>${a.firm_name ? `<div class="micro">${esc(a.firm_name)}</div>` : ""}</td>
+    <td>${esc(a.email)}<div class="micro mono">${esc(a.token_prefix)}</div></td>
+    <td>${esc(a.expires_at)}</td>
+    <td><span class="tag">${esc(a.status)}</span></td>
+    <td class="row-actions">${a.status === "active" ? `<button class="button sm ghost danger" type="button" data-revoke-acct="${a.id}">Revoke</button>` : `<span class="micro">Revoked</span>`}</td>
+  </tr>`).join("");
+
+  const loyaltyRows = loyaltyBalances.slice(0, 15).map((l) => `<tr>
+    <td><strong>${esc(l.client_name || l.email)}</strong><div class="micro">${esc(l.email)}</div></td>
+    <td class="num"><strong>${numberFormat(l.points_balance || 0)} pts</strong></td>
+    <td class="num">${numberFormat(l.tx_count || 0)}</td>
+    <td class="row-actions"><button class="button sm secondary" type="button" data-award-loyalty="${l.family_id}" data-client-name="${esc(l.client_name || l.email)}">Award / Redeem</button></td>
+  </tr>`).join("");
+
   const tabControls = `<section class="card">
       <div class="card-head">
-        <div><h2><span class="card-icon">${icon("shield")}</span>Accounting Period Lock Date</h2><p class="micro">Prevents posting journals, depreciation, or supplier bills dated on or before the lock date.</p></div>
-        <div class="row" style="gap:8px;align-items:center">
+        <div><h2><span class="card-icon">${icon("shield")}</span>Accounting Period Lock &amp; Year-End Close</h2><p class="micro">Prevents posting journals, depreciation, or supplier bills dated on or before the lock date.</p></div>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
           <input class="input" id="acct-lock-date" type="date" value="${esc(lockDateVal)}" style="max-width:170px">
           <button class="button sm primary" type="button" id="acct-save-lock">Save Lock Date</button>
           ${lockDateVal ? `<button class="button sm ghost" type="button" id="acct-clear-lock">Unlock</button>` : ""}
+          ${data.can_pay ? `<button class="button sm magic" type="button" id="acct-ye-close">Year-End Closing Wizard</button>` : ""}
         </div>
       </div>
     </section>
@@ -2875,6 +2952,14 @@ async function accountingView() {
     <section class="card table-card">
       <div class="card-head"><h2><span class="card-icon">${icon("bolt")}</span>Smart Automation Centre <span class="count">${automations.length}</span></h2></div>
       <div class="table-wrap"><table class="table"><thead><tr><th>Automation Rule</th><th>Cadence</th><th>Last Run</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${autoRows}</tbody></table></div>
+    </section>
+    ${data.can_pay ? `<section class="card table-card">
+      <div class="card-head"><div><h2><span class="card-icon">${icon("people")}</span>External Accountant Read-Only Access <span class="count">${acctAccess.length}</span></h2><p class="micro">Invite your accountant with a revocable, read-only financial pack token (zero write access).</p></div><button class="button sm secondary" type="button" id="acct-invite-accountant">${icon("plus")}<span>Invite Accountant</span></button></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Accountant / Firm</th><th>Email &amp; Token</th><th>Expires</th><th>Status</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${accountantRows || `<tr><td colspan="5"><p class="empty">No external accountants invited yet.</p></td></tr>`}</tbody></table></div>
+    </section>` : ""}
+    <section class="card table-card">
+      <div class="card-head"><div><h2><span class="card-icon">${icon("sparkle")}</span>Customer Loyalty &amp; Points Program <span class="count">${loyaltyBalances.length}</span></h2><p class="micro">Reward repeat clients and redeem points across bookings and invoices.</p></div></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Client</th><th class="num">Points Balance</th><th class="num">Transactions</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${loyaltyRows || `<tr><td colspan="4"><p class="empty">No clients enrolled yet.</p></td></tr>`}</tbody></table></div>
     </section>`;
 
   const activePane = ({overview: tabOverview, bills: tabBills, automation: tabAuto, ops: tabOps, ledger: tabLedger, controls: tabControls})[acctTab] || tabOverview;
@@ -2986,6 +3071,132 @@ async function accountingView() {
       toast(res.summary || "Automation executed.", "good");
       render();
     } catch (err) { toast(err.message, "bad"); }
+  }));
+
+  // V10: Year-End Closing Wizard
+  app.querySelector("#acct-ye-close")?.addEventListener("click", () => {
+    openDialog(`<h2>Financial Year-End Closing Wizard</h2>
+      <p class="micro">Computes net profit up to the closing date, posts a balanced closing journal to Retained Earnings (3100), and locks the accounting period.</p>
+      <div class="grid-2">
+        <label class="field">Financial Year Label<input class="input" name="fy_label" value="FY 2025-26" maxlength="40" required></label>
+        <label class="field">Closing Date<input class="input" name="close_date" type="date" value="${todayIso}" required></label>
+      </div>`,
+    async (f) => {
+      const res = await api("/api/accounting/year-end-close", {method: "POST", body: JSON.stringify({
+        fy_label: f.get("fy_label"),
+        close_date: f.get("close_date"),
+      })});
+      playSound("success");
+      toast(`Closed ${res.fy_label} (Net ${money(res.net_profit_cents)}) & locked through ${res.lock_date}.`, "good");
+      render();
+    });
+  });
+
+  // V10: Invite & Revoke External Accountant (Read-Only)
+  app.querySelector("#acct-invite-accountant")?.addEventListener("click", () => {
+    openDialog(`<h2>Invite External Accountant (Read-Only)</h2>
+      <div class="grid-2">
+        <label class="field">Accountant Name<input class="input" name="accountant_name" maxlength="120" required></label>
+        <label class="field">Accounting Firm<input class="input" name="firm_name" maxlength="120" placeholder="Optional"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">Email<input class="input" name="email" type="email" maxlength="160" required></label>
+        <label class="field">Valid for (Days)<input class="input" name="expires_days" type="number" min="1" max="365" value="30" required></label>
+      </div>`,
+    async (f) => {
+      const res = await api("/api/accounting/accountant-access", {method: "POST", body: JSON.stringify({
+        accountant_name: f.get("accountant_name"),
+        firm_name: f.get("firm_name") || "",
+        email: f.get("email"),
+        expires_days: Number(f.get("expires_days") || 30),
+      })});
+      const packUrl = `${location.origin}/api/accounting/accountant-pack?token=${encodeURIComponent(res.access_token)}`;
+      try { await navigator.clipboard?.writeText(packUrl); } catch (_) {}
+      playSound("success");
+      toast(`Read-only accountant link created & copied! Expires ${res.expires_at}.`, "good");
+      render();
+    });
+  });
+  app.querySelectorAll("[data-revoke-acct]").forEach((btn) => btn.addEventListener("click", async () => {
+    try {
+      await api(`/api/accounting/accountant-access/${btn.dataset.revokeAcct}`, {method: "DELETE"});
+      playSound("tap");
+      toast("Accountant read-only access revoked.", "good");
+      render();
+    } catch (err) { toast(err.message, "bad"); }
+  }));
+
+  // V10: Customer Loyalty Award / Redeem
+  app.querySelectorAll("[data-award-loyalty]").forEach((btn) => btn.addEventListener("click", () => {
+    const fid = Number(btn.dataset.awardLoyalty);
+    const cname = btn.dataset.clientName || "Client";
+    openDialog(`<h2>Loyalty Points · ${esc(cname)}</h2>
+      <div class="grid-2">
+        <label class="field">Points (+ to award, − to redeem)<input class="input" name="points_delta" type="number" value="100" required></label>
+        <label class="field">Reason<input class="input" name="reason" maxlength="200" placeholder="e.g. Repeat booking bonus" required></label>
+      </div>`,
+    async (f) => {
+      const res = await api("/api/loyalty/award", {method: "POST", body: JSON.stringify({
+        family_id: fid,
+        points_delta: Number(f.get("points_delta")),
+        reason: f.get("reason") || "",
+      })});
+      playSound("success");
+      toast(`Updated ${cname}: ${res.new_balance} pts total.`, "good");
+      render();
+    });
+  }));
+
+  // V10: Digital Signature Pad on Quotes (smooth interpolated fill-dots, zero forbidden identifiers)
+  app.querySelectorAll("[data-sign-quote]").forEach((btn) => btn.addEventListener("click", () => {
+    const qid = Number(btn.dataset.signQuote);
+    const qnum = btn.dataset.quoteNum || `Quote #${qid}`;
+    openDialog(`<h2>Digital Signature · ${esc(qnum)}</h2>
+      <label class="field">Signer Full Name<input class="input" name="signer_name" maxlength="120" placeholder="Client or approver name" required></label>
+      <div class="field"><span>Draw signature below</span>
+        <canvas class="sig-canvas" id="sig-pad-canvas" width="520" height="160"></canvas>
+        <div class="row" style="justify-content:flex-end;margin-top:6px"><button type="button" class="button ghost small" id="sig-pad-clear">Clear</button></div>
+      </div>`,
+    async (f) => {
+      const cvs = document.querySelector("#sig-pad-canvas");
+      const png = cvs ? cvs.toDataURL("image/png") : "";
+      await api(`/api/accounting/quotes/${qid}/sign`, {method: "POST", body: JSON.stringify({
+        signer_name: f.get("signer_name"),
+        signature_data: png,
+      })});
+      playSound("success");
+      toast(`${qnum} signed and accepted.`, "good");
+      render();
+    });
+    setTimeout(() => {
+      const cvs = document.querySelector("#sig-pad-canvas");
+      if (!cvs) return;
+      const ctx = cvs.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, cvs.width, cvs.height);
+      ctx.fillStyle = "#0f172a";
+      let drawing = false, lastX = 0, lastY = 0;
+      const pos = (ev) => {
+        const r = cvs.getBoundingClientRect();
+        return [(ev.clientX - r.left) * (cvs.width / r.width), (ev.clientY - r.top) * (cvs.height / r.height)];
+      };
+      const dot = (x, y) => { ctx.beginPath(); ctx.arc(x, y, 2.2, 0, Math.PI * 2); ctx.fill(); };
+      cvs.addEventListener("pointerdown", (e) => { drawing = true; [lastX, lastY] = pos(e); dot(lastX, lastY); });
+      cvs.addEventListener("pointermove", (e) => {
+        if (!drawing) return;
+        const [x, y] = pos(e);
+        const dist = Math.hypot(x - lastX, y - lastY);
+        const steps = Math.max(1, Math.ceil(dist / 2));
+        for (let i = 1; i <= steps; i++) dot(lastX + (x - lastX) * (i / steps), lastY + (y - lastY) * (i / steps));
+        lastX = x; lastY = y;
+      });
+      const stop = () => { drawing = false; };
+      cvs.addEventListener("pointerup", stop);
+      cvs.addEventListener("pointerleave", stop);
+      document.querySelector("#sig-pad-clear")?.addEventListener("click", () => {
+        ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, cvs.width, cvs.height); ctx.fillStyle = "#0f172a";
+      });
+    }, 40);
   }));
 
   app.querySelector("#acct-add-bill")?.addEventListener("click", () => {

@@ -1170,3 +1170,201 @@ def run_automation_now(conn, rule_id: int, today_d: date, actor_id: int) -> dict
     )
     audit(conn, actor_id, "automation_run", "automation_rule", rule_id, summary)
     return {"rule": dict(conn.execute("SELECT * FROM automation_rules WHERE id=?", (rule_id,)).fetchone()), "summary": summary}
+
+
+
+# ---------- V10: Year-End Closing Wizard, Accountant Read-Only Access, Loyalty & Digital Signatures ----------
+
+def year_end_close(conn, *, close_date: str, fy_label: str, actor_id: int) -> dict:
+    """Close a financial year: compute net profit up to close_date, post a balanced
+    retained-earnings closing journal, and lock the accounting period through close_date."""
+    try:
+        date.fromisoformat(close_date)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid closing date.") from exc
+    prev_lock = get_lock_date(conn)
+    if prev_lock and close_date <= prev_lock:
+        raise PortalError(400, f"Period is already locked through {prev_lock}.")
+    rev = int(conn.execute(
+        "SELECT COALESCE(SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END), 0) AS s "
+        "FROM payments p JOIN invoices i ON i.id=p.invoice_id "
+        "WHERE p.voided_at IS NULL AND i.voided_at IS NULL AND p.received_on <= ?",
+        (close_date,),
+    ).fetchone()["s"] or 0)
+    exp = int(conn.execute(
+        "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses WHERE spent_on <= ?",
+        (close_date,),
+    ).fetchone()["s"] or 0)
+    net_profit = rev - exp
+    jid = None
+    if net_profit != 0:
+        amt = abs(net_profit)
+        jcur = conn.execute(
+            "INSERT INTO journal_entries(entry_date, reference, memo, created_by, created_at) VALUES(?,?,?,?,?)",
+            (close_date, f"YE-{close_date[:4]}", f"Financial Year-End Closing ({fy_label or close_date})", actor_id, now_iso()),
+        )
+        jid = jcur.lastrowid
+        if net_profit > 0:
+            conn.execute(
+                "INSERT INTO journal_lines(entry_id, account_code, debit_cents, credit_cents, description) VALUES(?,?,?,?,?)",
+                (jid, "3900", amt, 0, f"Close Net Profit ({fy_label})"),
+            )
+            conn.execute(
+                "INSERT INTO journal_lines(entry_id, account_code, debit_cents, credit_cents, description) VALUES(?,?,?,?,?)",
+                (jid, "3100", 0, amt, f"Transfer to Retained Earnings ({fy_label})"),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO journal_lines(entry_id, account_code, debit_cents, credit_cents, description) VALUES(?,?,?,?,?)",
+                (jid, "3100", amt, 0, f"Transfer Net Loss to Retained Earnings ({fy_label})"),
+            )
+            conn.execute(
+                "INSERT INTO journal_lines(entry_id, account_code, debit_cents, credit_cents, description) VALUES(?,?,?,?,?)",
+                (jid, "3900", 0, amt, f"Close Net Loss ({fy_label})"),
+            )
+    set_lock_date(conn, close_date, actor_id)
+    audit(conn, actor_id, "year_end_close", "accounting", jid or 0, f"{fy_label} {close_date} net={net_profit}c")
+    return {
+        "close_date": close_date,
+        "fy_label": fy_label,
+        "revenue_cents": rev,
+        "expenses_cents": exp,
+        "net_profit_cents": net_profit,
+        "journal_id": jid,
+        "lock_date": close_date,
+    }
+
+
+def list_accountant_access(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, accountant_name, firm_name, email, token_prefix, status, expires_at, last_accessed_at, created_at "
+        "FROM accountant_access ORDER BY id DESC"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def grant_accountant_access(conn, data: dict, actor_id: int) -> dict:
+    import hashlib
+    import secrets
+
+    raw_token = "acct_" + secrets.token_urlsafe(24)
+    thash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    prefix = raw_token[:12] + "…"
+    days = max(1, min(365, int(data.get("expires_days") or 30)))
+    exp_d = (date.today() + timedelta(days=days)).isoformat()
+    cur = conn.execute(
+        "INSERT INTO accountant_access(accountant_name, firm_name, email, token_hash, token_prefix, status, expires_at, created_by, created_at) "
+        "VALUES(?,?,?,?,?,'active',?,?,?)",
+        (
+            data["accountant_name"],
+            data.get("firm_name") or "",
+            data["email"],
+            thash,
+            prefix,
+            exp_d,
+            actor_id,
+            now_iso(),
+        ),
+    )
+    aid = cur.lastrowid
+    audit(conn, actor_id, "accountant_grant", "accountant_access", aid, f"{data['email']} exp={exp_d}")
+    rec = dict(conn.execute(
+        "SELECT id, accountant_name, firm_name, email, token_prefix, status, expires_at, last_accessed_at, created_at "
+        "FROM accountant_access WHERE id=?",
+        (aid,),
+    ).fetchone())
+    rec["access_token"] = raw_token
+    return rec
+
+
+def revoke_accountant_access(conn, access_id: int, actor_id: int) -> dict:
+    row = conn.execute("SELECT id FROM accountant_access WHERE id=?", (access_id,)).fetchone()
+    if not row:
+        raise PortalError(404, "Accountant access record not found.")
+    conn.execute("UPDATE accountant_access SET status='revoked' WHERE id=?", (access_id,))
+    audit(conn, actor_id, "accountant_revoke", "accountant_access", access_id, "revoked")
+    return {"id": access_id, "status": "revoked"}
+
+
+def verify_accountant_token(conn, raw_token: str) -> dict:
+    import hashlib
+
+    if not raw_token:
+        raise PortalError(401, "Accountant access token required.")
+    thash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    row = conn.execute(
+        "SELECT * FROM accountant_access WHERE token_hash=? AND status='active'",
+        (thash,),
+    ).fetchone()
+    if not row:
+        raise PortalError(403, "Invalid or revoked accountant access token.")
+    rec = dict(row)
+    if rec["expires_at"] < date.today().isoformat():
+        raise PortalError(403, "Accountant access token has expired.")
+    conn.execute("UPDATE accountant_access SET last_accessed_at=? WHERE id=?", (now_iso(), rec["id"]))
+    return rec
+
+
+def list_loyalty(conn) -> dict:
+    balances = [
+        dict(r)
+        for r in conn.execute(
+            """SELECT u.id AS family_id,
+                      TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) AS client_name,
+                      u.email,
+                      COALESCE(SUM(l.points_delta), 0) AS points_balance,
+                      COUNT(l.id) AS tx_count
+               FROM users u
+               LEFT JOIN loyalty_ledger l ON l.family_id = u.id
+               WHERE u.role = 'family'
+               GROUP BY u.id
+               ORDER BY points_balance DESC, u.first_name ASC"""
+        ).fetchall()
+    ]
+    recent = [
+        dict(r)
+        for r in conn.execute(
+            """SELECT l.*, TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) AS client_name
+               FROM loyalty_ledger l
+               JOIN users u ON u.id = l.family_id
+               ORDER BY l.id DESC LIMIT 25"""
+        ).fetchall()
+    ]
+    return {"balances": balances, "recent": recent}
+
+
+def record_loyalty_points(conn, *, family_id: int, points_delta: int, reason: str, actor_id: int) -> dict:
+    if points_delta == 0:
+        raise PortalError(400, "Points delta must be non-zero.")
+    u = conn.execute("SELECT id FROM users WHERE id=? AND role='family'", (family_id,)).fetchone()
+    if not u:
+        raise PortalError(404, "Client not found.")
+    cur_bal = int(conn.execute(
+        "SELECT COALESCE(SUM(points_delta), 0) AS b FROM loyalty_ledger WHERE family_id=?",
+        (family_id,),
+    ).fetchone()["b"] or 0)
+    if cur_bal + points_delta < 0:
+        raise PortalError(400, f"Insufficient points balance ({cur_bal} pts available).")
+    cur = conn.execute(
+        "INSERT INTO loyalty_ledger(family_id, points_delta, reason, created_by, created_at) VALUES(?,?,?,?,?)",
+        (family_id, int(points_delta), (reason or "").strip()[:200], actor_id, now_iso()),
+    )
+    audit(conn, actor_id, "loyalty_points", "user", family_id, f"{points_delta:+d} pts: {reason}")
+    return {"id": cur.lastrowid, "family_id": family_id, "points_delta": points_delta, "new_balance": cur_bal + points_delta}
+
+
+def sign_quote(conn, *, quote_id: int, signer_name: str, signature_data: str, actor_id: int) -> dict:
+    q = conn.execute("SELECT id, status FROM business_quotes WHERE id=?", (quote_id,)).fetchone()
+    if not q:
+        raise PortalError(404, "Quote not found.")
+    if not signature_data.startswith("data:image/png;base64,") or len(signature_data) > 250_000:
+        raise PortalError(400, "Invalid PNG signature payload.")
+    ts = now_iso()
+    conn.execute(
+        "INSERT INTO quote_signatures(quote_id, signer_name, signature_data, signed_at, created_by) VALUES(?,?,?,?,?) "
+        "ON CONFLICT(quote_id) DO UPDATE SET signer_name=excluded.signer_name, signature_data=excluded.signature_data, signed_at=excluded.signed_at",
+        (quote_id, signer_name.strip()[:120], signature_data, ts, actor_id),
+    )
+    conn.execute("UPDATE business_quotes SET status='accepted' WHERE id=? AND status IN ('draft','sent')", (quote_id,))
+    audit(conn, actor_id, "quote_sign", "business_quote", quote_id, signer_name.strip()[:120])
+    return {"quote_id": quote_id, "signer_name": signer_name.strip()[:120], "signed_at": ts, "status": "accepted"}
