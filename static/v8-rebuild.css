@@ -520,3 +520,17 @@ table.table tbody tr:hover {
 #acct-uni-search {
   flex: 1 1 auto !important;
 }
+.acct-search-card {
+  padding: 12px 16px !important;
+  margin-bottom: 16px !important;
+}
+.acct-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.empty {
+  padding: 24px 16px !important;
+  min-height: 0 !important;
+}
