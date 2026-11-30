@@ -326,7 +326,7 @@ CREATE TABLE IF NOT EXISTS payments (
   family_id INTEGER REFERENCES users(id),
   booking_id INTEGER REFERENCES bookings(id),
   kind TEXT NOT NULL CHECK (kind IN ('payment','deposit','refund')),
-  method TEXT NOT NULL CHECK (method IN ('cash','bank','card','link','other')),
+  method TEXT NOT NULL CHECK (method IN ('cash','bank','payid','card','stripe','apple_pay','google_pay','link','other')),
   amount_cents INTEGER NOT NULL,
   reference TEXT NOT NULL DEFAULT '',
   received_on TEXT NOT NULL,
@@ -607,6 +607,32 @@ class Database:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_invoice_number ON invoices(number) WHERE number<>''")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_number ON refunds(number) WHERE number<>''")
+            if self.backend == "sqlite":
+                prow = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='payments'").fetchone()
+                if prow and prow["sql"] and "'payid'" not in prow["sql"]:
+                    conn.executescript(
+                        "PRAGMA foreign_keys=OFF;"
+                        "ALTER TABLE payments RENAME TO payments_old;"
+                        "CREATE TABLE payments ("
+                        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                        "  invoice_id INTEGER REFERENCES invoices(id),"
+                        "  family_id INTEGER REFERENCES users(id),"
+                        "  booking_id INTEGER REFERENCES bookings(id),"
+                        "  kind TEXT NOT NULL CHECK (kind IN ('payment','deposit','refund')),"
+                        "  method TEXT NOT NULL CHECK (method IN ('cash','bank','payid','card','stripe','apple_pay','google_pay','link','other')),"
+                        "  amount_cents INTEGER NOT NULL,"
+                        "  reference TEXT NOT NULL DEFAULT '',"
+                        "  received_on TEXT NOT NULL,"
+                        "  receipt_number TEXT NOT NULL DEFAULT '',"
+                        "  recorded_by INTEGER REFERENCES users(id),"
+                        "  created_at TEXT NOT NULL,"
+                        "  voided_at TEXT"
+                        ");"
+                        "INSERT INTO payments SELECT * FROM payments_old;"
+                        "DROP TABLE payments_old;"
+                        "CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id, voided_at);"
+                        "PRAGMA foreign_keys=ON;"
+                    )
             for version in (1, 2, 3, 4, 5):
                 if not conn.execute("SELECT version FROM schema_migrations WHERE version=?", (version,)).fetchone():
                     conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)", (version, now_iso()))

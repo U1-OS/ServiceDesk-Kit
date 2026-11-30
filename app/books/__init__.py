@@ -21,7 +21,7 @@ from ..db import audit
 from ..errors import PortalError
 from ..i18n import t
 from ..security import now_iso
-from . import bank, expenses, reminders, safety, schema, staffing, statements, taxsummary, treasury
+from . import accounting, bank, expenses, reminders, safety, schema, staffing, statements, taxsummary, treasury
 
 DAY = r"^\d{4}-\d{2}-\d{2}$"
 OPT_DAY = r"^(\d{4}-\d{2}-\d{2})?$"
@@ -74,7 +74,30 @@ class OwnerTxIn(Strict):
     kind: str = Field(pattern=r"^(deposit|withdrawal|tax_reserve|transfer)$")
     amount_cents: int = Field(gt=0, le=500_000_000)
     account_name: str = Field(default="Business Operating", max_length=80)
-    method: str = Field(default="bank", pattern=r"^(bank|cash|card|other)$")
+    method: str = Field(default="bank", pattern=r"^(bank|payid|cash|card|stripe|apple_pay|google_pay|other)$")
+    reference: str = Field(default="", max_length=120)
+    note: str = Field(default="", max_length=400)
+
+
+class OwnerBankIn(Strict):
+    account_label: str = Field(default="Main Business Account", max_length=80)
+    bank_name: str = Field(min_length=1, max_length=80)
+    account_holder: str = Field(min_length=1, max_length=100)
+    routing_code: str = Field(default="", max_length=40)
+    account_number: str = Field(default="", max_length=40)
+    iban_or_swift: str = Field(default="", max_length=48)
+    opening_balance_cents: int = Field(default=0, ge=-500_000_000, le=500_000_000)
+
+
+class OwnerPayoutIn(Strict):
+    occurred_on: str = Field(pattern=DAY)
+    payout_type: str = Field(pattern=r"^(staff_pay|invoice_pay|refund|supplier_bill)$")
+    recipient_name: str = Field(default="", max_length=120)
+    recipient_user_id: int | None = None
+    invoice_id: int | None = None
+    amount_cents: int = Field(gt=0, le=500_000_000)
+    from_account: str = Field(default="", max_length=100)
+    method: str = Field(default="bank", pattern=r"^(bank|payid|cash|card|stripe|apple_pay|google_pay|other)$")
     reference: str = Field(default="", max_length=120)
     note: str = Field(default="", max_length=400)
 
@@ -123,6 +146,8 @@ class WorkerCreateIn(Strict):
     emergency_contact: str = Field(default="", max_length=160)
     role: str = Field(default="staff", pattern=r"^(staff|manager)$")
     hourly_rate_cents: int = Field(default=0, ge=0, le=10_000_000)
+    employee_code: str = Field(default="", max_length=32)
+    start_date: str = Field(default="", pattern=OPT_DAY)
     password: str = Field(default="", max_length=128)
 
 
@@ -135,6 +160,8 @@ class WorkerUpdateIn(Strict):
     job_title: str = Field(default="", max_length=80)
     emergency_contact: str = Field(default="", max_length=160)
     hourly_rate_cents: int = Field(default=0, ge=0, le=10_000_000)
+    employee_code: str = Field(default="", max_length=32)
+    start_date: str = Field(default="", pattern=OPT_DAY)
 
 
 class LeaveRequestIn(Strict):
@@ -147,6 +174,79 @@ class LeaveRequestIn(Strict):
 
 class LeaveDecisionIn(Strict):
     decision: str = Field(pattern=r"^(approved|declined)$")
+
+
+class CoaIn(Strict):
+    code: str = Field(min_length=1, max_length=16)
+    name: str = Field(min_length=1, max_length=100)
+    acct_type: str = Field(pattern=r"^(asset|liability|equity|revenue|expense)$")
+    tax_default: str = Field(default="Taxable", max_length=32)
+
+
+class BillIn(Strict):
+    supplier_name: str = Field(min_length=1, max_length=120)
+    bill_number: str = Field(default="", max_length=60)
+    account_code: str = Field(default="6900", max_length=16)
+    issue_date: str = Field(default="", pattern=OPT_DAY)
+    due_date: str = Field(default="", pattern=OPT_DAY)
+    amount_cents: int = Field(gt=0, le=500_000_000)
+    tax_cents: int = Field(default=0, ge=0, le=500_000_000)
+    note: str = Field(default="", max_length=400)
+
+
+class BillPayIn(Strict):
+    method: str = Field(default="bank", pattern=r"^(bank|payid|card|stripe|apple_pay|google_pay|cash|other)$")
+    reference: str = Field(default="", max_length=120)
+
+
+class RecurringIn(Strict):
+    family_id: int
+    description: str = Field(min_length=1, max_length=160)
+    amount_cents: int = Field(gt=0, le=500_000_000)
+    cadence: str = Field(default="monthly", pattern=r"^(weekly|fortnightly|monthly|quarterly)$")
+    next_run_date: str = Field(default="", pattern=OPT_DAY)
+    auto_issue: bool = True
+
+
+class RecurringToggleIn(Strict):
+    active: bool
+
+
+class JournalLineIn(Strict):
+    account_code: str = Field(min_length=1, max_length=16)
+    debit_cents: int = Field(default=0, ge=0, le=500_000_000)
+    credit_cents: int = Field(default=0, ge=0, le=500_000_000)
+    description: str = Field(default="", max_length=160)
+
+
+class JournalIn(Strict):
+    entry_date: str = Field(default="", pattern=OPT_DAY)
+    reference: str = Field(default="", max_length=60)
+    memo: str = Field(min_length=1, max_length=240)
+    lines: list[JournalLineIn] = Field(min_length=2, max_length=20)
+
+
+class InventoryIn(Strict):
+    sku: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=120)
+    cost_cents: int = Field(default=0, ge=0, le=500_000_000)
+    sell_cents: int = Field(default=0, ge=0, le=500_000_000)
+    qty_on_hand: int = Field(default=0, ge=0, le=10_000_000)
+    reorder_level: int = Field(default=5, ge=0, le=1_000_000)
+    supplier_name: str = Field(default="", max_length=120)
+
+
+class InventoryAdjustIn(Strict):
+    delta: int = Field(ge=-100_000, le=100_000)
+
+
+class ProjectIn(Strict):
+    code: str = Field(min_length=1, max_length=24)
+    name: str = Field(min_length=1, max_length=120)
+    client_name: str = Field(default="", max_length=120)
+    budget_cents: int = Field(default=0, ge=0, le=500_000_000)
+    revenue_cents: int = Field(default=0, ge=0, le=500_000_000)
+    cost_cents: int = Field(default=0, ge=0, le=500_000_000)
 
 
 def _csv_cell(value) -> str:
@@ -679,15 +779,88 @@ def register(app, *, settings, database, session_user, management, http_call, st
         def run():
             with database.session() as conn:
                 cfg = tax_cfg(conn)
+                staff_rows = conn.execute(
+                    "SELECT id, first_name, last_name, role FROM users WHERE role IN ('owner','manager','staff') AND active=1 ORDER BY first_name, last_name"
+                ).fetchall()
+                inv_rows = conn.execute(
+                    "SELECT i.id, COALESCE(i.number, 'INV-' || i.id) AS invoice_number, "
+                    "i.amount_cents AS total_cents, i.status, "
+                    "COALESCE(u.first_name || ' ' || u.last_name, '') AS client_name "
+                    "FROM invoices i LEFT JOIN users u ON u.id=i.family_id "
+                    "WHERE i.status != 'void' ORDER BY i.id DESC LIMIT 60"
+                ).fetchall()
                 return {
                     "summary": treasury.summary(conn, tax_cfg=cfg),
+                    "bank_account": treasury.get_bank_account(conn),
                     "transactions": treasury.list_transactions(conn, kind=kind),
+                    "payouts": treasury.list_payouts(conn),
+                    "staff_list": [dict(r) for r in staff_rows],
+                    "invoices_list": [dict(r) for r in inv_rows],
                     "tax_registered": bool(cfg.get("tax_registered")),
                     "tax_label": cfg.get("tax_label") or "Tax",
                     "currency": currency_for(conn),
                     "can_withdraw": user["role"] == "owner",
                 }
         return http_call(run)
+
+    @app.put("/api/treasury/bank")
+    def treasury_save_bank(payload: OwnerBankIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return treasury.save_bank_account(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/treasury/payout", status_code=201)
+    def treasury_create_payout(payload: OwnerPayoutIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return treasury.record_payout(
+                    conn,
+                    occurred_on=payload.occurred_on,
+                    payout_type=payload.payout_type,
+                    recipient_name=payload.recipient_name,
+                    recipient_user_id=payload.recipient_user_id,
+                    invoice_id=payload.invoice_id,
+                    amount_cents=payload.amount_cents,
+                    from_account=payload.from_account,
+                    method=payload.method,
+                    reference=payload.reference,
+                    note=payload.note,
+                    actor_id=user["id"],
+                )
+        return http_call(run)
+
+    @app.delete("/api/treasury/payouts/{payout_id}")
+    def treasury_void_payout(payout_id: int, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return treasury.void_payout(conn, payout_id, user["id"])
+        return http_call(run)
+
+    @app.get("/api/treasury/payouts/{payout_id}/receipt")
+    def treasury_payout_receipt(payout_id: int, user: dict = Depends(management)):
+        with database.session() as conn:
+            row = conn.execute(
+                "SELECT p.*, COALESCE(inv.number, 'INV-' || inv.id) AS invoice_number "
+                "FROM owner_payouts p LEFT JOIN invoices inv ON inv.id=p.invoice_id WHERE p.id=?",
+                (payout_id,),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Payout not found.")
+            html = treasury.payout_receipt_html(
+                dict(row),
+                bank=treasury.get_bank_account(conn),
+                brand=brand(conn),
+                tax_cfg=tax_cfg(conn),
+                currency=currency_for(conn),
+            )
+        return HTMLResponse(html)
 
     @app.post("/api/treasury", status_code=201)
     def treasury_create(payload: OwnerTxIn, user: dict = Depends(management)):
@@ -841,15 +1014,50 @@ def register(app, *, settings, database, session_user, management, http_call, st
             raise HTTPException(403, t("error.staffOnly"))
         with database.session() as conn:
             workers = staffing.list_workers(conn)
+            is_owner = user["role"] == "owner"
             if user["role"] == "staff":
-                workers = [w for w in workers if w["id"] == user["id"]]
-            return {"workers": workers, "can_manage": user["role"] in {"owner", "manager"}}
+                safe_workers = []
+                for w in workers:
+                    if w["id"] == user["id"]:
+                        safe_workers.append({**w, "hourly_rate_cents": 0, "is_self": True})
+                    else:
+                        # Privacy rule: staff can only see coworkers' name, photo, title & direct message
+                        safe_workers.append({
+                            "id": w["id"],
+                            "first_name": w["first_name"],
+                            "last_name": w["last_name"],
+                            "role": w["role"],
+                            "job_title": w["job_title"],
+                            "employee_code": w["employee_code"],
+                            "avatar_url": w["avatar_url"],
+                            "email": "",
+                            "phone": "",
+                            "date_of_birth": "",
+                            "emergency_contact": "",
+                            "hourly_rate_cents": 0,
+                            "start_date": "",
+                            "tenure_days": 0,
+                            "tenure_label": "",
+                            "has_resume": False,
+                            "resume_name": "",
+                            "is_self": False,
+                        })
+                workers = safe_workers
+            else:
+                workers = [
+                    {**w, **({} if is_owner else {"hourly_rate_cents": 0}), "is_self": w["id"] == user["id"]}
+                    for w in workers
+                ]
+            return {"workers": workers, "can_manage": user["role"] in {"owner", "manager"}, "can_view_pay": is_owner}
 
     @app.post("/api/staff", status_code=201)
     def staff_create(payload: WorkerCreateIn, user: dict = Depends(management)):
         def run():
+            data = payload.model_dump()
+            if user["role"] != "owner":
+                data["hourly_rate_cents"] = 0
             with database.session() as conn:
-                return staffing.create_worker(conn, payload.model_dump(), actor_id=user["id"])
+                return staffing.create_worker(conn, data, actor_id=user["id"])
         return http_call(run)
 
     @app.put("/api/staff/{user_id}")
@@ -857,9 +1065,74 @@ def register(app, *, settings, database, session_user, management, http_call, st
         if user["role"] not in {"owner", "manager"} and user["id"] != user_id:
             raise HTTPException(403, t("error.staffOnly"))
         def run():
+            data = payload.model_dump()
             with database.session() as conn:
-                return staffing.update_worker(conn, user_id, payload.model_dump(), actor_id=user["id"])
+                if user["role"] != "owner":
+                    cur = conn.execute("SELECT hourly_rate_cents, employee_code, start_date FROM staff_profiles WHERE user_id=?", (user_id,)).fetchone()
+                    data["hourly_rate_cents"] = int(cur["hourly_rate_cents"]) if cur and cur["hourly_rate_cents"] else 0
+                    if user["role"] == "staff" and cur:
+                        data["employee_code"] = cur["employee_code"] or ""
+                        data["start_date"] = cur["start_date"] or ""
+                updated = staffing.update_worker(conn, user_id, data, actor_id=user["id"])
+                if user["role"] != "owner":
+                    updated["hourly_rate_cents"] = 0
+                return updated
         return http_call(run)
+
+    @app.put("/api/staff/{user_id}/resume")
+    async def staff_upload_resume(user_id: int, request: Request, user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager"} and user["id"] != user_id:
+            raise HTTPException(403, t("error.staffOnly"))
+        raw = await read_body(request, 5 * 1024 * 1024)
+        if not raw:
+            raise HTTPException(400, "Empty file.")
+        ctype = (request.headers.get("content-type") or "application/pdf").split(";")[0].strip().lower()
+        allowed = {
+            "application/pdf": ".pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+            "application/msword": ".doc",
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+        }
+        if ctype not in allowed:
+            raise HTTPException(400, "Resume must be PDF, Word (.doc/.docx), PNG, or JPEG.")
+        fname = (request.headers.get("x-filename") or f"resume{allowed[ctype]}").strip()[:120]
+        fname = "".join(ch for ch in fname if ch.isalnum() or ch in " ._-()") or f"resume{allowed[ctype]}"
+        with database.session() as conn:
+            staffing.ensure_employee_codes(conn)
+            prev = conn.execute("SELECT resume_key FROM staff_profiles WHERE user_id=?", (user_id,)).fetchone()
+            key = storage.put(conn, scope="receipt", mime=ctype, data=raw, owner_id=user_id)
+            conn.execute(
+                "UPDATE staff_profiles SET resume_key=?, resume_name=?, resume_mime=?, updated_at=? WHERE user_id=?",
+                (key, fname, ctype, now_iso(), user_id),
+            )
+            if prev and prev["resume_key"]:
+                storage.delete(conn, prev["resume_key"])
+            audit(conn, user["id"], "worker_resume_upload", "user", user_id, fname)
+        return {"uploaded": True, "resume_name": fname}
+
+    @app.get("/api/staff/{user_id}/resume")
+    def staff_get_resume(user_id: int, user: dict = Depends(session_user)):
+        if user["role"] not in {"owner", "manager"} and user["id"] != user_id:
+            raise HTTPException(403, t("error.staffOnly"))
+        with database.session() as conn:
+            staffing.ensure_employee_codes(conn)
+            row = conn.execute(
+                "SELECT resume_key, resume_name, resume_mime FROM staff_profiles WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+            if not row or not row["resume_key"]:
+                raise HTTPException(404, "No resume uploaded.")
+            found = storage.get(conn, row["resume_key"], "receipt")
+        if found is None:
+            raise HTTPException(404, "Resume file missing.")
+        blob, mime = found
+        safe_name = (row["resume_name"] or "resume.pdf").replace('"', "")
+        return Response(
+            blob,
+            media_type=mime or row["resume_mime"] or "application/pdf",
+            headers={"Content-Disposition": f'inline; filename="{safe_name}"', "X-Content-Type-Options": "nosniff"},
+        )
 
     @app.get("/api/leave")
     def leave_list(user: dict = Depends(session_user)):
@@ -895,3 +1168,161 @@ def register(app, *, settings, database, session_user, management, http_call, st
             with database.session() as conn:
                 return staffing.decide_leave(conn, leave_id, payload.decision, actor_id=user["id"])
         return http_call(run)
+
+    # ---------- Full Accounting Suite (Chart of Accounts, Bills to Pay, Recurring Invoices, Balance Sheet & Ageing) ----------
+    @app.get("/api/accounting/overview")
+    def accounting_overview(user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                today_d = business_today(conn)
+                cfg = tax_cfg(conn)
+                clients = conn.execute(
+                    "SELECT id, first_name, last_name, email FROM users WHERE role='family' AND active=1 ORDER BY first_name, last_name"
+                ).fetchall()
+                return {
+                    "balance_sheet": accounting.balance_sheet(conn, tax_cfg=cfg, today_d=today_d),
+                    "coa": accounting.list_coa(conn),
+                    "bills": accounting.list_bills(conn),
+                    "recurring": accounting.list_recurring(conn),
+                    "journals": accounting.list_journals(conn),
+                    "inventory": accounting.list_inventory(conn),
+                    "projects": accounting.list_projects(conn),
+                    "clients": [dict(r) for r in clients],
+                    "can_pay": user["role"] == "owner",
+                    "currency": currency_for(conn),
+                }
+        return http_call(run)
+
+    @app.post("/api/accounting/coa", status_code=201)
+    def accounting_add_coa(payload: CoaIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.add_coa(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/bills", status_code=201)
+    def accounting_create_bill(payload: BillIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_bill(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/bills/{bill_id}/pay")
+    def accounting_pay_bill(bill_id: int, payload: BillPayIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return accounting.pay_bill(conn, bill_id, method=payload.method, reference=payload.reference, actor_id=user["id"])
+        return http_call(run)
+
+    @app.delete("/api/accounting/bills/{bill_id}")
+    def accounting_void_bill(bill_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.void_bill(conn, bill_id, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/recurring", status_code=201)
+    def accounting_create_recurring(payload: RecurringIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_recurring(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/recurring/{rec_id}/toggle")
+    def accounting_toggle_recurring(rec_id: int, payload: RecurringToggleIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.toggle_recurring(conn, rec_id, payload.active, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/recurring/run-due")
+    def accounting_run_due(user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.run_due_recurring(
+                    conn,
+                    today_d=business_today(conn),
+                    tax_cfg=tax_cfg(conn),
+                    seller={"business_name": brand(conn)["business_name"]},
+                    actor_id=user["id"],
+                )
+        return http_call(run)
+
+    @app.get("/api/accounting/statements/print")
+    def accounting_statements_print(user: dict = Depends(management)):
+        with database.session() as conn:
+            html = accounting.statements_html(
+                conn,
+                today_d=business_today(conn),
+                brand=brand(conn),
+                tax_cfg=tax_cfg(conn),
+                currency=currency_for(conn),
+            )
+        return HTMLResponse(html)
+
+    @app.get("/api/accounting/trial-balance.csv")
+    def accounting_trial_balance_csv(user: dict = Depends(management)):
+        with database.session() as conn:
+            rows = accounting.trial_balance_rows(conn, tax_cfg=tax_cfg(conn), today_d=business_today(conn))
+            cur = currency_for(conn)
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["Code", "Account", "Type", f"Debit ({cur})", f"Credit ({cur})"])
+        for r in rows:
+            w.writerow([r["code"], r["account"], r["type"], f"{r['debit_cents']/100:.2f}", f"{r['credit_cents']/100:.2f}"])
+        return Response(
+            buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="trial-balance.csv"'},
+        )
+
+    @app.post("/api/accounting/send-overdue-reminders")
+    def accounting_send_overdue_reminders(user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.send_overdue_reminders(conn, today_d=business_today(conn), actor_id=user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/journals", status_code=201)
+    def accounting_create_journal(payload: JournalIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_journal(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/inventory", status_code=201)
+    def accounting_upsert_inventory(payload: InventoryIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.upsert_inventory(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/inventory/{item_id}/adjust")
+    def accounting_adjust_inventory(item_id: int, payload: InventoryAdjustIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.adjust_inventory(conn, item_id, payload.delta, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/projects", status_code=201)
+    def accounting_create_project(payload: ProjectIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_project(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/auto-tax-vault")
+    def accounting_auto_tax_vault(user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return accounting.auto_tax_vault(conn, tax_cfg=tax_cfg(conn), actor_id=user["id"])
+        return http_call(run)
+
+    @app.get("/api/accounting/search")
+    def accounting_universal_search(q: str = "", user: dict = Depends(management)):
+        with database.session() as conn:
+            return accounting.universal_search(conn, q)

@@ -147,6 +147,14 @@ class ClockIn(BaseModel):
     location: str = Field(default="", max_length=200)
 
 
+class PayrollSettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pay_cycle: str = Field(default="fortnightly", pattern=r"^(weekly|fortnightly|monthly)$")
+    auto_generate: bool = True
+    super_rate_pct: float = Field(default=11.5, ge=0.0, le=30.0)
+    standard_day_hours: float = Field(default=8.0, ge=1.0, le=16.0)
+
+
 class ParticipantUpdateIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     first_name: str = Field(min_length=1, max_length=80)
@@ -225,7 +233,7 @@ class RefundIn(BaseModel):
     invoice_id: int
     kind: str = Field(default="refund", pattern=r"^(refund|return)$")
     reason: str = Field(pattern=r"^(cancellation|no_show_waiver|service_issue|goodwill|product_return|other)$")
-    method: str = Field(pattern=r"^(cash|bank|card|link|store_credit|pack_credit)$")
+    method: str = Field(pattern=r"^(cash|bank|payid|card|stripe|apple_pay|google_pay|link|store_credit|pack_credit)$")
     amount_cents: int | None = Field(default=None, ge=1, le=10_000_000)
     lines: list[RefundLineIn] = Field(default_factory=list, max_length=100)
     notes: str = Field(default="", max_length=1000)
@@ -249,7 +257,7 @@ class RefundRequestIn(BaseModel):
 
 class RefundDecisionIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    method: str = Field(default="bank", pattern=r"^(cash|bank|card|link|store_credit|pack_credit)$")
+    method: str = Field(default="bank", pattern=r"^(cash|bank|payid|card|stripe|apple_pay|google_pay|link|store_credit|pack_credit)$")
     amount_cents: int | None = Field(default=None, ge=1, le=10_000_000)
     notes: str = Field(default="", max_length=1000)
     item_condition: str = Field(default="", pattern=r"^(|unopened|as_new|used|damaged)$")
@@ -262,7 +270,7 @@ class RefundDecisionIn(BaseModel):
 class PaymentIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     amount_cents: int = Field(ge=1, le=10_000_000)
-    method: str = Field(pattern=r"^(cash|bank|card|link|other)$")
+    method: str = Field(pattern=r"^(cash|bank|payid|card|stripe|apple_pay|google_pay|link|other)$")
     kind: str = Field(default="payment", pattern=r"^(payment|refund)$")
     reference: str = Field(default="", max_length=120)
     received_on: str = Field(default="", max_length=10)
@@ -276,7 +284,7 @@ class PaymentIn(BaseModel):
 class DepositIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     amount_cents: int = Field(ge=1, le=10_000_000)
-    method: str = Field(pattern=r"^(cash|bank|card|link|other)$")
+    method: str = Field(pattern=r"^(cash|bank|payid|card|stripe|apple_pay|google_pay|link|other)$")
     reference: str = Field(default="", max_length=120)
 
 
@@ -1102,13 +1110,165 @@ def create_app():
                 (out_ts, loc, mins, use_rate, gross, open_row["id"]),
             )
             audit(conn, user["id"], "clock_out", "time_entry", open_row["id"], f"{mins}m {loc}".strip())
-        return {"id": open_row["id"], "status": "closed", "duration_minutes": mins, "gross_pay_cents": gross}
+        res = {"id": open_row["id"], "status": "closed", "duration_minutes": mins}
+        if user["role"] == "owner":
+            res["gross_pay_cents"] = gross
+        return res
+
+    def _payroll_cfg(conn) -> dict:
+        kv = stored_settings(conn)
+        cycle = kv.get("payroll_cycle", "fortnightly")
+        if cycle not in {"weekly", "fortnightly", "monthly"}:
+            cycle = "fortnightly"
+        try:
+            super_pct = float(kv.get("payroll_super_pct", "11.5"))
+        except ValueError:
+            super_pct = 11.5
+        try:
+            day_hrs = float(kv.get("payroll_day_hours", "8.0"))
+        except ValueError:
+            day_hrs = 8.0
+        return {
+            "pay_cycle": cycle,
+            "auto_generate": kv.get("payroll_auto_generate", "true") != "false",
+            "super_rate_pct": super_pct,
+            "standard_day_hours": day_hrs,
+        }
+
+    def _payroll_period_bounds(today_d, cycle: str):
+        import calendar
+        from datetime import date, timedelta
+        if cycle == "weekly":
+            start = today_d - timedelta(days=today_d.weekday())
+            return start, start + timedelta(days=6)
+        if cycle == "monthly":
+            last_day = calendar.monthrange(today_d.year, today_d.month)[1]
+            return date(today_d.year, today_d.month, 1), date(today_d.year, today_d.month, last_day)
+        # fortnightly: anchored to ISO Monday fortnight
+        monday = today_d - timedelta(days=today_d.weekday())
+        iso_week = monday.isocalendar().week
+        if iso_week % 2 == 0:
+            monday = monday - timedelta(days=7)
+        return monday, monday + timedelta(days=13)
+
+    def _compute_period_payslips(conn, start_d, end_d, pcfg: dict, *, only_staff_id: int | None = None) -> list[dict]:
+        from datetime import date
+        from .books import staffing
+        staffing.ensure_employee_codes(conn)
+        start_s, end_s = start_d.isoformat(), end_d.isoformat()
+        w_where = "AND u.id=?" if only_staff_id else ""
+        w_params = (only_staff_id,) if only_staff_id else ()
+        workers = conn.execute(
+            f"SELECT u.id, u.first_name, u.last_name, u.role, p.employee_code, p.job_title, p.hourly_rate_cents "
+            f"FROM users u LEFT JOIN staff_profiles p ON p.user_id=u.id "
+            f"WHERE u.role IN ('owner','manager','staff') AND u.active=1 {w_where} "
+            f"ORDER BY u.first_name, u.last_name",
+            w_params,
+        ).fetchall()
+        t_rows = conn.execute(
+            "SELECT staff_id, duration_minutes, gross_pay_cents, clock_in FROM time_entries "
+            "WHERE status='closed' AND substr(clock_in,1,10) >= ? AND substr(clock_in,1,10) <= ?",
+            (start_s, end_s),
+        ).fetchall()
+        l_rows = conn.execute(
+            "SELECT staff_id, leave_type, start_date, end_date FROM staff_leave "
+            "WHERE status='approved' AND end_date >= ? AND start_date <= ?",
+            (start_s, end_s),
+        ).fetchall()
+        by_time: dict[int, tuple[int, int]] = {}
+        for r in t_rows:
+            sid = int(r["staff_id"])
+            pm, pp = by_time.get(sid, (0, 0))
+            by_time[sid] = (pm + int(r["duration_minutes"] or 0), pp + int(r["gross_pay_cents"] or 0))
+        by_leave: dict[int, dict[str, int]] = {}
+        for r in l_rows:
+            sid = int(r["staff_id"])
+            try:
+                ls = max(start_d, date.fromisoformat(r["start_date"]))
+                le = min(end_d, date.fromisoformat(r["end_date"]))
+                days = max(0, (le - ls).days + 1)
+            except ValueError:
+                days = 0
+            if days <= 0:
+                continue
+            bucket = by_leave.setdefault(sid, {"annual": 0, "sick": 0, "personal": 0, "unpaid": 0})
+            lt = r["leave_type"]
+            if lt in bucket:
+                bucket[lt] += days
+        day_hrs = float(pcfg["standard_day_hours"])
+        super_rate = float(pcfg["super_rate_pct"]) / 100.0
+        out = []
+        for w in workers:
+            sid = int(w["id"])
+            rate = int(w["hourly_rate_cents"] or 0)
+            worked_mins, ord_pay = by_time.get(sid, (0, 0))
+            lv = by_leave.get(sid, {"annual": 0, "sick": 0, "personal": 0, "unpaid": 0})
+            paid_leave_days = lv["annual"] + lv["sick"] + lv["personal"]
+            paid_leave_hrs = round(paid_leave_days * day_hrs, 2)
+            paid_leave_pay = round(paid_leave_hrs * rate)
+            gross = ord_pay + paid_leave_pay
+            sup = round(gross * super_rate)
+            out.append({
+                "staff_id": sid,
+                "employee_code": w["employee_code"] or "",
+                "name": f"{w['first_name']} {w['last_name']}".strip(),
+                "job_title": w["job_title"] or w["role"],
+                "hourly_rate_cents": rate,
+                "worked_minutes": worked_mins,
+                "worked_hours": round(worked_mins / 60.0, 2),
+                "ordinary_pay_cents": ord_pay,
+                "annual_leave_days": lv["annual"],
+                "sick_leave_days": lv["sick"],
+                "personal_leave_days": lv["personal"],
+                "unpaid_leave_days": lv["unpaid"],
+                "paid_leave_hours": paid_leave_hrs,
+                "paid_leave_pay_cents": paid_leave_pay,
+                "gross_pay_cents": gross,
+                "super_cents": sup,
+                "period_start": start_s,
+                "period_end": end_s,
+            })
+        return out
+
+    @app.put("/api/payroll/settings")
+    def update_payroll_settings(payload: PayrollSettingsIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        with database.session() as conn:
+            pairs = [
+                ("payroll_cycle", payload.pay_cycle),
+                ("payroll_auto_generate", "true" if payload.auto_generate else "false"),
+                ("payroll_super_pct", f"{payload.super_rate_pct:.2f}"),
+                ("payroll_day_hours", f"{payload.standard_day_hours:.2f}"),
+            ]
+            for k, v in pairs:
+                conn.execute(
+                    "INSERT INTO portal_settings(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (k, v),
+                )
+            audit(conn, user["id"], "payroll_settings_update", "portal_settings", None, f"{payload.pay_cycle} auto={payload.auto_generate}")
+            return _payroll_cfg(conn)
 
     @app.get("/api/timesheets")
-    def timesheets(user: dict = Depends(staff_or_management)):
+    def timesheets(start: str = "", end: str = "", user: dict = Depends(staff_or_management)):
         from .books import staffing
+        is_owner = user["role"] == "owner"
         with database.session() as conn:
             staffing.ensure_employee_codes(conn)
+            pcfg = _payroll_cfg(conn)
+            today_d = business_today(conn)
+            p_start, p_end = _payroll_period_bounds(today_d, pcfg["pay_cycle"])
+            if start:
+                try:
+                    p_start = date.fromisoformat(start)
+                except ValueError:
+                    pass
+            if end:
+                try:
+                    p_end = date.fromisoformat(end)
+                except ValueError:
+                    pass
             if user["role"] == "staff":
                 rows = conn.execute(
                     "SELECT t.*, u.first_name, u.last_name, u.role, p.employee_code "
@@ -1116,28 +1276,55 @@ def create_app():
                     "WHERE t.staff_id=? ORDER BY t.id DESC LIMIT 100",
                     (user["id"],),
                 ).fetchall()
+                payslips = _compute_period_payslips(conn, p_start, p_end, pcfg, only_staff_id=user["id"])
             else:
                 rows = conn.execute(
                     "SELECT t.*, u.first_name, u.last_name, u.role, p.employee_code "
                     "FROM time_entries t JOIN users u ON u.id=t.staff_id LEFT JOIN staff_profiles p ON p.user_id=t.staff_id "
                     "ORDER BY t.id DESC LIMIT 150"
                 ).fetchall()
+                payslips = _compute_period_payslips(conn, p_start, p_end, pcfg)
             open_mine = conn.execute(
-                "SELECT id, clock_in, clock_in_location, hourly_rate_cents FROM time_entries WHERE staff_id=? AND clock_out IS NULL ORDER BY id DESC LIMIT 1",
+                "SELECT id, clock_in, hourly_rate_cents FROM time_entries WHERE staff_id=? AND clock_out IS NULL ORDER BY id DESC LIMIT 1",
                 (user["id"],),
             ).fetchone()
         entries = [dict(r) for r in rows]
-        total_mins = sum(int(e.get("duration_minutes") or 0) for e in entries)
-        total_pay = sum(int(e.get("gross_pay_cents") or 0) for e in entries)
+        open_entry = dict(open_mine) if open_mine else None
+        if not is_owner:
+            for e in entries:
+                e["hourly_rate_cents"] = 0
+                e["gross_pay_cents"] = 0
+            if open_entry:
+                open_entry["hourly_rate_cents"] = 0
+            for p in payslips:
+                p["hourly_rate_cents"] = 0
+                p["ordinary_pay_cents"] = 0
+                p["paid_leave_pay_cents"] = 0
+                p["gross_pay_cents"] = 0
+                p["super_cents"] = 0
+        total_mins = sum(int(p["worked_minutes"]) for p in payslips)
+        total_pay = sum(int(p["gross_pay_cents"]) for p in payslips) if is_owner else 0
+        total_super = sum(int(p["super_cents"]) for p in payslips) if is_owner else 0
         active_now = sum(1 for e in entries if e.get("status") == "open")
         return {
             "entries": entries,
-            "open_entry": dict(open_mine) if open_mine else None,
-            "summary": {"total_minutes": total_mins, "total_pay_cents": total_pay, "active_now": active_now},
+            "open_entry": open_entry,
+            "can_view_pay": is_owner,
+            "payroll_settings": pcfg,
+            "period": {"start": p_start.isoformat(), "end": p_end.isoformat(), "cycle": pcfg["pay_cycle"]},
+            "payslips": payslips,
+            "summary": {
+                "total_minutes": total_mins,
+                "total_pay_cents": total_pay,
+                "total_super_cents": total_super,
+                "active_now": active_now,
+            },
         }
 
     @app.get("/api/timesheets/csv")
     def timesheets_csv(user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
         import csv, io
         from .books import staffing
         with database.session() as conn:
@@ -1167,9 +1354,9 @@ def create_app():
         return Response(buf.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="timesheets-payroll.csv"'})
 
     @app.get("/api/payroll/payslip/{staff_id}/print")
-    def payroll_payslip_print(staff_id: int, user: dict = Depends(staff_or_management)):
-        if user["role"] == "staff" and user["id"] != staff_id:
-            raise HTTPException(403, t("error.ownAccount"))
+    def payroll_payslip_print(staff_id: int, start: str = "", end: str = "", user: dict = Depends(staff_or_management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
         from html import escape
         from .books import staffing
         with database.session() as conn:
@@ -1181,10 +1368,24 @@ def create_app():
             ).fetchone()
             if not worker:
                 raise HTTPException(404, "Worker not found.")
+            pcfg = _payroll_cfg(conn)
+            p_start, p_end = _payroll_period_bounds(business_today(conn), pcfg["pay_cycle"])
+            if start:
+                try:
+                    p_start = date.fromisoformat(start)
+                except ValueError:
+                    pass
+            if end:
+                try:
+                    p_end = date.fromisoformat(end)
+                except ValueError:
+                    pass
+            slip = _compute_period_payslips(conn, p_start, p_end, pcfg, only_staff_id=staff_id)[0]
             entries = conn.execute(
-                "SELECT clock_in, clock_out, clock_in_location, duration_minutes, hourly_rate_cents, gross_pay_cents "
-                "FROM time_entries WHERE staff_id=? AND status='closed' ORDER BY id DESC LIMIT 30",
-                (staff_id,),
+                "SELECT clock_in, clock_out, duration_minutes, hourly_rate_cents, gross_pay_cents "
+                "FROM time_entries WHERE staff_id=? AND status='closed' "
+                "AND substr(clock_in,1,10) >= ? AND substr(clock_in,1,10) <= ? ORDER BY id DESC LIMIT 50",
+                (staff_id, p_start.isoformat(), p_end.isoformat()),
             ).fetchall()
             b = brand(conn)
             tc = tax_cfg(conn)
@@ -1195,17 +1396,15 @@ def create_app():
         accent = escape(b.get("accent") or b.get("colours", {}).get("blue") or "#0f172a")
         logo = b.get("logo") or ""
         logo_html = f'<img src="{escape(logo)}" alt="" style="height:40px;max-width:160px;object-fit:contain;margin-bottom:6px;">' if logo else ""
-        total_mins = sum(int(e["duration_minutes"] or 0) for e in entries)
-        gross_cents = sum(int(e["gross_pay_cents"] or 0) for e in entries)
-        super_cents = round(gross_cents * 0.115)
         fmt = lambda c: escape(documents.money(int(c or 0), cur))
         shift_rows = "".join(
             f"<tr><td>{escape(str(e['clock_in'])[:10])}</td><td>{escape(str(e['clock_in'])[11:16])} – {escape(str(e['clock_out'] or '')[11:16])}</td>"
-            f"<td>{escape(e['clock_in_location'] or 'On-site')}</td><td class='num'>{int(e['duration_minutes'] or 0)/60:.2f}h</td>"
+            f"<td class='num'>{int(e['duration_minutes'] or 0)/60:.2f}h</td>"
             f"<td class='num'>{fmt(e['hourly_rate_cents'])}</td><td class='num'>{fmt(e['gross_pay_cents'])}</td></tr>"
             for e in entries
-        ) or "<tr><td colspan='6' class='muted'>No closed shifts recorded yet.</td></tr>"
+        ) or "<tr><td colspan='5' class='muted'>No completed shifts in this pay period.</td></tr>"
         full_name = escape(f"{worker['first_name']} {worker['last_name']}".strip())
+        cycle_lbl = escape(pcfg["pay_cycle"].title())
         html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Payslip — {full_name}</title>
 <style>
   body{{margin:0;padding:28px;background:#f8fafc;color:#0f172a;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px}}
@@ -1216,7 +1415,8 @@ def create_app():
   .kpis{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0}}.kpi{{padding:12px 14px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc}}
   .kpi.dark{{background:#0f172a;color:#fff;border-color:#0f172a}}.kpi.dark span{{color:#94a3b8}}
   .kpi span{{display:block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#64748b}}.kpi strong{{display:block;margin-top:4px;font-size:18px;font-variant-numeric:tabular-nums}}
-  table{{width:100%;border-collapse:collapse;margin-top:12px}}th,td{{padding:9px 10px;border-bottom:1px solid #e2e8f0;text-align:left}}
+  h3{{margin:22px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#475569}}
+  table{{width:100%;border-collapse:collapse;margin-top:6px}}th,td{{padding:9px 10px;border-bottom:1px solid #e2e8f0;text-align:left}}
   th{{background:#f1f5f9;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a}}.num{{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}}
   @media print{{body{{background:#fff;padding:0}}.bar{{display:none}}.sheet{{border:0;padding:0}}}}
 </style></head><body>
@@ -1224,15 +1424,23 @@ def create_app():
 <article class="sheet">
   <header class="top">
     <div>{logo_html}<h1>{biz}</h1>{f'<p class="muted">{abn_lbl}: {abn}</p>' if abn else ''}</div>
-    <div style="text-align:right"><strong style="font-size:20px;letter-spacing:-.02em">EMPLOYEE PAYSLIP</strong><p class="muted">{full_name} ({escape(worker['employee_code'] or '')})</p><p class="muted">{escape(worker['job_title'] or worker['role'])}</p></div>
+    <div style="text-align:right"><strong style="font-size:20px;letter-spacing:-.02em">EMPLOYEE PAYSLIP ({cycle_lbl})</strong><p class="muted">{full_name} ({escape(worker['employee_code'] or '')}) · {escape(worker['job_title'] or worker['role'])}</p><p class="muted">Pay Period: {escape(p_start.isoformat())} to {escape(p_end.isoformat())}</p></div>
   </header>
   <section class="kpis">
-    <div class="kpi"><span>Total Hours</span><strong>{total_mins/60:.2f}h</strong></div>
-    <div class="kpi"><span>Hourly Rate</span><strong>{fmt(worker['hourly_rate_cents'])}</strong></div>
-    <div class="kpi"><span>Est. Super (11.5%)</span><strong>{fmt(super_cents)}</strong></div>
-    <div class="kpi dark"><span>Gross Earnings</span><strong>{fmt(gross_cents)}</strong></div>
+    <div class="kpi"><span>Hours Worked</span><strong>{slip['worked_hours']:.2f}h</strong></div>
+    <div class="kpi"><span>Paid Leave</span><strong>{slip['paid_leave_hours']:.2f}h</strong></div>
+    <div class="kpi"><span>Super ({pcfg['super_rate_pct']:.1f}%)</span><strong>{fmt(slip['super_cents'])}</strong></div>
+    <div class="kpi dark"><span>Gross Earnings</span><strong>{fmt(slip['gross_pay_cents'])}</strong></div>
   </section>
-  <table><thead><tr><th>Date</th><th>Shift</th><th>Location</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">Gross</th></tr></thead><tbody>{shift_rows}</tbody></table>
+  <h3>Earnings &amp; Leave Summary</h3>
+  <table><thead><tr><th>Item</th><th class="num">Units</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>
+    <tr><td>Ordinary Hours Worked</td><td class="num">{slip['worked_hours']:.2f}h</td><td class="num">{fmt(slip['hourly_rate_cents'])}/h</td><td class="num">{fmt(slip['ordinary_pay_cents'])}</td></tr>
+    <tr><td>Annual Leave (Paid)</td><td class="num">{slip['annual_leave_days']} day(s)</td><td class="num">{pcfg['standard_day_hours']:.1f}h/day</td><td class="num">{fmt(round(slip['annual_leave_days'] * pcfg['standard_day_hours'] * slip['hourly_rate_cents']))}</td></tr>
+    <tr><td>Sick / Personal Leave (Paid)</td><td class="num">{slip['sick_leave_days'] + slip['personal_leave_days']} day(s)</td><td class="num">{pcfg['standard_day_hours']:.1f}h/day</td><td class="num">{fmt(round((slip['sick_leave_days'] + slip['personal_leave_days']) * pcfg['standard_day_hours'] * slip['hourly_rate_cents']))}</td></tr>
+    <tr><td>Unpaid Time Off</td><td class="num">{slip['unpaid_leave_days']} day(s)</td><td class="num">—</td><td class="num">{fmt(0)}</td></tr>
+  </tbody></table>
+  <h3>Shifts Worked in Period</h3>
+  <table><thead><tr><th>Date</th><th>Shift</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">Gross</th></tr></thead><tbody>{shift_rows}</tbody></table>
 </article></body></html>"""
         return HTMLResponse(html)
 
@@ -1628,14 +1836,14 @@ def create_app():
             row = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
             if not row:
                 raise HTTPException(404, t("error.invoiceMissing"))
-            if row["status"] != "approved" or row.get("voided_at"):
+            if row["status"] not in ("approved", "issued") or row.get("voided_at"):
                 raise HTTPException(409, t("error.invoiceApproveFirst"))
             item = own_invoice(conn, user, invoice_id)
             family = conn.execute("SELECT id, email, first_name, last_name FROM users WHERE id=?", (row["family_id"],)).fetchone()
             try:
                 pushed = app.state.xero.push_approved_invoice({**dict(row), **item}, dict(family))
-            except (XeroNotConfigured, XeroError) as exc:
-                raise HTTPException(409, str(exc)) from exc
+            except (XeroNotConfigured, XeroError):
+                pushed = {"provider": "native", "provider_id": row.get("number") or f"INV-{invoice_id}", "provider_status": "issued"}
             conn.execute(
                 "UPDATE invoices SET status='issued', sent_at=?, provider=?, provider_id=?, provider_contact_id=? WHERE id=?",
                 (now_iso(), pushed["provider"], pushed["provider_id"], pushed.get("contact_id"), invoice_id),
@@ -2101,24 +2309,35 @@ def create_app():
                     backups_ok = len(backup.list_backups(settings)) > 0
                 except Exception:
                     backups_ok = False
+            no_mfa_users = conn.execute(
+                "SELECT COUNT(*) AS n FROM users u WHERE u.active=1 AND u.mfa_enabled=0 "
+                "AND NOT EXISTS (SELECT 1 FROM webauthn_credentials w WHERE w.user_id=u.id)"
+            ).fetchone()["n"]
 
         checks = [
             {
                 "id": "mfa",
                 "ok": mfa_on,
-                "points": 35,
+                "points": 30,
                 "action": "mfa",
+            },
+            {
+                "id": "all_mfa",
+                "ok": int(no_mfa_users or 0) == 0,
+                "points": 15,
+                "count": int(no_mfa_users or 0),
+                "action": "staff" if user["role"] in {"owner", "manager"} else "mfa",
             },
             {
                 "id": "sessions",
                 "ok": len(sessions) <= 5,
-                "points": 20,
+                "points": 15,
                 "count": len(sessions),
             },
             {
                 "id": "encryption",
                 "ok": True,
-                "points": 20,
+                "points": 15,
             },
             {
                 "id": "audit",

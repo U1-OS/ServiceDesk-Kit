@@ -119,6 +119,173 @@ def test_security_center_overview_and_session_revocation(make_client):
     assert rev.status_code == 200, rev.text
     assert rev.json()["revoked"] >= 1
 
+
+def test_linked_bank_payouts_and_auto_payslip_cycles(make_client):
+    client = make_client()
+    world = build_world(client)
+    as_owner(client, world)
+
+    # 1. Link owner business bank account with $10,000 opening balance
+    bk = client.put(
+        "/api/treasury/bank",
+        json={
+            "bank_name": "Commonwealth Bank",
+            "account_label": "Business Operating",
+            "account_holder": "Northside Studio Pty Ltd",
+            "routing_code": "062-000",
+            "account_number": "10459988",
+            "opening_balance_cents": 1000000,
+        },
+    )
+    assert bk.status_code == 200, bk.text
+    assert bk.json()["account_number_masked"] == "•••• 9988"
+
+    # 2. Pay a staff member directly from the linked business account
+    staff_id = world["staff"]
+    po = client.post(
+        "/api/treasury/payout",
+        json={
+            "occurred_on": "2026-03-15",
+            "payout_type": "staff_pay",
+            "recipient_user_id": staff_id,
+            "recipient_name": "",
+            "amount_cents": 85000,
+            "method": "bank",
+            "reference": "Fortnight 6 wages",
+        },
+    )
+    assert po.status_code == 201, po.text
+    pid = po.json()["id"]
+
+    ov = client.get("/api/treasury").json()
+    assert ov["bank_account"]["bank_name"] == "Commonwealth Bank"
+    assert ov["summary"]["opening_balance_cents"] == 1000000
+    assert ov["summary"]["payouts_cents"] == 85000
+    assert len(ov["payouts"]) == 1
+
+    # 3. Printable payout remittance receipt
+    rcpt = client.get(f"/api/treasury/payouts/{pid}/receipt")
+    assert rcpt.status_code == 200
+    assert "Staff Payroll Payout" in rcpt.text
+    assert "•••• 9988" in rcpt.text
+
+    # 4. Configure weekly/fortnightly/monthly auto-payslips
+    for cycle in ("weekly", "monthly", "fortnightly"):
+        ps = client.put(
+            "/api/payroll/settings",
+            json={"pay_cycle": cycle, "auto_generate": True, "super_rate_pct": 11.5, "standard_day_hours": 7.6},
+        )
+        assert ps.status_code == 200, ps.text
+        assert ps.json()["pay_cycle"] == cycle
+
+    ts = client.get("/api/timesheets")
+    assert ts.status_code == 200, ts.text
+    body = ts.json()
+    assert body["period"]["cycle"] == "fortnightly"
+    assert len(body["payslips"]) >= 1
+
+    slip_html = client.get(f"/api/payroll/payslip/{staff_id}/print")
+    assert slip_html.status_code == 200
+    assert "EMPLOYEE PAYSLIP (Fortnightly)" in slip_html.text
+    assert "Annual Leave (Paid)" in slip_html.text
+
+    # 5. Full Accounting Suite: COA, Bills to Pay (+ Pay from Bank), Recurring Invoices, Balance Sheet PDF
+    ov_acct = client.get("/api/accounting/overview")
+    assert ov_acct.status_code == 200, ov_acct.text
+    assert len(ov_acct.json()["coa"]) >= 16
+
+    coa_new = client.post(
+        "/api/accounting/coa",
+        json={"code": "6450", "name": "Insurance", "acct_type": "expense", "tax_default": "Taxable"},
+    )
+    assert coa_new.status_code == 201, coa_new.text
+
+    bill = client.post(
+        "/api/accounting/bills",
+        json={
+            "supplier_name": "Studio Power Co",
+            "bill_number": "PWR-882",
+            "account_code": "6100",
+            "issue_date": "2026-03-01",
+            "due_date": "2026-03-15",
+            "amount_cents": 24500,
+        },
+    )
+    assert bill.status_code == 201, bill.text
+    bid = bill.json()["id"]
+
+    paid_bill = client.post(f"/api/accounting/bills/{bid}/pay", json={"method": "payid", "reference": "PayID utilities"})
+    assert paid_bill.status_code == 200, paid_bill.text
+    assert paid_bill.json()["status"] == "paid"
+    assert paid_bill.json()["payout_id"] is not None
+
+    rec = client.post(
+        "/api/accounting/recurring",
+        json={
+            "family_id": world["family"],
+            "description": "Monthly Retainer",
+            "amount_cents": 19900,
+            "cadence": "monthly",
+            "next_run_date": "2026-01-01",
+            "auto_issue": True,
+        },
+    )
+    assert rec.status_code == 201, rec.text
+
+    ran = client.post("/api/accounting/recurring/run-due", json={})
+    assert ran.status_code == 200, ran.text
+    assert ran.json()["generated"] >= 1
+
+    stmt = client.get("/api/accounting/statements/print")
+    assert stmt.status_code == 200
+    assert "Balance Sheet" in stmt.text
+    assert "Aged Receivables" in stmt.text
+
+    tb = client.get("/api/accounting/trial-balance.csv")
+    assert tb.status_code == 200
+    assert "Business Bank Account" in tb.text
+
+    rem = client.post("/api/accounting/send-overdue-reminders", json={})
+    assert rem.status_code == 200
+    assert "queued" in rem.json()
+
+    # 6. Double-Entry Journal, Inventory, Projects, Auto Tax Vault & Universal Search
+    jrn = client.post(
+        "/api/accounting/journals",
+        json={
+            "entry_date": "2026-03-16",
+            "reference": "JRN-001",
+            "memo": "Equipment depreciation",
+            "lines": [
+                {"account_code": "6900", "debit_cents": 15000, "credit_cents": 0, "description": "Depreciation"},
+                {"account_code": "1000", "debit_cents": 0, "credit_cents": 15000, "description": "Cash offset"},
+            ],
+        },
+    )
+    assert jrn.status_code == 201, jrn.text
+
+    inv_it = client.post(
+        "/api/accounting/inventory",
+        json={"sku": "KIT-01", "name": "Starter Pack", "cost_cents": 2000, "sell_cents": 5000, "qty_on_hand": 12, "reorder_level": 5},
+    )
+    assert inv_it.status_code == 201, inv_it.text
+    assert inv_it.json()["margin_pct"] == 60.0
+    adj = client.post(f"/api/accounting/inventory/{inv_it.json()['id']}/adjust", json={"delta": -2})
+    assert adj.status_code == 200 and adj.json()["qty_on_hand"] == 10
+
+    prj = client.post(
+        "/api/accounting/projects",
+        json={"code": "PRJ-01", "name": "Q1 Expansion", "client_name": "Internal", "revenue_cents": 250000, "cost_cents": 90000},
+    )
+    assert prj.status_code == 201 and prj.json()["profit_cents"] == 160000
+
+    tv = client.post("/api/accounting/auto-tax-vault", json={})
+    assert tv.status_code == 200 and "transferred_cents" in tv.json()
+
+    srch = client.get("/api/accounting/search?q=Starter")
+    assert srch.status_code == 200
+    assert any(r["kind"] == "inventory" for r in srch.json()["results"])
+
     # Confirm only current session remains
     ov2 = client.get("/api/security/overview").json()
     assert len(ov2["sessions"]) == 1

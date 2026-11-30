@@ -1,0 +1,676 @@
+"""Full SMB Accounting Engine (Xero + Stripe Billing parity):
+- Chart of Accounts (COA) with auto-seeded standard accounts
+- Accounts Payable / Bills to Pay with 1-click Pay from Linked Business Bank
+- Recurring Invoices / Subscriptions with automatic cadence advancement
+- Live Balance Sheet, Aged Receivables (AR), Aged Payables (AP), and printable Financial Statements PDF.
+"""
+from __future__ import annotations
+
+import calendar
+from datetime import date, timedelta
+from html import escape
+
+from .. import documents, invoicing
+from ..db import audit
+from ..errors import PortalError
+from ..security import now_iso
+from . import treasury
+
+DEFAULT_COA = (
+    ("1000", "Business Bank Account", "asset", "Exempt"),
+    ("1100", "Accounts Receivable", "asset", "Exempt"),
+    ("1200", "Stripe / Payment Clearing", "asset", "Exempt"),
+    ("2000", "Accounts Payable (Bills)", "liability", "Exempt"),
+    ("2100", "GST / Sales Tax Payable", "liability", "Exempt"),
+    ("2200", "Payroll & Super Payable", "liability", "Exempt"),
+    ("3000", "Owner Capital Contributed", "equity", "Exempt"),
+    ("3100", "Owner Drawings", "equity", "Exempt"),
+    ("4000", "Service & Sales Revenue", "revenue", "Taxable"),
+    ("4100", "Recurring / Subscription Revenue", "revenue", "Taxable"),
+    ("5000", "Cost of Services", "expense", "Taxable"),
+    ("6000", "Wages & Salaries", "expense", "Exempt"),
+    ("6100", "Rent & Utilities", "expense", "Taxable"),
+    ("6200", "Software & Subscriptions", "expense", "Taxable"),
+    ("6300", "Supplies & Equipment", "expense", "Taxable"),
+    ("6900", "General Operating Expenses", "expense", "Taxable"),
+)
+
+
+def ensure_default_coa(conn) -> None:
+    existing = conn.execute("SELECT COUNT(*) AS n FROM chart_of_accounts").fetchone()["n"]
+    if existing:
+        return
+    ts = now_iso()
+    for code, name, atype, tax_def in DEFAULT_COA:
+        conn.execute(
+            "INSERT INTO chart_of_accounts(code, name, acct_type, tax_default, active, created_at) "
+            "VALUES(?,?,?,?,1,?) ON CONFLICT(code) DO NOTHING",
+            (code, name, atype, tax_def, ts),
+        )
+
+
+def list_coa(conn) -> list[dict]:
+    ensure_default_coa(conn)
+    rows = conn.execute("SELECT * FROM chart_of_accounts WHERE active=1 ORDER BY code").fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_coa(conn, payload: dict, actor_id: int) -> dict:
+    ensure_default_coa(conn)
+    code = "".join(ch for ch in (payload.get("code") or "").strip().upper() if ch.isalnum() or ch in "-")[:16]
+    name = (payload.get("name") or "").strip()[:100]
+    atype = payload.get("acct_type") or "expense"
+    if not code or not name:
+        raise PortalError(400, "Account code and name are required.")
+    if atype not in ("asset", "liability", "equity", "revenue", "expense"):
+        raise PortalError(400, "Invalid account type.")
+    if conn.execute("SELECT 1 FROM chart_of_accounts WHERE code=?", (code,)).fetchone():
+        raise PortalError(409, f"Account code {code} already exists.")
+    cid = conn.execute(
+        "INSERT INTO chart_of_accounts(code, name, acct_type, tax_default, active, created_at) VALUES(?,?,?,?,1,?)",
+        (code, name, atype, (payload.get("tax_default") or "Taxable").strip()[:32], now_iso()),
+    ).lastrowid
+    audit(conn, actor_id, "coa_create", "chart_of_accounts", cid, f"{code} {name}")
+    return dict(conn.execute("SELECT * FROM chart_of_accounts WHERE id=?", (cid,)).fetchone())
+
+
+# ---------- Accounts Payable (Bills to Pay) ----------
+def list_bills(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT b.*, c.name AS account_name FROM supplier_bills b "
+        "LEFT JOIN chart_of_accounts c ON c.code=b.account_code "
+        "WHERE b.status != 'void' ORDER BY CASE b.status WHEN 'unpaid' THEN 0 ELSE 1 END, b.due_date ASC, b.id DESC"
+    ).fetchall()
+    today_s = date.today().isoformat()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["is_overdue"] = d["status"] == "unpaid" and d["due_date"] < today_s
+        out.append(d)
+    return out
+
+
+def create_bill(conn, payload: dict, actor_id: int) -> dict:
+    ensure_default_coa(conn)
+    supplier = (payload.get("supplier_name") or "").strip()[:120]
+    if not supplier:
+        raise PortalError(400, "Supplier name is required.")
+    amt = int(payload.get("amount_cents") or 0)
+    if amt <= 0:
+        raise PortalError(400, "Bill amount must be greater than zero.")
+    issue_d = (payload.get("issue_date") or date.today().isoformat()).strip()
+    due_d = (payload.get("due_date") or (date.today() + timedelta(days=14)).isoformat()).strip()
+    try:
+        date.fromisoformat(issue_d)
+        date.fromisoformat(due_d)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid bill date.") from exc
+    bid = conn.execute(
+        "INSERT INTO supplier_bills(supplier_name, bill_number, account_code, issue_date, due_date, "
+        "amount_cents, tax_cents, status, note, created_by, created_at) VALUES(?,?,?,?,?,?,?,'unpaid',?,?,?)",
+        (
+            supplier,
+            (payload.get("bill_number") or "").strip()[:60],
+            (payload.get("account_code") or "6900").strip()[:16],
+            issue_d,
+            due_d,
+            amt,
+            max(0, int(payload.get("tax_cents") or 0)),
+            (payload.get("note") or "").strip()[:400],
+            actor_id,
+            now_iso(),
+        ),
+    ).lastrowid
+    audit(conn, actor_id, "bill_create", "supplier_bill", bid, f"{supplier} {amt}c")
+    return dict(conn.execute("SELECT * FROM supplier_bills WHERE id=?", (bid,)).fetchone())
+
+
+def pay_bill(conn, bill_id: int, *, method: str = "bank", reference: str = "", actor_id: int) -> dict:
+    bill = conn.execute("SELECT * FROM supplier_bills WHERE id=?", (bill_id,)).fetchone()
+    if not bill:
+        raise PortalError(404, "Bill not found.")
+    if bill["status"] != "unpaid":
+        raise PortalError(409, "Bill is already settled or void.")
+    today_s = date.today().isoformat()
+    payout = treasury.record_payout(
+        conn,
+        occurred_on=today_s,
+        payout_type="supplier_bill",
+        recipient_name=bill["supplier_name"],
+        amount_cents=int(bill["amount_cents"]),
+        from_account="",
+        method=method or "bank",
+        reference=reference or bill["bill_number"] or f"BILL-{bill_id}",
+        note=bill["note"] or f"Paid supplier bill {bill['bill_number']}",
+        actor_id=actor_id,
+    )
+    conn.execute(
+        "UPDATE supplier_bills SET status='paid', paid_on=?, payout_id=? WHERE id=?",
+        (today_s, payout["id"], bill_id),
+    )
+    audit(conn, actor_id, "bill_pay", "supplier_bill", bill_id, f"payout={payout['id']}")
+    return dict(conn.execute("SELECT * FROM supplier_bills WHERE id=?", (bill_id,)).fetchone())
+
+
+def void_bill(conn, bill_id: int, actor_id: int) -> dict:
+    bill = conn.execute("SELECT * FROM supplier_bills WHERE id=?", (bill_id,)).fetchone()
+    if not bill:
+        raise PortalError(404, "Bill not found.")
+    conn.execute("UPDATE supplier_bills SET status='void' WHERE id=?", (bill_id,))
+    audit(conn, actor_id, "bill_void", "supplier_bill", bill_id)
+    return dict(conn.execute("SELECT * FROM supplier_bills WHERE id=?", (bill_id,)).fetchone())
+
+
+# ---------- Recurring Invoices / Subscriptions ----------
+def _advance_date(d: date, cadence: str) -> date:
+    if cadence == "weekly":
+        return d + timedelta(days=7)
+    if cadence == "fortnightly":
+        return d + timedelta(days=14)
+    months = 3 if cadence == "quarterly" else 1
+    y = d.year + (d.month - 1 + months) // 12
+    m = (d.month - 1 + months) % 12 + 1
+    day = min(d.day, calendar.monthrange(y, m)[1])
+    return date(y, m, day)
+
+
+def list_recurring(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT r.*, u.first_name, u.last_name, u.email "
+        "FROM recurring_invoices r JOIN users u ON u.id=r.family_id "
+        "ORDER BY r.active DESC, r.next_run_date ASC, r.id DESC"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_recurring(conn, payload: dict, actor_id: int) -> dict:
+    fid = int(payload.get("family_id") or 0)
+    if not conn.execute("SELECT 1 FROM users WHERE id=?", (fid,)).fetchone():
+        raise PortalError(404, "Client not found.")
+    desc = (payload.get("description") or "").strip()[:160]
+    amt = int(payload.get("amount_cents") or 0)
+    cadence = payload.get("cadence") or "monthly"
+    next_d = (payload.get("next_run_date") or date.today().isoformat()).strip()
+    if not desc or amt <= 0 or cadence not in ("weekly", "fortnightly", "monthly", "quarterly"):
+        raise PortalError(400, "Invalid recurring invoice details.")
+    try:
+        date.fromisoformat(next_d)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid next run date.") from exc
+    rid = conn.execute(
+        "INSERT INTO recurring_invoices(family_id, description, amount_cents, cadence, next_run_date, auto_issue, active, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,1,?,?)",
+        (fid, desc, amt, cadence, next_d, 1 if payload.get("auto_issue", True) else 0, actor_id, now_iso()),
+    ).lastrowid
+    audit(conn, actor_id, "recurring_create", "recurring_invoice", rid, f"{cadence} {amt}c")
+    return dict(conn.execute("SELECT * FROM recurring_invoices WHERE id=?", (rid,)).fetchone())
+
+
+def toggle_recurring(conn, rec_id: int, active: bool, actor_id: int) -> dict:
+    if not conn.execute("SELECT 1 FROM recurring_invoices WHERE id=?", (rec_id,)).fetchone():
+        raise PortalError(404, "Recurring schedule not found.")
+    conn.execute("UPDATE recurring_invoices SET active=? WHERE id=?", (1 if active else 0, rec_id))
+    audit(conn, actor_id, "recurring_toggle", "recurring_invoice", rec_id, f"active={active}")
+    return dict(conn.execute("SELECT * FROM recurring_invoices WHERE id=?", (rec_id,)).fetchone())
+
+
+def run_due_recurring(conn, *, today_d: date, tax_cfg: dict, seller: dict, actor_id: int) -> dict:
+    today_s = today_d.isoformat()
+    due = conn.execute(
+        "SELECT * FROM recurring_invoices WHERE active=1 AND next_run_date <= ? ORDER BY next_run_date ASC",
+        (today_s,),
+    ).fetchall()
+    created_ids = []
+    tax_on = bool(tax_cfg.get("tax_registered") and int(tax_cfg.get("tax_rate_bp") or 0) > 0)
+    for r in due:
+        inv = invoicing.create_invoice(
+            conn,
+            family_id=int(r["family_id"]),
+            lines=[{"description": r["description"], "quantity": 1, "unit_cents": int(r["amount_cents"]), "taxable": tax_on}],
+            notes=f"Recurring ({r['cadence']})",
+            kind="invoice",
+            booking_id=None,
+            actor_id=actor_id,
+            cfg=tax_cfg,
+        )
+        if r["auto_issue"]:
+            invoicing.approve(conn, inv["id"], actor_id=actor_id, cfg=tax_cfg, seller=seller, today=today_d)
+        next_d = _advance_date(date.fromisoformat(r["next_run_date"]), r["cadence"]).isoformat()
+        conn.execute("UPDATE recurring_invoices SET next_run_date=?, last_run_at=? WHERE id=?", (next_d, now_iso(), r["id"]))
+        created_ids.append(inv["id"])
+    return {"generated": len(created_ids), "invoice_ids": created_ids}
+
+
+# ---------- Balance Sheet & AR/AP Ageing ----------
+def ageing_report(conn, today_d: date) -> dict:
+    ar = {"current": 0, "d1_30": 0, "d31_60": 0, "d60_plus": 0, "total": 0}
+    invs = conn.execute(
+        "SELECT i.id, i.amount_cents, i.due_date, "
+        "COALESCE((SELECT SUM(CASE WHEN p.kind='payment' THEN p.amount_cents WHEN p.kind='refund' THEN -p.amount_cents ELSE 0 END) "
+        "FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0) AS paid_cents "
+        "FROM invoices i WHERE i.status IN ('approved','issued') AND i.voided_at IS NULL"
+    ).fetchall()
+    for inv in invs:
+        bal = max(0, int(inv["amount_cents"] or 0) - int(inv["paid_cents"] or 0))
+        if bal <= 0:
+            continue
+        ar["total"] += bal
+        try:
+            dd = date.fromisoformat(str(inv["due_date"] or "")[:10])
+            late = (today_d - dd).days
+        except ValueError:
+            late = 0
+        if late <= 0:
+            ar["current"] += bal
+        elif late <= 30:
+            ar["d1_30"] += bal
+        elif late <= 60:
+            ar["d31_60"] += bal
+        else:
+            ar["d60_plus"] += bal
+
+    ap = {"current": 0, "d1_30": 0, "d31_60": 0, "d60_plus": 0, "total": 0}
+    bills = conn.execute("SELECT amount_cents, due_date FROM supplier_bills WHERE status='unpaid'").fetchall()
+    for b in bills:
+        amt = int(b["amount_cents"] or 0)
+        ap["total"] += amt
+        try:
+            dd = date.fromisoformat(str(b["due_date"] or "")[:10])
+            late = (today_d - dd).days
+        except ValueError:
+            late = 0
+        if late <= 0:
+            ap["current"] += amt
+        elif late <= 30:
+            ap["d1_30"] += amt
+        elif late <= 60:
+            ap["d31_60"] += amt
+        else:
+            ap["d60_plus"] += amt
+
+    return {"receivables": ar, "payables": ap}
+
+
+def balance_sheet(conn, *, tax_cfg: dict, today_d: date) -> dict:
+    t = treasury.summary(conn, tax_cfg=tax_cfg)
+    ag = ageing_report(conn, today_d)
+    cash_at_bank = t["net_business_cash_cents"]
+    accounts_receivable = ag["receivables"]["total"]
+    total_assets = cash_at_bank + accounts_receivable
+
+    accounts_payable = ag["payables"]["total"]
+    tax_payable = t["estimated_tax_owed_cents"]
+    total_liabilities = accounts_payable + tax_payable
+
+    net_equity = total_assets - total_liabilities
+    owner_capital = t["deposits_cents"]
+    owner_drawings = t["withdrawals_cents"]
+    retained_earnings = net_equity - (owner_capital - owner_drawings)
+
+    return {
+        "as_of": today_d.isoformat(),
+        "assets": {
+            "cash_at_bank_cents": cash_at_bank,
+            "accounts_receivable_cents": accounts_receivable,
+            "total_cents": total_assets,
+        },
+        "liabilities": {
+            "accounts_payable_cents": accounts_payable,
+            "tax_payable_cents": tax_payable,
+            "total_cents": total_liabilities,
+        },
+        "equity": {
+            "owner_capital_cents": owner_capital,
+            "owner_drawings_cents": owner_drawings,
+            "retained_earnings_cents": retained_earnings,
+            "total_cents": net_equity,
+        },
+        "forecast_30d": cashflow_forecast_30d(conn, today_d=today_d, current_cash=cash_at_bank),
+        "ageing": ag,
+    }
+
+
+def cashflow_forecast_30d(conn, *, today_d: date, current_cash: int) -> dict:
+    horizon = (today_d + timedelta(days=30)).isoformat()
+    invs = conn.execute(
+        "SELECT i.amount_cents, "
+        "COALESCE((SELECT SUM(CASE WHEN p.kind='payment' THEN p.amount_cents WHEN p.kind='refund' THEN -p.amount_cents ELSE 0 END) "
+        "FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0) AS paid_cents "
+        "FROM invoices i WHERE i.status IN ('approved','issued') AND i.voided_at IS NULL AND (i.due_date IS NULL OR i.due_date <= ?)",
+        (horizon,),
+    ).fetchall()
+    expected_ar = sum(max(0, int(r["amount_cents"] or 0) - int(r["paid_cents"] or 0)) for r in invs)
+    rec_rows = conn.execute(
+        "SELECT amount_cents FROM recurring_invoices WHERE active=1 AND next_run_date <= ?",
+        (horizon,),
+    ).fetchall()
+    expected_rec = sum(int(r["amount_cents"] or 0) for r in rec_rows)
+    bill_rows = conn.execute(
+        "SELECT amount_cents FROM supplier_bills WHERE status='unpaid' AND due_date <= ?",
+        (horizon,),
+    ).fetchall()
+    expected_bills = sum(int(r["amount_cents"] or 0) for r in bill_rows)
+    projected = current_cash + expected_ar + expected_rec - expected_bills
+    return {
+        "current_cash_cents": current_cash,
+        "expected_in_cents": expected_ar + expected_rec,
+        "expected_out_cents": expected_bills,
+        "projected_cash_cents": projected,
+    }
+
+
+def trial_balance_rows(conn, *, tax_cfg: dict, today_d: date) -> list[dict]:
+    bs = balance_sheet(conn, tax_cfg=tax_cfg, today_d=today_d)
+    t = treasury.summary(conn, tax_cfg=tax_cfg)
+    return [
+        {"code": "1000", "account": "Business Bank Account", "type": "Asset", "debit_cents": max(0, bs["assets"]["cash_at_bank_cents"]), "credit_cents": max(0, -bs["assets"]["cash_at_bank_cents"])},
+        {"code": "1100", "account": "Accounts Receivable", "type": "Asset", "debit_cents": bs["assets"]["accounts_receivable_cents"], "credit_cents": 0},
+        {"code": "2000", "account": "Accounts Payable (Bills)", "type": "Liability", "debit_cents": 0, "credit_cents": bs["liabilities"]["accounts_payable_cents"]},
+        {"code": "2100", "account": "Tax / GST Payable", "type": "Liability", "debit_cents": 0, "credit_cents": bs["liabilities"]["tax_payable_cents"]},
+        {"code": "3000", "account": "Owner Capital Contributed", "type": "Equity", "debit_cents": 0, "credit_cents": bs["equity"]["owner_capital_cents"]},
+        {"code": "3100", "account": "Owner Drawings", "type": "Equity", "debit_cents": bs["equity"]["owner_drawings_cents"], "credit_cents": 0},
+        {"code": "4000", "account": "Collected Sales Revenue", "type": "Revenue", "debit_cents": 0, "credit_cents": max(0, t["collected_cents"])},
+        {"code": "6900", "account": "Operating Expenses & Payouts", "type": "Expense", "debit_cents": t["expenses_cents"] + t["payouts_cents"], "credit_cents": 0},
+    ]
+
+
+def send_overdue_reminders(conn, *, today_d: date, actor_id: int) -> dict:
+    today_s = today_d.isoformat()
+    rows = conn.execute(
+        "SELECT i.id, i.number, i.amount_cents, i.due_date, u.email, u.first_name, "
+        "COALESCE((SELECT SUM(CASE WHEN p.kind='payment' THEN p.amount_cents WHEN p.kind='refund' THEN -p.amount_cents ELSE 0 END) "
+        "FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0) AS paid_cents "
+        "FROM invoices i JOIN users u ON u.id=i.family_id "
+        "WHERE i.status IN ('approved','issued') AND i.voided_at IS NULL AND i.due_date < ?",
+        (today_s,),
+    ).fetchall()
+    queued = 0
+    ts = now_iso()
+    for r in rows:
+        bal = max(0, int(r["amount_cents"] or 0) - int(r["paid_cents"] or 0))
+        if bal <= 0 or not r["email"]:
+            continue
+        inv_num = r["number"] or f"INV-{r['id']}"
+        conn.execute(
+            "INSERT INTO outbound_messages(channel, kind, to_address, subject, body, status, scheduled_for, created_at) "
+            "VALUES('email','reminder',?,?,?,'queued',?,?)",
+            (
+                r["email"],
+                f"Payment reminder: Invoice {inv_num}",
+                f"Hi {r['first_name'] or 'there'},\n\nThis is a friendly reminder that invoice {inv_num} (due {r['due_date']}) has an outstanding balance of ${bal/100:.2f}.\n\nThank you!",
+                ts,
+                ts,
+            ),
+        )
+        queued += 1
+    audit(conn, actor_id, "batch_overdue_reminders", "invoice", None, f"queued={queued}")
+    return {"queued": queued}
+
+
+# ---------- Double-Entry Journal Entries (Sage / Xero Accountant Depth) ----------
+def list_journals(conn) -> list[dict]:
+    entries = conn.execute("SELECT * FROM journal_entries ORDER BY entry_date DESC, id DESC LIMIT 40").fetchall()
+    out = []
+    for e in entries:
+        d = dict(e)
+        lines = conn.execute(
+            "SELECT l.*, c.name AS account_name FROM journal_lines l "
+            "LEFT JOIN chart_of_accounts c ON c.code=l.account_code WHERE l.entry_id=? ORDER BY l.id",
+            (e["id"],),
+        ).fetchall()
+        d["lines"] = [dict(x) for x in lines]
+        d["total_cents"] = sum(int(x["debit_cents"]) for x in d["lines"])
+        out.append(d)
+    return out
+
+
+def create_journal(conn, payload: dict, actor_id: int) -> dict:
+    ensure_default_coa(conn)
+    entry_date = (payload.get("entry_date") or date.today().isoformat()).strip()
+    try:
+        date.fromisoformat(entry_date)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid journal date.") from exc
+    memo = (payload.get("memo") or "").strip()[:240]
+    if not memo:
+        raise PortalError(400, "Journal memo is required.")
+    lines = payload.get("lines") or []
+    if len(lines) < 2:
+        raise PortalError(400, "A double-entry journal requires at least 2 lines.")
+    tot_dr = sum(max(0, int(l.get("debit_cents") or 0)) for l in lines)
+    tot_cr = sum(max(0, int(l.get("credit_cents") or 0)) for l in lines)
+    if tot_dr <= 0 or tot_dr != tot_cr:
+        raise PortalError(400, "Journal entry must balance: total debits must equal total credits.")
+    eid = conn.execute(
+        "INSERT INTO journal_entries(entry_date, reference, memo, created_by, created_at) VALUES(?,?,?,?,?)",
+        (entry_date, (payload.get("reference") or "").strip()[:60], memo, actor_id, now_iso()),
+    ).lastrowid
+    for l in lines:
+        conn.execute(
+            "INSERT INTO journal_lines(entry_id, account_code, debit_cents, credit_cents, description) VALUES(?,?,?,?,?)",
+            (eid, str(l.get("account_code") or "6900")[:16], max(0, int(l.get("debit_cents") or 0)),
+             max(0, int(l.get("credit_cents") or 0)), (l.get("description") or "").strip()[:160]),
+        )
+    audit(conn, actor_id, "journal_post", "journal_entry", eid, f"{tot_dr}c {memo[:60]}")
+    return next(j for j in list_journals(conn) if j["id"] == eid)
+
+
+# ---------- Inventory & Stock Tracking (MYOB / Xero / Square Retail) ----------
+def list_inventory(conn) -> list[dict]:
+    rows = conn.execute("SELECT * FROM inventory_items WHERE active=1 ORDER BY name").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        sell = int(d["sell_cents"] or 0)
+        cost = int(d["cost_cents"] or 0)
+        d["margin_pct"] = round(((sell - cost) / sell) * 100, 1) if sell > 0 else 0.0
+        d["low_stock"] = int(d["qty_on_hand"] or 0) <= int(d["reorder_level"] or 0)
+        out.append(d)
+    return out
+
+
+def upsert_inventory(conn, payload: dict, actor_id: int) -> dict:
+    sku = "".join(ch for ch in (payload.get("sku") or "").strip().upper() if ch.isalnum() or ch in "-_")[:32]
+    name = (payload.get("name") or "").strip()[:120]
+    if not sku or not name:
+        raise PortalError(400, "SKU and item name are required.")
+    cost = max(0, int(payload.get("cost_cents") or 0))
+    sell = max(0, int(payload.get("sell_cents") or 0))
+    qty = int(payload.get("qty_on_hand") or 0)
+    reorder = max(0, int(payload.get("reorder_level") or 5))
+    supplier = (payload.get("supplier_name") or "").strip()[:120]
+    ts = now_iso()
+    existing = conn.execute("SELECT id FROM inventory_items WHERE sku=?", (sku,)).fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE inventory_items SET name=?, cost_cents=?, sell_cents=?, qty_on_hand=?, reorder_level=?, supplier_name=?, updated_at=? WHERE id=?",
+            (name, cost, sell, qty, reorder, supplier, ts, existing["id"]),
+        )
+        iid = existing["id"]
+    else:
+        iid = conn.execute(
+            "INSERT INTO inventory_items(sku, name, cost_cents, sell_cents, qty_on_hand, reorder_level, supplier_name, active, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,1,?)",
+            (sku, name, cost, sell, qty, reorder, supplier, ts),
+        ).lastrowid
+    audit(conn, actor_id, "inventory_upsert", "inventory_item", iid, f"{sku} qty={qty}")
+    return next(i for i in list_inventory(conn) if i["id"] == iid)
+
+
+def adjust_inventory(conn, item_id: int, delta: int, actor_id: int) -> dict:
+    row = conn.execute("SELECT * FROM inventory_items WHERE id=?", (item_id,)).fetchone()
+    if not row:
+        raise PortalError(404, "Inventory item not found.")
+    new_qty = max(0, int(row["qty_on_hand"] or 0) + int(delta))
+    conn.execute("UPDATE inventory_items SET qty_on_hand=?, updated_at=? WHERE id=?", (new_qty, now_iso(), item_id))
+    audit(conn, actor_id, "inventory_adjust", "inventory_item", item_id, f"delta={delta} new={new_qty}")
+    return next(i for i in list_inventory(conn) if i["id"] == item_id)
+
+
+# ---------- Projects / Cost-Center Profitability (FreshBooks / Enterprise) ----------
+def list_projects(conn) -> list[dict]:
+    rows = conn.execute("SELECT * FROM business_projects WHERE status != 'archived' ORDER BY id DESC").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        rev = int(d["revenue_cents"] or 0)
+        cost = int(d["cost_cents"] or 0)
+        d["profit_cents"] = rev - cost
+        d["margin_pct"] = round(((rev - cost) / rev) * 100, 1) if rev > 0 else 0.0
+        out.append(d)
+    return out
+
+
+def create_project(conn, payload: dict, actor_id: int) -> dict:
+    code = "".join(ch for ch in (payload.get("code") or "").strip().upper() if ch.isalnum() or ch in "-_")[:24]
+    name = (payload.get("name") or "").strip()[:120]
+    if not code or not name:
+        raise PortalError(400, "Project code and name are required.")
+    if conn.execute("SELECT 1 FROM business_projects WHERE code=?", (code,)).fetchone():
+        raise PortalError(409, f"Project code {code} already exists.")
+    pid = conn.execute(
+        "INSERT INTO business_projects(code, name, client_name, budget_cents, revenue_cents, cost_cents, status, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,'active',?,?)",
+        (
+            code, name, (payload.get("client_name") or "").strip()[:120],
+            max(0, int(payload.get("budget_cents") or 0)),
+            max(0, int(payload.get("revenue_cents") or 0)),
+            max(0, int(payload.get("cost_cents") or 0)),
+            actor_id, now_iso(),
+        ),
+    ).lastrowid
+    audit(conn, actor_id, "project_create", "business_project", pid, f"{code} {name}")
+    return next(p for p in list_projects(conn) if p["id"] == pid)
+
+
+# ---------- Hnry-Style Auto Tax Vault ----------
+def auto_tax_vault(conn, *, tax_cfg: dict, actor_id: int) -> dict:
+    t_sum = treasury.summary(conn, tax_cfg=tax_cfg)
+    unreserved = max(0, int(t_sum["estimated_tax_owed_cents"]) - int(t_sum["tax_reserved_cents"]))
+    if unreserved <= 0:
+        return {"transferred_cents": 0, "message": "Tax vault is already fully funded."}
+    tx = treasury.record(
+        conn,
+        occurred_on=date.today().isoformat(),
+        kind="tax_reserve",
+        amount_cents=unreserved,
+        account_name="Auto Tax Vault",
+        method="bank",
+        reference="Auto Tax-As-You-Earn Reserve",
+        note="Automatically reserved estimated tax/GST owed.",
+        actor_id=actor_id,
+    )
+    return {"transferred_cents": unreserved, "transaction_id": tx["id"]}
+
+
+# ---------- Universal Global Financial Search (Fixes Xero's #1 Complaint) ----------
+def universal_search(conn, query: str) -> dict:
+    q = (query or "").strip()
+    if not q:
+        return {"query": "", "results": []}
+    like = f"%{q.lower()}%"
+    cents_match = None
+    cleaned_num = q.replace("$", "").replace(",", "").strip()
+    try:
+        cents_match = round(float(cleaned_num) * 100)
+    except ValueError:
+        cents_match = None
+    results = []
+    # Invoices
+    inv_rows = conn.execute(
+        "SELECT i.id, i.number, i.description, i.amount_cents, i.status, u.first_name, u.last_name "
+        "FROM invoices i LEFT JOIN users u ON u.id=i.family_id "
+        "WHERE LOWER(COALESCE(i.number,'') || ' ' || COALESCE(i.description,'') || ' ' || COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) LIKE ? "
+        "OR (? IS NOT NULL AND i.amount_cents = ?) ORDER BY i.id DESC LIMIT 12",
+        (like, cents_match, cents_match),
+    ).fetchall()
+    for r in inv_rows:
+        inv_lbl = r["number"] or f"INV-{r['id']}"
+        results.append({
+            "kind": "invoice", "id": r["id"],
+            "title": f"{inv_lbl} — {r['first_name'] or ''} {r['last_name'] or ''}".strip(),
+            "sub": r["description"], "amount_cents": r["amount_cents"], "view": "finance",
+        })
+    # Bills
+    bill_rows = conn.execute(
+        "SELECT id, supplier_name, bill_number, amount_cents, status FROM supplier_bills "
+        "WHERE LOWER(supplier_name || ' ' || bill_number || ' ' || note) LIKE ? OR (? IS NOT NULL AND amount_cents = ?) "
+        "ORDER BY id DESC LIMIT 10",
+        (like, cents_match, cents_match),
+    ).fetchall()
+    for r in bill_rows:
+        bill_lbl = r["bill_number"] or f"BILL-{r['id']}"
+        results.append({
+            "kind": "bill", "id": r["id"],
+            "title": f"{r['supplier_name']} ({bill_lbl})",
+            "sub": r["status"], "amount_cents": r["amount_cents"], "view": "accounting",
+        })
+    # Clients
+    cli_rows = conn.execute(
+        "SELECT id, first_name, last_name, email FROM users WHERE role='family' AND active=1 "
+        "AND LOWER(first_name || ' ' || last_name || ' ' || email) LIKE ? LIMIT 10",
+        (like,),
+    ).fetchall()
+    for r in cli_rows:
+        results.append({
+            "kind": "client", "id": r["id"],
+            "title": f"{r['first_name']} {r['last_name']}".strip(),
+            "sub": r["email"], "amount_cents": None, "view": "people",
+        })
+    # Inventory
+    inv_items = conn.execute(
+        "SELECT id, sku, name, sell_cents, qty_on_hand FROM inventory_items WHERE active=1 "
+        "AND (LOWER(sku || ' ' || name || ' ' || supplier_name) LIKE ? OR (? IS NOT NULL AND sell_cents = ?)) LIMIT 8",
+        (like, cents_match, cents_match),
+    ).fetchall()
+    for r in inv_items:
+        results.append({
+            "kind": "inventory", "id": r["id"],
+            "title": f"{r['sku']} — {r['name']}",
+            "sub": f"Qty: {r['qty_on_hand']}", "amount_cents": r["sell_cents"], "view": "accounting",
+        })
+    return {"query": q, "results": results[:25]}
+
+
+def statements_html(conn, *, today_d: date, brand: dict, tax_cfg: dict, currency: str) -> str:
+    bs = balance_sheet(conn, tax_cfg=tax_cfg, today_d=today_d)
+    biz = escape(brand.get("business_name") or tax_cfg.get("legal_name") or "Business")
+    accent = escape(brand.get("accent") or brand.get("colours", {}).get("blue") or "#4f46e5")
+    fmt = lambda c: escape(documents.money(int(c or 0), currency))
+    ar = bs["ageing"]["receivables"]
+    ap = bs["ageing"]["payables"]
+    return f"""<!doctype html><html><head><meta charset="utf-8"><title>Financial Statements — {biz}</title>
+<style>
+  body{{font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:28px;font-size:13.5px}}
+  .bar{{max-width:820px;margin:0 auto 12px;display:flex;justify-content:flex-end}}.btn{{padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;font-weight:600;cursor:pointer}}
+  .sheet{{max-width:820px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:34px 38px;border-top:6px solid {accent}}}
+  .top{{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:20px}}
+  h1{{margin:0;font-size:20px}} h2{{margin:22px 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:#475569}}
+  .muted{{color:#64748b;font-size:12px;margin:3px 0 0}}
+  table{{width:100%;border-collapse:collapse}} th,td{{padding:9px 10px;border-bottom:1px solid #e2e8f0;text-align:left}}
+  th{{background:#f1f5f9;font-size:11px;text-transform:uppercase;letter-spacing:.05em}} .num{{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}}
+  tr.tot td{{font-weight:800;border-top:2px solid #0f172a;background:#f8fafc}}
+  @media print{{body{{background:#fff;padding:0}}.bar{{display:none}}.sheet{{border:0;padding:0}}}}
+</style></head><body>
+<div class="bar"><button class="btn" onclick="window.print()">Print / Save PDF</button></div>
+<article class="sheet">
+  <header class="top"><div><h1>{biz}</h1><p class="muted">Balance Sheet &amp; Aged Receivables / Payables</p></div><div style="text-align:right"><strong>As of {escape(bs['as_of'])}</strong><p class="muted">Currency: {escape(currency)}</p></div></header>
+  <h2>1. Balance Sheet</h2>
+  <table><tbody>
+    <tr><td><strong>Assets</strong> — Cash at Bank</td><td class="num">{fmt(bs['assets']['cash_at_bank_cents'])}</td></tr>
+    <tr><td><strong>Assets</strong> — Accounts Receivable (Owed to You)</td><td class="num">{fmt(bs['assets']['accounts_receivable_cents'])}</td></tr>
+    <tr class="tot"><td>Total Assets</td><td class="num">{fmt(bs['assets']['total_cents'])}</td></tr>
+    <tr><td><strong>Liabilities</strong> — Accounts Payable (Unpaid Bills)</td><td class="num">{fmt(bs['liabilities']['accounts_payable_cents'])}</td></tr>
+    <tr><td><strong>Liabilities</strong> — Estimated {escape(tax_cfg.get('tax_label') or 'Tax')} Payable</td><td class="num">{fmt(bs['liabilities']['tax_payable_cents'])}</td></tr>
+    <tr class="tot"><td>Total Liabilities</td><td class="num">{fmt(bs['liabilities']['total_cents'])}</td></tr>
+    <tr><td><strong>Equity</strong> — Owner Capital Contributed</td><td class="num">{fmt(bs['equity']['owner_capital_cents'])}</td></tr>
+    <tr><td><strong>Equity</strong> — Less Owner Drawings</td><td class="num">−{fmt(bs['equity']['owner_drawings_cents'])}</td></tr>
+    <tr><td><strong>Equity</strong> — Retained Earnings</td><td class="num">{fmt(bs['equity']['retained_earnings_cents'])}</td></tr>
+    <tr class="tot"><td>Net Equity (Assets − Liabilities)</td><td class="num">{fmt(bs['equity']['total_cents'])}</td></tr>
+  </tbody></table>
+  <h2>2. Aged Receivables &amp; Payables</h2>
+  <table><thead><tr><th>Category</th><th class="num">Current</th><th class="num">1–30 Days</th><th class="num">31–60 Days</th><th class="num">60+ Days</th><th class="num">Total</th></tr></thead><tbody>
+    <tr><td>Accounts Receivable (Clients)</td><td class="num">{fmt(ar['current'])}</td><td class="num">{fmt(ar['d1_30'])}</td><td class="num">{fmt(ar['d31_60'])}</td><td class="num">{fmt(ar['d60_plus'])}</td><td class="num">{fmt(ar['total'])}</td></tr>
+    <tr><td>Accounts Payable (Supplier Bills)</td><td class="num">{fmt(ap['current'])}</td><td class="num">{fmt(ap['d1_30'])}</td><td class="num">{fmt(ap['d31_60'])}</td><td class="num">{fmt(ap['d60_plus'])}</td><td class="num">{fmt(ap['total'])}</td></tr>
+  </tbody></table>
+</article></body></html>"""

@@ -18,7 +18,7 @@ from .i18n import t
 from .payments import reject_card_material
 from .security import now_iso
 
-METHODS = ("cash", "bank", "card", "link", "other")
+METHODS = ("cash", "bank", "payid", "card", "stripe", "apple_pay", "google_pay", "link", "other")
 
 
 def next_number(conn, key: str, prefix: str) -> str:

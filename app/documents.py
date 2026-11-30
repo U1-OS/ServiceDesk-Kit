@@ -572,7 +572,7 @@ def invoice_html(invoice: dict, *, currency: str, brand: dict, cfg: dict, manage
             extra += f'<button type="button" data-send="/api/invoices/{int(invoice["id"])}/send">{ICONS["send"]}<span class="lbl">{escape(t("invoice.sendNow"))}</span></button>'
         if balance > 0 and status not in {"draft", "void"}:
             extra += f'<button type="button" data-pay="/api/invoices/{int(invoice["id"])}/payments">{ICONS["cash"]}<span class="lbl">{escape(t("invoice.recordPayment"))}</span></button>'
-            methods = "".join(f'<option value="{m}">{escape(t("status." + m))}</option>' for m in ("bank", "cash", "card", "link", "other"))
+            methods = "".join(f'<option value="{m}">{escape(t("status." + m))}</option>' for m in ("bank", "payid", "card", "stripe", "apple_pay", "google_pay", "cash", "link", "other"))
             dialog = (f'<dialog class="dialog"><form method="dialog" data-bad="{escape(t("error.lineAmount"))}"><h2>{escape(t("invoice.recordPayment"))}</h2>'
                       f'<label>{escape(t("finance.amount"))}<input name="amount" inputmode="decimal" value="{Decimal(balance) / 100:.2f}" required></label>'
                       f'<label>{escape(t("invoice.method"))}<select name="method">{methods}</select></label>'

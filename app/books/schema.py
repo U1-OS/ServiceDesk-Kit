@@ -119,6 +119,10 @@ CREATE TABLE IF NOT EXISTS staff_profiles (
   job_title TEXT NOT NULL DEFAULT '',
   emergency_contact TEXT NOT NULL DEFAULT '',
   hourly_rate_cents INTEGER NOT NULL DEFAULT 0,
+  start_date TEXT NOT NULL DEFAULT '',
+  resume_key TEXT NOT NULL DEFAULT '',
+  resume_name TEXT NOT NULL DEFAULT '',
+  resume_mime TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS staff_leave (
@@ -133,6 +137,117 @@ CREATE TABLE IF NOT EXISTS staff_leave (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_staff_leave_dates ON staff_leave(start_date, end_date, staff_id);
+CREATE TABLE IF NOT EXISTS owner_bank_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_label TEXT NOT NULL DEFAULT 'Main Business Account',
+  bank_name TEXT NOT NULL DEFAULT '',
+  account_holder TEXT NOT NULL DEFAULT '',
+  routing_code TEXT NOT NULL DEFAULT '',
+  account_number TEXT NOT NULL DEFAULT '',
+  iban_or_swift TEXT NOT NULL DEFAULT '',
+  opening_balance_cents INTEGER NOT NULL DEFAULT 0,
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS owner_payouts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  occurred_on TEXT NOT NULL,
+  payout_type TEXT NOT NULL CHECK (payout_type IN ('staff_pay','invoice_pay','refund','supplier_bill')),
+  recipient_name TEXT NOT NULL,
+  recipient_user_id INTEGER REFERENCES users(id),
+  invoice_id INTEGER REFERENCES invoices(id),
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  from_account TEXT NOT NULL DEFAULT 'Main Business Account',
+  method TEXT NOT NULL DEFAULT 'bank',
+  reference TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  synced_to_ledger INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  voided_at TEXT,
+  voided_by INTEGER REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_owner_payouts_date ON owner_payouts(occurred_on DESC, id DESC);
+CREATE TABLE IF NOT EXISTS chart_of_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  acct_type TEXT NOT NULL CHECK (acct_type IN ('asset','liability','equity','revenue','expense')),
+  tax_default TEXT NOT NULL DEFAULT 'GST',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS supplier_bills (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  supplier_name TEXT NOT NULL,
+  bill_number TEXT NOT NULL DEFAULT '',
+  account_code TEXT NOT NULL DEFAULT '6900',
+  issue_date TEXT NOT NULL,
+  due_date TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  tax_cents INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'unpaid' CHECK (status IN ('unpaid','paid','void')),
+  paid_on TEXT,
+  payout_id INTEGER REFERENCES owner_payouts(id),
+  note TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_bills_due ON supplier_bills(status, due_date);
+CREATE TABLE IF NOT EXISTS recurring_invoices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  family_id INTEGER NOT NULL REFERENCES users(id),
+  description TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  cadence TEXT NOT NULL CHECK (cadence IN ('weekly','fortnightly','monthly','quarterly')),
+  next_run_date TEXT NOT NULL,
+  auto_issue INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  last_run_at TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recurring_inv_next ON recurring_invoices(active, next_run_date);
+CREATE TABLE IF NOT EXISTS journal_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_date TEXT NOT NULL,
+  reference TEXT NOT NULL DEFAULT '',
+  memo TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS journal_lines (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id INTEGER NOT NULL REFERENCES journal_entries(id) ON DELETE CASCADE,
+  account_code TEXT NOT NULL,
+  debit_cents INTEGER NOT NULL DEFAULT 0 CHECK (debit_cents >= 0),
+  credit_cents INTEGER NOT NULL DEFAULT 0 CHECK (credit_cents >= 0),
+  description TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS inventory_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sku TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  cost_cents INTEGER NOT NULL DEFAULT 0 CHECK (cost_cents >= 0),
+  sell_cents INTEGER NOT NULL DEFAULT 0 CHECK (sell_cents >= 0),
+  qty_on_hand INTEGER NOT NULL DEFAULT 0,
+  reorder_level INTEGER NOT NULL DEFAULT 5,
+  supplier_name TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS business_projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  client_name TEXT NOT NULL DEFAULT '',
+  budget_cents INTEGER NOT NULL DEFAULT 0,
+  revenue_cents INTEGER NOT NULL DEFAULT 0,
+  cost_cents INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','completed','archived')),
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
 """
 
 

@@ -26,8 +26,8 @@ from .payments import reject_card_material
 from .security import now_iso
 
 REASONS = ("cancellation", "no_show_waiver", "service_issue", "goodwill", "product_return", "other")
-METHODS = ("cash", "bank", "card", "link", "store_credit", "pack_credit")
-MONEY_METHODS = {"cash", "bank", "card", "link"}
+METHODS = ("cash", "bank", "payid", "card", "stripe", "apple_pay", "google_pay", "link", "store_credit", "pack_credit")
+MONEY_METHODS = {"cash", "bank", "payid", "card", "stripe", "apple_pay", "google_pay", "link"}
 STATUSES = ("requested", "approved", "refunded", "declined")
 CONDITIONS = ("unopened", "as_new", "used", "damaged")
 

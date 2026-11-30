@@ -16,8 +16,14 @@ LEAVE_DECISIONS = ("approved", "declined")
 
 def _next_employee_code(conn) -> str:
     rows = conn.execute("SELECT employee_code FROM staff_profiles").fetchall()
-    used = {r["employee_code"] for r in rows}
-    seq = len(used) + 1
+    used = {str(r["employee_code"] or "").strip().upper() for r in rows}
+    max_seq = 0
+    for code in used:
+        if code.startswith("EMP-"):
+            tail = code[4:]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+    seq = max(max_seq + 1, 1)
     while True:
         cand = f"EMP-{seq:04d}"
         if cand not in used:
@@ -25,21 +31,67 @@ def _next_employee_code(conn) -> str:
         seq += 1
 
 
+def _tenure_info(start_str: str) -> tuple[int, str]:
+    if not start_str:
+        return 0, "—"
+    try:
+        sd = date.fromisoformat(start_str[:10])
+    except ValueError:
+        return 0, "—"
+    today = date.today()
+    days = (today - sd).days
+    if days < 0:
+        return days, f"Starts in {abs(days)}d"
+    if days == 0:
+        return 0, "Started today"
+    years = days // 365
+    rem = days % 365
+    months = rem // 30
+    rem_days = rem % 30
+    parts = []
+    if years:
+        parts.append(f"{years} yr" + ("s" if years != 1 else ""))
+    if months:
+        parts.append(f"{months} mo" + ("s" if months != 1 else ""))
+    if not years and (rem_days or not parts):
+        parts.append(f"{rem_days} day" + ("s" if rem_days != 1 else ""))
+    return days, " ".join(parts)
+
+
 def ensure_employee_codes(conn) -> None:
-    """Auto-assign a unique EMP-XXXX code to every active owner/manager/staff user who doesn't have one yet."""
+    """Auto-assign a unique EMP-XXXX code and start_date to every active owner/manager/staff user."""
+    for col, coldef in (
+        ("start_date", "TEXT NOT NULL DEFAULT ''"),
+        ("resume_key", "TEXT NOT NULL DEFAULT ''"),
+        ("resume_name", "TEXT NOT NULL DEFAULT ''"),
+        ("resume_mime", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        try:
+            conn.execute(f"ALTER TABLE staff_profiles ADD COLUMN {col} {coldef}")
+        except Exception:
+            pass
     users = conn.execute(
-        "SELECT id, phone FROM users WHERE active=1 AND role IN ('owner','manager','staff') ORDER BY id"
+        "SELECT id, phone, created_at FROM users WHERE active=1 AND role IN ('owner','manager','staff') ORDER BY id"
     ).fetchall()
-    existing = {r["user_id"] for r in conn.execute("SELECT user_id FROM staff_profiles").fetchall()}
+    existing_rows = conn.execute("SELECT user_id, employee_code, start_date FROM staff_profiles").fetchall()
+    existing = {r["user_id"]: dict(r) for r in existing_rows}
     ts = now_iso()
     for u in users:
+        default_start = str(u["created_at"] or ts)[:10]
         if u["id"] not in existing:
             code = _next_employee_code(conn)
             conn.execute(
-                "INSERT INTO staff_profiles(user_id, employee_code, phone, updated_at) VALUES(?,?,?,?)",
-                (u["id"], code, u["phone"] or "", ts),
+                "INSERT INTO staff_profiles(user_id, employee_code, phone, start_date, updated_at) VALUES(?,?,?,?,?)",
+                (u["id"], code, u["phone"] or "", default_start, ts),
             )
-            existing.add(u["id"])
+            existing[u["id"]] = {"employee_code": code, "start_date": default_start}
+        else:
+            cur = existing[u["id"]]
+            if not (cur.get("employee_code") or "").strip():
+                code = _next_employee_code(conn)
+                conn.execute("UPDATE staff_profiles SET employee_code=?, updated_at=? WHERE user_id=?", (code, ts, u["id"]))
+            if not (cur.get("start_date") or "").strip():
+                conn.execute("UPDATE staff_profiles SET start_date=?, updated_at=? WHERE user_id=?", (default_start, ts, u["id"]))
 
 
 def list_workers(conn) -> list[dict]:
@@ -48,7 +100,8 @@ def list_workers(conn) -> list[dict]:
         """SELECT u.id, u.email, u.first_name, u.last_name, u.role, u.phone AS user_phone,
                   u.avatar_url, u.active, u.created_at,
                   p.employee_code, p.date_of_birth, p.phone AS profile_phone,
-                  p.job_title, p.emergency_contact, p.hourly_rate_cents
+                  p.job_title, p.emergency_contact, p.hourly_rate_cents,
+                  p.start_date, p.resume_key, p.resume_name
            FROM users u
            LEFT JOIN staff_profiles p ON p.user_id = u.id
            WHERE u.active = 1 AND u.role IN ('owner','manager','staff')
@@ -58,8 +111,19 @@ def list_workers(conn) -> list[dict]:
     for r in rows:
         d = dict(r)
         d["phone"] = d["profile_phone"] or d["user_phone"] or ""
+        d["has_resume"] = bool(d.pop("resume_key", ""))
+        sd = (d.get("start_date") or str(d.get("created_at") or "")[:10]).strip()
+        d["start_date"] = sd
+        tdays, tlabel = _tenure_info(sd)
+        d["tenure_days"] = tdays
+        d["tenure_label"] = tlabel
         out.append(d)
     return out
+
+
+def _normalize_code(raw: str) -> str:
+    cleaned = "".join(ch for ch in (raw or "").strip().upper() if ch.isalnum() or ch in "-_")[:32]
+    return cleaned
 
 
 def create_worker(conn, data: dict, *, actor_id: int) -> dict:
@@ -77,20 +141,31 @@ def create_worker(conn, data: dict, *, actor_id: int) -> dict:
             date.fromisoformat(dob)
         except ValueError as exc:
             raise PortalError(400, "Invalid date of birth.") from exc
+    start_d = (data.get("start_date") or "").strip() or date.today().isoformat()
+    try:
+        date.fromisoformat(start_d)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid start date.") from exc
     phone = (data.get("phone") or "").strip()[:40]
     pw = (data.get("password") or "").strip() or new_token(18)
     ts = now_iso()
+    custom_code = _normalize_code(data.get("employee_code") or "")
+    if custom_code:
+        if conn.execute("SELECT 1 FROM staff_profiles WHERE UPPER(employee_code)=?", (custom_code,)).fetchone():
+            raise PortalError(409, f"Staff ID {custom_code} is already in use.")
+        code = custom_code
+    else:
+        code = _next_employee_code(conn)
     uid = conn.execute(
         "INSERT INTO users(email, first_name, last_name, role, phone, password_hash, active, created_at) "
         "VALUES(?,?,?,?,?,?,1,?)",
         (email, data["first_name"].strip()[:80], (data.get("last_name") or "").strip()[:80], role, phone, password_hash(pw), ts),
     ).lastrowid
-    code = _next_employee_code(conn)
     conn.execute(
-        "INSERT INTO staff_profiles(user_id, employee_code, date_of_birth, phone, job_title, emergency_contact, hourly_rate_cents, updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO staff_profiles(user_id, employee_code, date_of_birth, phone, job_title, emergency_contact, hourly_rate_cents, start_date, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
         (uid, code, dob, phone, (data.get("job_title") or "").strip()[:80], (data.get("emergency_contact") or "").strip()[:160],
-         max(0, int(data.get("hourly_rate_cents") or 0)), ts),
+         max(0, int(data.get("hourly_rate_cents") or 0)), start_d, ts),
     )
     audit(conn, actor_id, "worker_create", "user", uid, f"{code} {email}")
     return next(w for w in list_workers(conn) if w["id"] == uid)
@@ -107,6 +182,15 @@ def update_worker(conn, user_id: int, data: dict, *, actor_id: int) -> dict:
             date.fromisoformat(dob)
         except ValueError as exc:
             raise PortalError(400, "Invalid date of birth.") from exc
+    cur_prof = conn.execute("SELECT employee_code, start_date FROM staff_profiles WHERE user_id=?", (user_id,)).fetchone()
+    start_d = (data.get("start_date") or (cur_prof["start_date"] if cur_prof else "") or date.today().isoformat()).strip()
+    try:
+        date.fromisoformat(start_d)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid start date.") from exc
+    code = _normalize_code(data.get("employee_code") or "") or (cur_prof["employee_code"] if cur_prof else _next_employee_code(conn))
+    if conn.execute("SELECT 1 FROM staff_profiles WHERE UPPER(employee_code)=? AND user_id<>?", (code, user_id)).fetchone():
+        raise PortalError(409, f"Staff ID {code} is already in use.")
     email = (data.get("email") or row["email"]).strip().lower()
     if email != row["email"].lower():
         if conn.execute("SELECT 1 FROM users WHERE LOWER(email)=? AND id<>?", (email, user_id)).fetchone():
@@ -117,11 +201,11 @@ def update_worker(conn, user_id: int, data: dict, *, actor_id: int) -> dict:
         (data["first_name"].strip()[:80], (data.get("last_name") or "").strip()[:80], email, phone, user_id),
     )
     conn.execute(
-        "UPDATE staff_profiles SET date_of_birth=?, phone=?, job_title=?, emergency_contact=?, hourly_rate_cents=?, updated_at=? WHERE user_id=?",
-        (dob, phone, (data.get("job_title") or "").strip()[:80], (data.get("emergency_contact") or "").strip()[:160],
-         max(0, int(data.get("hourly_rate_cents") or 0)), now_iso(), user_id),
+        "UPDATE staff_profiles SET employee_code=?, date_of_birth=?, phone=?, job_title=?, emergency_contact=?, hourly_rate_cents=?, start_date=?, updated_at=? WHERE user_id=?",
+        (code, dob, phone, (data.get("job_title") or "").strip()[:80], (data.get("emergency_contact") or "").strip()[:160],
+         max(0, int(data.get("hourly_rate_cents") or 0)), start_d, now_iso(), user_id),
     )
-    audit(conn, actor_id, "worker_update", "user", user_id, email)
+    audit(conn, actor_id, "worker_update", "user", user_id, f"{code} {email}")
     return next(w for w in list_workers(conn) if w["id"] == user_id)
 
 

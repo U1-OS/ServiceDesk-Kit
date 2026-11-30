@@ -2655,3 +2655,654 @@ body[data-role="public"] .topbar {
 .booking-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
 .booking-toolbar select { max-width: 260px; min-height: 36px; }
 .email-preview { white-space: pre-wrap; padding: 12px 14px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); font-size: var(--text-sm); max-height: 320px; overflow-y: auto; }
+
+/* ==========================================================================
+   V6 FLAGSHIP EXECUTIVE DESIGN SYSTEM (Stripe / Mercury / Linear aesthetic)
+   ========================================================================== */
+
+:root[data-theme="light"] {
+  --bg: #f1f4fa;
+  --paper: #f1f4fa;
+  --surface: #ffffff;
+  --surface-solid: #ffffff;
+  --surface-2: #f6f8fc;
+  --surface-3: #e9eef7;
+  --line: rgba(15, 23, 42, .08);
+  --line-strong: rgba(15, 23, 42, .14);
+  --elev-1: 0 1px 2px rgba(15, 23, 42, .04), 0 4px 12px -4px rgba(15, 23, 42, .06);
+  --elev-2: 0 2px 4px rgba(15, 23, 42, .04), 0 12px 32px -12px rgba(15, 23, 42, .12);
+}
+
+:root[data-theme="dark"] {
+  --bg: #060913;
+  --paper: #060913;
+  --surface: #0d1220;
+  --surface-solid: #0f1526;
+  --surface-2: #141c30;
+  --surface-3: #1b2540;
+  --line: rgba(255, 255, 255, .08);
+  --line-strong: rgba(255, 255, 255, .15);
+}
+
+/* Subtle ambient canvas glow so pages never feel flat */
+body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(900px 460px at 88% -8%, color-mix(in srgb, var(--primary) 10%, transparent), transparent 62%),
+    radial-gradient(700px 420px at 14% 108%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 60%);
+  background-attachment: fixed;
+}
+
+/* Premium frosted topbar */
+.topbar {
+  background: color-mix(in srgb, var(--surface) 84%, transparent) !important;
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  border-bottom: 1px solid var(--line) !important;
+  box-shadow: 0 1px 0 rgba(15, 23, 42, .03);
+}
+.topbar .brand {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -.025em;
+}
+.topbar .search-trigger {
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: var(--text-xs);
+  color: var(--muted);
+  transition: all var(--fast) var(--ease);
+}
+.topbar .search-trigger:hover {
+  border-color: color-mix(in srgb, var(--primary) 50%, var(--line-strong));
+  color: var(--ink);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+/* High-contrast Executive Dark Sidebar (both light & dark themes) */
+@media (min-width: 861px) {
+  .workspace .menu {
+    background: linear-gradient(180deg, #0b1020 0%, #090d19 60%, #0c1328 100%) !important;
+    border-right: 1px solid rgba(255, 255, 255, .08) !important;
+    box-shadow: 4px 0 28px -12px rgba(2, 6, 23, .45);
+    color: #cbd5e1;
+  }
+  .workspace .menu .menu-section {
+    color: rgba(148, 163, 184, .62) !important;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    padding-left: 12px;
+  }
+  .workspace .menu button {
+    color: #cbd5e1 !important;
+    border-radius: 10px !important;
+    font-weight: 500;
+    position: relative;
+    transition: background var(--fast) var(--ease), color var(--fast) var(--ease), transform var(--fast) var(--ease);
+  }
+  .workspace .menu button svg {
+    color: #94a3b8;
+    transition: color var(--fast) var(--ease), transform var(--fast) var(--ease);
+  }
+  .workspace .menu button:hover {
+    background: rgba(255, 255, 255, .07) !important;
+    color: #ffffff !important;
+  }
+  .workspace .menu button:hover svg {
+    color: #ffffff;
+    transform: translateX(1px);
+  }
+  .workspace .menu button[aria-current="page"] {
+    background: linear-gradient(90deg, color-mix(in srgb, var(--primary) 26%, rgba(255,255,255,.06)) 0%, rgba(255,255,255,.04) 100%) !important;
+    color: #ffffff !important;
+    font-weight: 650;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1), 0 6px 18px -8px color-mix(in srgb, var(--primary) 75%, transparent);
+  }
+  .workspace .menu button[aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 7px;
+    bottom: 7px;
+    width: 3px;
+    border-radius: 0 4px 4px 0;
+    background: linear-gradient(180deg, var(--accent), var(--primary));
+    box-shadow: 0 0 10px var(--primary);
+  }
+  .workspace .menu button[aria-current="page"] svg {
+    color: color-mix(in srgb, var(--accent) 70%, #ffffff) !important;
+  }
+  .workspace .menu .menu-collapse {
+    border-top: 1px solid rgba(255, 255, 255, .08) !important;
+    color: #94a3b8 !important;
+  }
+}
+
+/* Crisp elevated cards & motion */
+@keyframes v6FadeUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.view-body > * {
+  animation: v6FadeUp 260ms var(--ease) both;
+}
+.card, .panel, .metric, .worker-card, .treasury-act {
+  border-radius: 14px !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: var(--elev-1);
+  transition: transform var(--fast) var(--ease), box-shadow var(--med) var(--ease), border-color var(--fast) var(--ease);
+}
+.card:hover, .metric:hover, .worker-card:hover, .treasury-act:hover {
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--line-strong)) !important;
+  box-shadow: var(--elev-2);
+}
+.metric:hover, .treasury-act:hover {
+  transform: translateY(-2px);
+}
+.card-head h2 {
+  font-family: var(--font-display);
+  letter-spacing: -.02em;
+}
+.card-icon {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 16%, transparent), color-mix(in srgb, var(--accent) 14%, transparent)) !important;
+  color: var(--primary) !important;
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+/* Tactile primary/magic buttons */
+.button.magic {
+  background: linear-gradient(135deg, var(--primary) 0%, color-mix(in srgb, var(--primary) 72%, var(--accent)) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, .18) !important;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .22) inset, 0 8px 20px -8px color-mix(in srgb, var(--primary) 85%, transparent) !important;
+  color: #ffffff !important;
+  font-weight: 650;
+}
+.button.magic:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .28) inset, 0 12px 26px -8px color-mix(in srgb, var(--primary) 95%, transparent) !important;
+}
+
+/* Executive Hero Banner on Home */
+.exec-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  padding: 26px 28px;
+  margin-bottom: 18px;
+  color: #f8fafc;
+  background:
+    radial-gradient(620px 260px at 92% 0%, color-mix(in srgb, var(--accent) 42%, transparent), transparent 64%),
+    radial-gradient(520px 300px at 12% 100%, color-mix(in srgb, var(--primary) 48%, transparent), transparent 62%),
+    linear-gradient(135deg, #0b1020 0%, #131c36 55%, #0f172a 100%);
+  border: 1px solid rgba(255, 255, 255, .12);
+  box-shadow: 0 22px 50px -24px rgba(2, 6, 23, .65), inset 0 1px 0 rgba(255, 255, 255, .14);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+}
+.exec-hero-copy { max-width: 560px; position: relative; z-index: 1; }
+.exec-hero-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .1);
+  border: 1px solid rgba(255, 255, 255, .14);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: #e2e8f0;
+  margin-bottom: 10px;
+}
+.exec-hero-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, .28);
+}
+.exec-hero h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.35rem, 1.1rem + 1vw, 1.85rem);
+  font-weight: 700;
+  letter-spacing: -.03em;
+  color: #ffffff;
+}
+.exec-hero p {
+  margin: 6px 0 0;
+  color: rgba(226, 232, 240, .82);
+  font-size: var(--text-sm);
+}
+.exec-hero-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  position: relative;
+  z-index: 1;
+}
+.exec-hero-stat {
+  min-width: 148px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .07);
+  border: 1px solid rgba(255, 255, 255, .12);
+  backdrop-filter: blur(12px);
+}
+.exec-hero-stat span {
+  display: block;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: rgba(203, 213, 225, .82);
+}
+.exec-hero-stat strong {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+}
+
+/* KPI Sparkline inside metric cards */
+.metric .kpi-spark {
+  margin-top: 10px;
+  width: 100%;
+  height: 28px;
+  display: block;
+  overflow: visible;
+}
+.metric .metric-value {
+  font-family: var(--font-display);
+  letter-spacing: -.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Metallic Virtual Business Bank Card in Owner Money */
+.bank-showcase {
+  display: grid;
+  grid-template-columns: minmax(290px, 370px) minmax(0, 1fr);
+  gap: 18px;
+  margin-bottom: 18px;
+  align-items: stretch;
+}
+@media (max-width: 860px) {
+  .bank-showcase { grid-template-columns: 1fr; }
+}
+.bank-card-visual {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  padding: 22px 24px;
+  color: #f8fafc;
+  background:
+    radial-gradient(280px 180px at 95% 5%, color-mix(in srgb, var(--accent) 45%, transparent), transparent 65%),
+    radial-gradient(260px 220px at 0% 100%, color-mix(in srgb, var(--primary) 55%, transparent), transparent 65%),
+    linear-gradient(145deg, #0b1120 0%, #16203a 52%, #090d19 100%);
+  border: 1px solid rgba(255, 255, 255, .15);
+  box-shadow: 0 24px 48px -20px rgba(2, 6, 23, .72), inset 0 1px 0 rgba(255, 255, 255, .2);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 205px;
+}
+.bank-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.bank-card-brand {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1rem;
+  letter-spacing: -.01em;
+}
+.bank-card-sub {
+  font-size: 11px;
+  color: rgba(203, 213, 225, .78);
+  margin-top: 2px;
+}
+.bank-chip {
+  width: 38px;
+  height: 28px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, #fde68a 0%, #d97706 50%, #fef3c7 100%);
+  border: 1px solid rgba(255, 255, 255, .35);
+  box-shadow: inset 0 0 0 1px rgba(120, 53, 15, .35);
+}
+.bank-card-bal {
+  margin: 16px 0 12px;
+}
+.bank-card-bal span {
+  display: block;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  color: rgba(203, 213, 225, .75);
+}
+.bank-card-bal strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1.85rem;
+  font-weight: 700;
+  letter-spacing: -.03em;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+.bank-card-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  font-size: 12px;
+  color: rgba(226, 232, 240, .86);
+}
+.bank-card-num {
+  font-family: var(--mono);
+  letter-spacing: .12em;
+  font-size: 13px;
+}
+.bank-info-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+/* Animated Security Score Ring (pure conic-gradient) */
+.sec-ring-wrap {
+  position: relative;
+  width: 108px;
+  height: 108px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: conic-gradient(var(--ring-color, #10b981) calc(var(--ring-pct, 0) * 1%), var(--line-strong) 0);
+  box-shadow: 0 8px 24px -10px color-mix(in srgb, var(--ring-color, #10b981) 55%, transparent);
+}
+.sec-ring-wrap::after {
+  content: "";
+  position: absolute;
+  inset: 10px;
+  border-radius: 50%;
+  background: var(--surface);
+}
+.sec-ring-val {
+  position: relative;
+  z-index: 1;
+  text-align: center;
+}
+.sec-ring-val strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1.55rem;
+  line-height: 1;
+  letter-spacing: -.03em;
+}
+.sec-ring-val span {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--muted);
+}
+
+/* Rich Worker Profile Cards with gradient cover strip */
+.worker-card {
+  position: relative;
+  overflow: hidden;
+  padding-top: 26px !important;
+}
+.worker-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6px;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  opacity: .85;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .view-body > * { animation: none; }
+  .card, .metric, .treasury-act, .button { transition: none; }
+}
+
+/* ==========================================================================
+   STRIPE / XERO WORKSPACE HUB SUB-TABS & ZERO-OVERFLOW TABLES
+   ========================================================================== */
+
+/* Balanced 3x2 Owner Money action grid (no orphan row) */
+.treasury-actions {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 12px !important;
+}
+@media (max-width: 900px) {
+  .treasury-actions { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+}
+@media (max-width: 560px) {
+  .treasury-actions { grid-template-columns: 1fr !important; }
+}
+
+/* Crisp Stripe-style workspace sub-tabs */
+.hub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 18px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  width: fit-content;
+  max-width: 100%;
+}
+.hub-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 var(--text-xs)/1.2 var(--font);
+  cursor: pointer;
+  transition: all var(--fast) var(--ease);
+}
+.hub-tab svg { width: 15px; height: 15px; opacity: .8; }
+.hub-tab:hover { color: var(--ink); background: var(--surface-3); }
+.hub-tab[aria-current="page"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .12), 0 0 0 1px var(--line-strong);
+}
+.hub-tab[aria-current="page"] svg { color: var(--primary); opacity: 1; }
+
+/* Zero-overflow responsive tables & compact inline actions */
+.table-card { overflow: hidden; }
+.table-wrap { overflow-x: auto; max-width: 100%; }
+.table-card table.table, #invoices-table { width: 100%; }
+#invoices-table td, #invoices-table th { padding: 11px 12px; }
+#invoices-table .row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+#invoices-table .row-actions .button.sm {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+#invoices-table .inv-desc {
+  display: block;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Tighter, cleaner desktop sidebar so all 8 hubs fit with zero scrolling */
+@media (min-width: 861px) {
+  .workspace .menu {
+    padding: 14px 10px 10px !important;
+  }
+  .workspace .menu-scroll {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 16px !important;
+    align-content: start !important;
+    flex: 1 1 auto;
+  }
+  .workspace .menu-group {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 2px !important;
+  }
+  .workspace .menu button {
+    min-height: 38px !important;
+    height: 38px !important;
+    padding: 0 12px !important;
+    font-size: 13.5px !important;
+  }
+}
+
+/* ==========================================================================
+   V7 LUXURY FINTECH VISUAL OVERHAUL — LUMINOUS TOPBAR, FLOATING RAIL, DEPTH
+   ========================================================================== */
+
+/* Signature 2px luminous gradient accent bar across the very top of the app */
+.topbar::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  z-index: 90;
+  background: linear-gradient(90deg, var(--primary) 0%, var(--accent) 50%, #a855f7 100%);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--primary) 70%, transparent);
+}
+
+.topbar {
+  height: 62px !important;
+  background: color-mix(in srgb, var(--surface-solid) 78%, transparent) !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--primary) 16%, var(--line)) !important;
+  box-shadow: 0 8px 32px -18px rgba(2, 6, 23, .38) !important;
+}
+
+.topbar .brand img {
+  border-radius: 9px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 35%, transparent), 0 4px 12px -4px color-mix(in srgb, var(--primary) 60%, transparent);
+}
+
+.topbar .search-trigger {
+  min-width: 240px;
+  height: 36px;
+  background: color-mix(in srgb, var(--surface-2) 90%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--line-strong)) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
+}
+
+/* Floating detached obsidian glass sidebar rail on desktop */
+@media (min-width: 861px) {
+  .workspace {
+    gap: 24px !important;
+    padding-top: 10px !important;
+  }
+  .workspace .menu {
+    border-radius: 18px !important;
+    margin-left: 8px;
+    top: 76px !important;
+    max-height: calc(100vh - 92px) !important;
+    background:
+      radial-gradient(240px 200px at 0% 0%, color-mix(in srgb, var(--primary) 22%, transparent), transparent 70%),
+      radial-gradient(220px 220px at 100% 100%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
+      linear-gradient(180deg, #0b1122 0%, #070b16 100%) !important;
+    border: 1px solid rgba(255, 255, 255, .1) !important;
+    box-shadow: 0 24px 48px -20px rgba(2, 6, 23, .65), inset 0 1px 0 rgba(255, 255, 255, .1) !important;
+  }
+}
+
+/* Bold editorial page titles & luminous eyebrow badges */
+.portal-head h1 {
+  font-family: var(--font-display) !important;
+  font-size: clamp(1.6rem, 1.35rem + .9vw, 2.15rem) !important;
+  font-weight: 750 !important;
+  letter-spacing: -.035em !important;
+  line-height: 1.1 !important;
+}
+.portal-head .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: color-mix(in srgb, var(--primary) 82%, var(--ink)) !important;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+  font-size: 10.5px !important;
+  font-weight: 700 !important;
+  letter-spacing: .09em !important;
+  margin-bottom: 6px !important;
+}
+
+/* Elevated glass cards with top specular highlight & subtle accent hover */
+.card, .metric, .treasury-act, .worker-card {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 96%, var(--primary) 2%) 0%, var(--surface) 100%) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), var(--elev-1) !important;
+}
+:root[data-theme="light"] .card,
+:root[data-theme="light"] .metric,
+:root[data-theme="light"] .treasury-act,
+:root[data-theme="light"] .worker-card {
+  background: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 10px 28px -14px rgba(15, 23, 42, .12) !important;
+}
+
+/* Richer hub tab bar with glowing active pill */
+.hub-tabs {
+  background: color-mix(in srgb, var(--surface-2) 85%, transparent) !important;
+  backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--primary) 16%, var(--line)) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06);
+}
+.hub-tab[aria-current="page"] {
+  background: linear-gradient(135deg, var(--primary) 0%, color-mix(in srgb, var(--primary) 72%, var(--accent)) 100%) !important;
+  color: #ffffff !important;
+  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--primary) 85%, transparent) !important;
+}
+.hub-tab[aria-current="page"] svg {
+  color: #ffffff !important;
+}
+
+/* Crisp table headers & subtle row hover polish */
+table.table thead th {
+  background: color-mix(in srgb, var(--surface-2) 92%, var(--primary) 4%) !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  letter-spacing: .07em !important;
+  text-transform: uppercase;
+}
+table.table tbody tr {
+  transition: background var(--fast) var(--ease);
+}
+table.table tbody tr:hover {
+  background: color-mix(in srgb, var(--primary) 6%, transparent) !important;
+}
