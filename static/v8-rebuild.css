@@ -733,3 +733,473 @@ table.table tbody tr:hover {
     animation: none !important;
   }
 }
+
+
+/* ==========================================================================
+   V9 MASTER FINTECH OS — 10-DEPARTMENT COLOUR SYSTEM + 4 APPEARANCE MODES
+   + AI BUSINESS COPILOT ORB/DRAWER + COMMAND CENTRE VISUALISATIONS
+   ========================================================================== */
+:root {
+  --dept-accounting: #2563eb;
+  --dept-revenue: #10b981;
+  --dept-ai: #7c3aed;
+  --dept-banking: #06b6d4;
+  --dept-expenses: #f59e0b;
+  --dept-crm: #d946ef;
+  --dept-payroll: #4f46e5;
+  --dept-inventory: #f97316;
+  --dept-bookings: #14b8a6;
+  --dept-risk: #e11d48;
+}
+
+/* 3rd Complete Appearance Mode: Futuristic Midnight */
+:root[data-theme="midnight"] {
+  --v8-bg: #050816;
+  --v8-surface: #0b1124;
+  --v8-surface-2: #111936;
+  --v8-surface-3: #182348;
+  --v8-ink: #f8fafc;
+  --v8-ink-2: #cbd5e1;
+  --v8-muted: #94a3b8;
+  --v8-faint: #64748b;
+  --v8-line: #1e2b4d;
+  --v8-line-strong: #2d4070;
+  --v8-brand: #38bdf8;
+  --v8-brand-ink: #030712;
+  --v8-accent: #22d3ee;
+  --v8-accent-soft: rgba(34, 211, 238, .15);
+  --v8-danger: #fb7185;
+  --v8-warn: #fbbf24;
+  --bg: var(--v8-bg) !important;
+  --paper: var(--v8-bg) !important;
+  --surface: var(--v8-surface) !important;
+  --surface-solid: var(--v8-surface) !important;
+  --surface-2: var(--v8-surface-2) !important;
+  --surface-3: var(--v8-surface-3) !important;
+  --ink: var(--v8-ink) !important;
+  --ink-2: var(--v8-ink-2) !important;
+  --muted: var(--v8-muted) !important;
+  --faint: var(--v8-faint) !important;
+  --line: var(--v8-line) !important;
+  --line-strong: var(--v8-line-strong) !important;
+  --primary: #38bdf8 !important;
+  --accent: #22d3ee !important;
+}
+:root[data-theme="midnight"] body {
+  background-image: radial-gradient(920px 380px at 18% -8%, rgba(37, 99, 235, .18), transparent 65%),
+                    radial-gradient(740px 320px at 88% -6%, rgba(124, 58, 237, .16), transparent 62%) !important;
+  background-attachment: fixed !important;
+}
+:root[data-theme="midnight"] .topbar {
+  background: rgba(11, 17, 36, .88) !important;
+  backdrop-filter: blur(16px) !important;
+}
+:root[data-theme="midnight"] .card,
+:root[data-theme="midnight"] .metric,
+:root[data-theme="midnight"] .panel {
+  box-shadow: 0 1px 0 rgba(56, 189, 248, .08) inset, 0 12px 32px rgba(2, 6, 23, .45) !important;
+}
+
+/* Custom Accent Palette Overrides */
+:root[data-palette="sapphire"] { --v8-accent: #2563eb; --v8-accent-soft: rgba(37, 99, 235, .14); }
+:root[data-palette="violet"]   { --v8-accent: #7c3aed; --v8-accent-soft: rgba(124, 58, 237, .14); }
+:root[data-palette="cyan"]     { --v8-accent: #06b6d4; --v8-accent-soft: rgba(6, 182, 212, .14); }
+:root[data-palette="amber"]    { --v8-accent: #d97706; --v8-accent-soft: rgba(217, 119, 6, .14); }
+:root[data-palette="emerald"]  { --v8-accent: #059669; --v8-accent-soft: rgba(5, 150, 105, .14); }
+:root[data-palette="indigo"]   { --v8-accent: #4f46e5; --v8-accent-soft: rgba(79, 70, 229, .14); }
+
+/* Department-coded Sidebar Navigation Icons & Active Indicators */
+.workspace .menu button[data-dept="accounting"] { --item-dept: var(--dept-accounting); }
+.workspace .menu button[data-dept="revenue"]    { --item-dept: var(--dept-revenue); }
+.workspace .menu button[data-dept="ai"]         { --item-dept: var(--dept-ai); }
+.workspace .menu button[data-dept="banking"]    { --item-dept: var(--dept-banking); }
+.workspace .menu button[data-dept="expenses"]   { --item-dept: var(--dept-expenses); }
+.workspace .menu button[data-dept="crm"]        { --item-dept: var(--dept-crm); }
+.workspace .menu button[data-dept="payroll"]    { --item-dept: var(--dept-payroll); }
+.workspace .menu button[data-dept="inventory"]  { --item-dept: var(--dept-inventory); }
+.workspace .menu button[data-dept="bookings"]   { --item-dept: var(--dept-bookings); }
+.workspace .menu button[data-dept="risk"]       { --item-dept: var(--dept-risk); }
+
+:root .workspace .menu button[data-dept] svg,
+:root:not([data-nav-layout="top"]) .workspace .menu button[data-dept] svg {
+  color: var(--item-dept) !important;
+  transition: transform 200ms cubic-bezier(.22, 1, .36, 1), color 180ms ease;
+}
+:root .workspace .menu button[data-dept]:hover svg {
+  transform: scale(1.12);
+}
+:root .workspace .menu button[data-dept][aria-current="page"],
+:root:not([data-nav-layout="top"]) .workspace .menu button[data-dept][aria-current="page"] {
+  background: color-mix(in srgb, var(--item-dept) 14%, var(--v8-surface)) !important;
+  color: var(--v8-ink) !important;
+  border-color: color-mix(in srgb, var(--item-dept) 42%, transparent) !important;
+  box-shadow: inset 3px 0 0 var(--item-dept) !important;
+}
+.topbar {
+  z-index: 105 !important;
+}
+main#app.shell.portal {
+  padding-bottom: 96px !important;
+}
+:root[data-nav-layout="top"] .workspace .menu button[data-dept][aria-current="page"] {
+  box-shadow: inset 0 -2px 0 var(--item-dept) !important;
+}
+
+/* 4-Mode Appearance Selector in Account Menu */
+.theme-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  padding: 6px 8px 10px;
+  border-bottom: 1px solid var(--v8-line);
+  margin-bottom: 6px;
+}
+.theme-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--v8-line);
+  background: var(--v8-surface-2);
+  color: var(--v8-ink-2);
+  font: 600 11.5px/1.1 var(--font);
+  cursor: pointer;
+  transition: all 160ms ease;
+}
+.theme-mode-btn:hover {
+  border-color: var(--v8-line-strong);
+  color: var(--v8-ink);
+}
+.theme-mode-btn[aria-pressed="true"] {
+  background: var(--v8-accent);
+  color: #ffffff;
+  border-color: var(--v8-accent);
+}
+:root[data-theme="midnight"] .theme-mode-btn[aria-pressed="true"] {
+  color: #030712;
+}
+
+/* Department-Tinted Clickable KPI Cards */
+.metric[data-dept] {
+  --card-dept: var(--v8-accent);
+  border-top: 2px solid color-mix(in srgb, var(--card-dept) 65%, transparent) !important;
+}
+.metric[data-dept="accounting"] { --card-dept: var(--dept-accounting); }
+.metric[data-dept="revenue"]    { --card-dept: var(--dept-revenue); }
+.metric[data-dept="ai"]         { --card-dept: var(--dept-ai); }
+.metric[data-dept="banking"]    { --card-dept: var(--dept-banking); }
+.metric[data-dept="expenses"]   { --card-dept: var(--dept-expenses); }
+.metric[data-dept="crm"]        { --card-dept: var(--dept-crm); }
+.metric[data-dept="payroll"]    { --card-dept: var(--dept-payroll); }
+.metric[data-dept="inventory"]  { --card-dept: var(--dept-inventory); }
+.metric[data-dept="bookings"]   { --card-dept: var(--dept-bookings); }
+.metric[data-dept="risk"]       { --card-dept: var(--dept-risk); }
+.metric[data-dept] .kpi-icon {
+  color: var(--card-dept) !important;
+  background: color-mix(in srgb, var(--card-dept) 14%, transparent) !important;
+  border-radius: 8px;
+  padding: 5px;
+  display: inline-flex;
+}
+.metric[data-dept]::after {
+  background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--card-dept) 18%, transparent), transparent 70%);
+}
+.metric[data-dept]:hover {
+  border-color: color-mix(in srgb, var(--card-dept) 55%, var(--v8-line-strong)) !important;
+}
+
+/* Command Centre Header Controls (FY Selector + Quick-Create Menu) */
+.cmd-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.cmd-fy-select {
+  height: 36px;
+  line-height: 34px;
+  padding: 0 28px 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--v8-line-strong);
+  background: var(--v8-surface-2);
+  color: var(--v8-ink);
+  font: 600 12.5px/34px var(--font);
+  cursor: pointer;
+}
+.quick-create-wrap {
+  position: relative;
+  display: inline-block;
+}
+.quick-create-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--v8-surface);
+  border: 1px solid var(--v8-line-strong);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, .24);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.quick-create-menu[hidden] { display: none !important; }
+.quick-create-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--v8-ink);
+  font: 600 13px/1.2 var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+.quick-create-menu button:hover {
+  background: var(--v8-surface-2);
+}
+
+/* Real Interactive Financial Visualisations */
+.viz-grid {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 16px;
+  margin: 18px 0;
+}
+@media (max-width: 960px) {
+  .viz-grid { grid-template-columns: 1fr; }
+}
+.viz-card {
+  background: var(--v8-surface);
+  border: 1px solid var(--v8-line);
+  border-radius: 14px;
+  padding: 18px 20px;
+}
+.viz-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.viz-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font: 600 11.5px/1 var(--font);
+  color: var(--v8-muted);
+}
+.viz-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  margin-right: 5px;
+}
+.viz-bars-svg {
+  width: 100%;
+  height: 185px;
+  display: block;
+}
+.viz-bar-rect {
+  transition: opacity 160ms ease, transform 220ms cubic-bezier(.22, 1, .36, 1);
+  transform-box: fill-box;
+  transform-origin: bottom;
+  cursor: pointer;
+}
+.viz-bar-rect:hover {
+  opacity: .84;
+}
+.viz-donut-wrap {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.viz-donut-ring {
+  width: 132px;
+  height: 132px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.viz-donut-hole {
+  width: 82px;
+  height: 82px;
+  border-radius: 50%;
+  background: var(--v8-surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.viz-donut-list {
+  flex: 1 1 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.viz-donut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+/* ==========================================================================
+   AI BUSINESS COPILOT — FLOATING VIOLET/BLUE ORB & SLIDE-OVER DRAWER
+   ========================================================================== */
+@keyframes copilotOrbGlow {
+  0%, 100% { box-shadow: 0 8px 26px rgba(124, 58, 237, .42), 0 0 0 0 rgba(37, 99, 235, .45); }
+  50%      { box-shadow: 0 10px 34px rgba(37, 99, 235, .52), 0 0 0 8px rgba(124, 58, 237, 0); }
+}
+.copilot-fab {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px 10px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(167, 139, 250, .45);
+  background: linear-gradient(135deg, #6d28d9 0%, #2563eb 100%);
+  color: #ffffff;
+  font: 700 13px/1 var(--font);
+  cursor: pointer;
+  animation: copilotOrbGlow 3.2s ease-in-out infinite;
+  transition: transform 200ms cubic-bezier(.22, 1, .36, 1);
+}
+.copilot-fab:hover {
+  transform: translateY(-2px) scale(1.03);
+}
+.copilot-fab-orb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 30%, #ffffff, #c4b5fd 42%, #38bdf8 100%);
+  box-shadow: 0 0 12px rgba(255, 255, 255, .65);
+  flex-shrink: 0;
+}
+.copilot-drawer {
+  position: fixed;
+  top: 64px;
+  right: 0;
+  bottom: 0;
+  width: min(440px, 100vw);
+  z-index: 95;
+  background: var(--v8-surface);
+  border-left: 1px solid var(--v8-line-strong);
+  box-shadow: -16px 0 48px rgba(0, 0, 0, .28);
+  display: flex;
+  flex-direction: column;
+  transform: translateX(0);
+  transition: transform 240ms cubic-bezier(.22, 1, .36, 1);
+}
+.copilot-drawer[hidden] {
+  display: none !important;
+}
+.copilot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  background: linear-gradient(135deg, rgba(124, 58, 237, .14), rgba(37, 99, 235, .10));
+  border-bottom: 1px solid var(--v8-line);
+}
+.copilot-head-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.copilot-messages {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.copilot-msg {
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  max-width: 94%;
+}
+.copilot-msg.user {
+  align-self: flex-end;
+  background: linear-gradient(135deg, #6d28d9, #2563eb);
+  color: #ffffff;
+}
+.copilot-msg.ai {
+  align-self: flex-start;
+  background: var(--v8-surface-2);
+  border: 1px solid var(--v8-line);
+  color: var(--v8-ink);
+}
+.copilot-citations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.copilot-cite {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dept-ai) 12%, var(--v8-surface));
+  border: 1px solid color-mix(in srgb, var(--dept-ai) 30%, transparent);
+  font: 600 11px/1.2 var(--mono);
+  color: var(--v8-ink);
+}
+.copilot-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--v8-line);
+  background: var(--v8-surface-2);
+}
+.copilot-chip {
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--v8-line-strong);
+  background: var(--v8-surface);
+  color: var(--v8-ink-2);
+  font: 600 11.5px/1.1 var(--font);
+  cursor: pointer;
+}
+.copilot-chip:hover {
+  border-color: var(--dept-ai);
+  color: var(--v8-ink);
+}
+.copilot-form {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--v8-line);
+  background: var(--v8-surface);
+}
+.copilot-form input {
+  flex: 1 1 auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .copilot-fab { animation: none !important; }
+}

@@ -105,6 +105,7 @@ def create_bill(conn, payload: dict, actor_id: int) -> dict:
         date.fromisoformat(due_d)
     except ValueError as exc:
         raise PortalError(400, "Invalid bill date.") from exc
+    enforce_lock_date(conn, issue_d)
     bid = conn.execute(
         "INSERT INTO supplier_bills(supplier_name, bill_number, account_code, issue_date, due_date, "
         "amount_cents, tax_cents, status, note, created_by, created_at) VALUES(?,?,?,?,?,?,?,'unpaid',?,?,?)",
@@ -431,6 +432,7 @@ def create_journal(conn, payload: dict, actor_id: int) -> dict:
         date.fromisoformat(entry_date)
     except ValueError as exc:
         raise PortalError(400, "Invalid journal date.") from exc
+    enforce_lock_date(conn, entry_date)
     memo = (payload.get("memo") or "").strip()[:240]
     if not memo:
         raise PortalError(400, "Journal memo is required.")
@@ -941,3 +943,230 @@ def statements_html(conn, *, today_d: date, brand: dict, tax_cfg: dict, currency
     <tr><td>Accounts Payable (Supplier Bills)</td><td class="num">{fmt(ap['current'])}</td><td class="num">{fmt(ap['d1_30'])}</td><td class="num">{fmt(ap['d31_60'])}</td><td class="num">{fmt(ap['d60_plus'])}</td><td class="num">{fmt(ap['total'])}</td></tr>
   </tbody></table>
 </article></body></html>"""
+
+
+
+# ---------- Accounting Lock Date, Fixed Assets, Purchase Orders, Automation Centre ----------
+
+def get_lock_date(conn) -> str:
+    row = conn.execute("SELECT value FROM portal_settings WHERE key='accounting_lock_date'").fetchone()
+    return (row["value"] or "").strip() if row else ""
+
+
+def set_lock_date(conn, lock_date: str, actor_id: int) -> dict:
+    clean = (lock_date or "").strip()
+    conn.execute(
+        "INSERT INTO portal_settings(key, value) VALUES('accounting_lock_date', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (clean,),
+    )
+    audit(conn, actor_id, "accounting_lock_date", "settings", 0, clean or "unlocked")
+    return {"lock_date": clean}
+
+
+def enforce_lock_date(conn, entry_date: str) -> None:
+    ld = get_lock_date(conn)
+    if ld and entry_date and entry_date <= ld:
+        raise PortalError(
+            400,
+            f"Accounting period is locked on or before {ld}. Change the lock date in Accounting Controls to post entries dated {entry_date}.",
+        )
+
+
+def list_fixed_assets(conn) -> list[dict]:
+    rows = conn.execute("SELECT * FROM fixed_assets ORDER BY purchase_date DESC, id DESC").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        depreciable = max(0, int(d["cost_cents"]) - int(d["salvage_cents"]))
+        monthly = depreciable // max(1, int(d["useful_life_months"]))
+        nbv = max(int(d["salvage_cents"]), int(d["cost_cents"]) - int(d["accumulated_depreciation_cents"]))
+        d["monthly_depreciation_cents"] = monthly
+        d["net_book_value_cents"] = nbv
+        out.append(d)
+    return out
+
+
+def create_fixed_asset(conn, data: dict, actor_id: int) -> dict:
+    enforce_lock_date(conn, data["purchase_date"])
+    cnt = int(conn.execute("SELECT COUNT(*) AS c FROM fixed_assets").fetchone()["c"] or 0)
+    code = (data.get("asset_code") or f"FA-{cnt + 1:04d}").upper()
+    if int(data.get("salvage_cents") or 0) > int(data["cost_cents"]):
+        raise PortalError(400, "Salvage value cannot exceed asset cost.")
+    cur = conn.execute(
+        "INSERT INTO fixed_assets(asset_code, name, category, purchase_date, cost_cents, salvage_cents, useful_life_months, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            code,
+            data["name"],
+            data.get("category") or "Equipment",
+            data["purchase_date"],
+            int(data["cost_cents"]),
+            int(data.get("salvage_cents") or 0),
+            int(data.get("useful_life_months") or 36),
+            actor_id,
+            now_iso(),
+        ),
+    )
+    aid = cur.lastrowid
+    audit(conn, actor_id, "fixed_asset_create", "fixed_asset", aid, f"{code} {data['name']}")
+    return next(a for a in list_fixed_assets(conn) if a["id"] == aid)
+
+
+def post_asset_depreciation(conn, asset_id: int, today_d: date, actor_id: int) -> dict:
+    enforce_lock_date(conn, today_d.isoformat())
+    row = conn.execute("SELECT * FROM fixed_assets WHERE id=?", (asset_id,)).fetchone()
+    if not row:
+        raise PortalError(404, "Fixed asset not found.")
+    a = dict(row)
+    depreciable = max(0, int(a["cost_cents"]) - int(a["salvage_cents"]))
+    remaining = max(0, depreciable - int(a["accumulated_depreciation_cents"]))
+    if remaining <= 0:
+        raise PortalError(400, "Asset is already fully depreciated.")
+    monthly = max(1, depreciable // max(1, int(a["useful_life_months"])))
+    dep_amt = min(monthly, remaining)
+    new_accum = int(a["accumulated_depreciation_cents"]) + dep_amt
+    new_status = "fully_depreciated" if new_accum >= depreciable else "active"
+    # Post balanced double-entry journal
+    jcur = conn.execute(
+        "INSERT INTO journal_entries(entry_date, reference, memo, created_by, created_at) VALUES(?,?,?,?,?)",
+        (today_d.isoformat(), f"DEP-{a['asset_code']}", f"Monthly straight-line depreciation: {a['name']}", actor_id, now_iso()),
+    )
+    jid = jcur.lastrowid
+    conn.execute(
+        "INSERT INTO journal_lines(entry_id, account_code, debit_cents, credit_cents, description) VALUES(?,?,?,?,?)",
+        (jid, "6600", dep_amt, 0, f"Depreciation Expense ({a['asset_code']})"),
+    )
+    conn.execute(
+        "INSERT INTO journal_lines(entry_id, account_code, debit_cents, credit_cents, description) VALUES(?,?,?,?,?)",
+        (jid, "1590", 0, dep_amt, f"Accumulated Depreciation ({a['asset_code']})"),
+    )
+    conn.execute(
+        "UPDATE fixed_assets SET accumulated_depreciation_cents=?, last_depreciated_on=?, status=? WHERE id=?",
+        (new_accum, today_d.isoformat(), new_status, asset_id),
+    )
+    audit(conn, actor_id, "fixed_asset_depreciate", "fixed_asset", asset_id, f"{dep_amt}c journal#{jid}")
+    return {"asset": next(x for x in list_fixed_assets(conn) if x["id"] == asset_id), "journal_id": jid, "depreciated_cents": dep_amt}
+
+
+def list_purchase_orders(conn) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT * FROM purchase_orders ORDER BY issue_date DESC, id DESC").fetchall()]
+
+
+def create_purchase_order(conn, data: dict, actor_id: int) -> dict:
+    cnt = int(conn.execute("SELECT COUNT(*) AS c FROM purchase_orders").fetchone()["c"] or 0)
+    po_num = (data.get("po_number") or f"PO-{cnt + 1:04d}").upper()
+    cur = conn.execute(
+        "INSERT INTO purchase_orders(po_number, supplier, issue_date, expected_date, amount_cents, notes, status, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            po_num,
+            data["supplier"],
+            data["issue_date"],
+            data.get("expected_date") or "",
+            int(data["amount_cents"]),
+            data.get("notes") or "",
+            "sent",
+            actor_id,
+            now_iso(),
+        ),
+    )
+    pid = cur.lastrowid
+    audit(conn, actor_id, "purchase_order_create", "purchase_order", pid, f"{po_num} {data['supplier']}")
+    return dict(conn.execute("SELECT * FROM purchase_orders WHERE id=?", (pid,)).fetchone())
+
+
+def convert_po_to_bill(conn, po_id: int, today_d: date, actor_id: int) -> dict:
+    enforce_lock_date(conn, today_d.isoformat())
+    row = conn.execute("SELECT * FROM purchase_orders WHERE id=?", (po_id,)).fetchone()
+    if not row:
+        raise PortalError(404, "Purchase order not found.")
+    po = dict(row)
+    if po["status"] == "billed" and po["bill_id"]:
+        raise PortalError(400, "Purchase order has already been converted to a supplier bill.")
+    due_d = po["expected_date"] or (today_d + timedelta(days=14)).isoformat()
+    bcur = conn.execute(
+        "INSERT INTO supplier_bills(supplier_name, bill_number, account_code, issue_date, due_date, amount_cents, status, note, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (
+            po["supplier"],
+            f"BILL-{po['po_number']}",
+            "6900",
+            today_d.isoformat(),
+            due_d,
+            int(po["amount_cents"]),
+            "unpaid",
+            po["notes"] or f"Converted from {po['po_number']}",
+            actor_id,
+            now_iso(),
+        ),
+    )
+    bid = bcur.lastrowid
+    conn.execute("UPDATE purchase_orders SET status='billed', bill_id=? WHERE id=?", (bid, po_id))
+    audit(conn, actor_id, "po_convert_to_bill", "purchase_order", po_id, f"bill#{bid}")
+    return {"purchase_order": dict(conn.execute("SELECT * FROM purchase_orders WHERE id=?", (po_id,)).fetchone()), "bill_id": bid}
+
+
+DEFAULT_AUTOMATIONS = [
+    ("overdue_invoice_scan", "Overdue Invoice Watchdog", "Scans open receivables past due date and flags accounts ready for reminders.", "daily", "flag_overdue"),
+    ("low_stock_alert", "Low-Stock Inventory Alert", "Detects inventory SKUs at or below reorder threshold.", "daily", "flag_low_stock"),
+    ("recurring_invoice_check", "Recurring Billing Check", "Checks active recurring invoice templates due for generation.", "weekly", "check_recurring"),
+    ("tax_vault_check", "Auto Tax Vault Calculation", "Calculates recommended tax reserve based on collected revenue & configured rate.", "weekly", "calc_tax_vault"),
+]
+
+
+def ensure_default_automations(conn) -> None:
+    ts = now_iso()
+    for key, title, desc, trig, act in DEFAULT_AUTOMATIONS:
+        conn.execute(
+            "INSERT INTO automation_rules(rule_key, title, description, trigger_type, action_type, enabled, updated_at) "
+            "VALUES(?,?,?,?,?,1,?) ON CONFLICT(rule_key) DO NOTHING",
+            (key, title, desc, trig, act, ts),
+        )
+
+
+def list_automations(conn) -> list[dict]:
+    ensure_default_automations(conn)
+    return [dict(r) for r in conn.execute("SELECT * FROM automation_rules ORDER BY id ASC").fetchall()]
+
+
+def toggle_automation(conn, rule_id: int, enabled: bool, actor_id: int) -> dict:
+    ensure_default_automations(conn)
+    row = conn.execute("SELECT * FROM automation_rules WHERE id=?", (rule_id,)).fetchone()
+    if not row:
+        raise PortalError(404, "Automation rule not found.")
+    conn.execute("UPDATE automation_rules SET enabled=?, updated_at=? WHERE id=?", (1 if enabled else 0, now_iso(), rule_id))
+    audit(conn, actor_id, "automation_toggle", "automation_rule", rule_id, "on" if enabled else "off")
+    return dict(conn.execute("SELECT * FROM automation_rules WHERE id=?", (rule_id,)).fetchone())
+
+
+def run_automation_now(conn, rule_id: int, today_d: date, actor_id: int) -> dict:
+    ensure_default_automations(conn)
+    row = conn.execute("SELECT * FROM automation_rules WHERE id=?", (rule_id,)).fetchone()
+    if not row:
+        raise PortalError(404, "Automation rule not found.")
+    r = dict(row)
+    key = r["rule_key"]
+    if key == "overdue_invoice_scan":
+        cnt = int(conn.execute(
+            "SELECT COUNT(*) AS c FROM invoices WHERE voided_at IS NULL AND status IN ('open','sent','overdue') AND due_date < ?",
+            (today_d.isoformat(),),
+        ).fetchone()["c"] or 0)
+        summary = f"Found {cnt} overdue invoice(s) as of {today_d.isoformat()}."
+    elif key == "low_stock_alert":
+        cnt = int(conn.execute(
+            "SELECT COUNT(*) AS c FROM inventory_items WHERE active=1 AND qty_on_hand <= reorder_level"
+        ).fetchone()["c"] or 0)
+        summary = f"Found {cnt} inventory item(s) at or below reorder level."
+    elif key == "recurring_invoice_check":
+        cnt = int(conn.execute("SELECT COUNT(*) AS c FROM recurring_invoices WHERE active=1").fetchone()["c"] or 0)
+        summary = f"Checked {cnt} active recurring invoice schedule(s)."
+    else:
+        rev = int(conn.execute("SELECT COALESCE(SUM(amount_cents),0) AS s FROM invoices WHERE voided_at IS NULL AND status='paid'").fetchone()["s"] or 0)
+        summary = f"Reviewed ${rev/100:,.2f} in paid revenue for tax vault allocation."
+    conn.execute(
+        "UPDATE automation_rules SET last_run_at=?, run_count=run_count+1, updated_at=? WHERE id=?",
+        (now_iso(), now_iso(), rule_id),
+    )
+    audit(conn, actor_id, "automation_run", "automation_rule", rule_id, summary)
+    return {"rule": dict(conn.execute("SELECT * FROM automation_rules WHERE id=?", (rule_id,)).fetchone()), "summary": summary}
