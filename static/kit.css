@@ -3081,3 +3081,93 @@ body {
   .view-body > * { animation: none; }
   .card, .metric, .treasury-act, .button { transition: none; }
 }
+
+/* ==========================================================================
+   STRIPE / XERO WORKSPACE HUB SUB-TABS & ZERO-OVERFLOW TABLES
+   ========================================================================== */
+
+/* Balanced 3x2 Owner Money action grid (no orphan row) */
+.treasury-actions {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 12px !important;
+}
+@media (max-width: 900px) {
+  .treasury-actions { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+}
+@media (max-width: 560px) {
+  .treasury-actions { grid-template-columns: 1fr !important; }
+}
+
+/* Crisp Stripe-style workspace sub-tabs */
+.hub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 18px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  width: fit-content;
+  max-width: 100%;
+}
+.hub-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 var(--text-xs)/1.2 var(--font);
+  cursor: pointer;
+  transition: all var(--fast) var(--ease);
+}
+.hub-tab svg { width: 15px; height: 15px; opacity: .8; }
+.hub-tab:hover { color: var(--ink); background: var(--surface-3); }
+.hub-tab[aria-current="page"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .12), 0 0 0 1px var(--line-strong);
+}
+.hub-tab[aria-current="page"] svg { color: var(--primary); opacity: 1; }
+
+/* Zero-overflow responsive tables & compact inline actions */
+.table-card { overflow: hidden; }
+.table-wrap { overflow-x: auto; max-width: 100%; }
+#invoices-table td, #invoices-table th { padding: 11px 12px; }
+#invoices-table .row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+#invoices-table .row-actions .button.sm {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+#invoices-table .inv-desc {
+  display: block;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Tighter, cleaner desktop sidebar so all 8 hubs fit with zero scrolling */
+@media (min-width: 861px) {
+  .workspace .menu {
+    padding: 14px 10px 10px !important;
+  }
+  .workspace .menu-scroll {
+    gap: 14px !important;
+  }
+  .workspace .menu button {
+    min-height: 38px !important;
+    padding: 0 12px !important;
+    font-size: 13.5px !important;
+  }
+}
