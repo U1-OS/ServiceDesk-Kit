@@ -62,6 +62,35 @@
     <ul class="palette-list" id="palette-list" role="listbox"></ul>
     <div class="palette-foot" id="palette-foot"></div>
   </dialog>
+  <button type="button" class="copilot-fab" id="copilot-fab" hidden aria-label="Open AI Business Copilot">
+    <span class="copilot-fab-orb" aria-hidden="true"></span>
+    <span>AI Copilot</span>
+  </button>
+  <aside class="copilot-drawer" id="copilot-drawer" hidden aria-label="AI Business Copilot">
+    <div class="copilot-head">
+      <div class="copilot-head-title">
+        <span class="copilot-fab-orb" aria-hidden="true"></span>
+        <div>
+          <strong style="display:block;font-size:14px">AI Business Copilot</strong>
+          <span class="muted" style="font-size:11.5px">Grounded in your live ledger · Approval required to post</span>
+        </div>
+      </div>
+      <button type="button" class="icon-button" id="copilot-close" aria-label="Close AI Copilot">✕</button>
+    </div>
+    <div class="copilot-messages" id="copilot-messages"></div>
+    <div class="copilot-chips" id="copilot-chips">
+      <button type="button" class="copilot-chip" data-copilot-q="How much profit did I make this month?">Monthly profit</button>
+      <button type="button" class="copilot-chip" data-copilot-q="Find all overdue invoices">Overdue invoices</button>
+      <button type="button" class="copilot-chip" data-copilot-q="Compare this month's expenses with last month">Compare expenses</button>
+      <button type="button" class="copilot-chip" data-copilot-q="Forecast my 30-day cash flow">Cash flow forecast</button>
+      <button type="button" class="copilot-chip" data-copilot-q="Explain my GST and tax liabilities">Tax estimate</button>
+      <button type="button" class="copilot-chip" data-copilot-q="Prepare an invoice for $250">Draft invoice</button>
+    </div>
+    <form class="copilot-form" id="copilot-form">
+      <input class="input" id="copilot-input" type="text" placeholder="Ask about profit, overdue invoices, expenses, cash flow..." autocomplete="off" required>
+      <button class="button primary" type="submit">Ask</button>
+    </form>
+  </aside>
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>

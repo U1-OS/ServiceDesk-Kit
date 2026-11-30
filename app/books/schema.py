@@ -280,6 +280,46 @@ CREATE TABLE IF NOT EXISTS business_entities (
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS fixed_assets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  asset_code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'Equipment',
+  purchase_date TEXT NOT NULL,
+  cost_cents INTEGER NOT NULL CHECK (cost_cents > 0),
+  salvage_cents INTEGER NOT NULL DEFAULT 0 CHECK (salvage_cents >= 0),
+  useful_life_months INTEGER NOT NULL DEFAULT 36 CHECK (useful_life_months > 0),
+  accumulated_depreciation_cents INTEGER NOT NULL DEFAULT 0 CHECK (accumulated_depreciation_cents >= 0),
+  last_depreciated_on TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disposed','fully_depreciated')),
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS purchase_orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  po_number TEXT NOT NULL UNIQUE,
+  supplier TEXT NOT NULL,
+  issue_date TEXT NOT NULL,
+  expected_date TEXT NOT NULL DEFAULT '',
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'sent' CHECK (status IN ('draft','sent','received','billed','cancelled')),
+  bill_id INTEGER REFERENCES supplier_bills(id),
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS automation_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule_key TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  trigger_type TEXT NOT NULL DEFAULT 'schedule',
+  action_type TEXT NOT NULL DEFAULT 'notify',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_at TEXT NOT NULL DEFAULT '',
+  run_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
 """
 
 
