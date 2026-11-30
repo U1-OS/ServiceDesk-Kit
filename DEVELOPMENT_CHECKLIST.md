@@ -22,15 +22,19 @@ This checklist tracks live implementation status against the Business Operating 
 
 ## 4. Core Accounting Engine
 - [x] Double-entry bookkeeping, Chart of Accounts, General Ledger & Manual Journals (`app/books/accounting.py`)
+- [x] Cash vs. Accrual accounting basis toggle on Command Centre & analytics + 1-click CSV chart export (`GET /api/analytics/export.csv`)
+- [x] Drag-and-drop Command Centre dashboard widgets with persistent layout order & Reset Layout
 - [x] Accounts Receivable (Invoices, Quick Charge POS, Recurring Invoices, Credit Notes/Refunds, Batch Overdue Reminders)
 - [x] Accounts Payable (Supplier Bills, Smart Bill/Receipt Auto-Scan, 1-click Pay from Bank, AU 120-char ABA Batch Payment File Export)
-- [x] Quotes & Estimates with 1-click Convert to Invoice (`business_quotes`)
+- [x] Quotes & Estimates with interactive Digital Signature Pad (`POST /api/accounting/quotes/{id}/sign`) & 1-click Convert to Invoice (`business_quotes`)
 - [x] Multi-Location / Multi-Entity Switcher (`business_entities`)
 - [x] Profit & Loss, Balance Sheet, AR/AP Ageing, 30-day Cash Flow Forecast, Trial Balance CSV
 - [x] Inventory & Stock tracking + Projects Profitability + Auto Tax Vault
 - [x] Smart Bank Auto-Rules & Stripe/Square Payout Fee Splitter
 - [x] Fixed Assets Register & Straight-Line Depreciation (`fixed_assets` + 1-click balanced depreciation journal `DR 6600 / CR 1590`)
-- [x] Locked Accounting Periods / Lock Date (`accounting_lock_date` enforced on journals, supplier bills, fixed assets, depreciation, and PO conversions)
+- [x] Locked Accounting Periods / Lock Date (`accounting_lock_date`) + Financial Year-End Closing Wizard (`POST /api/accounting/year-end-close`)
+- [x] External Accountant Read-Only Access (`accountant_access` + revocable read-only `/api/accounting/accountant-pack?token=...`)
+- [x] Customer Loyalty & Points Program (`loyalty_ledger` + award/redeem with overdraft protection)
 - [x] Purchase Orders (`purchase_orders` + 1-click Convert PO to Supplier Bill)
 - [x] Smart Automation Centre (`automation_rules` with configurable toggles, schedules, manual `Run Now`, and run history)
 

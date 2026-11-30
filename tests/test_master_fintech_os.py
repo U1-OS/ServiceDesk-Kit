@@ -138,3 +138,63 @@ def test_fixed_assets_lock_date_purchase_orders_and_automations(make_client):
     ran = client.post(f"/api/accounting/automations/{rule_id}/run")
     assert ran.status_code == 200
     assert ran.json()["rule"]["run_count"] == 1
+
+
+def test_v10_cash_accrual_csv_yearend_accountant_loyalty_and_signature(make_client):
+    client = make_client()
+    world = build_world(client)
+    as_owner(client, world)
+
+    # 1. Cash vs Accrual analytics & CSV export
+    cash_r = client.get("/api/analytics/overview?basis=cash")
+    acc_r = client.get("/api/analytics/overview?basis=accrual")
+    assert cash_r.status_code == 200 and cash_r.json()["basis"] == "cash"
+    assert acc_r.status_code == 200 and acc_r.json()["basis"] == "accrual"
+    csv_r = client.get("/api/analytics/export.csv?basis=accrual")
+    assert csv_r.status_code == 200
+    assert "Month,Basis,Revenue,Expenses,Net Profit" in csv_r.text
+
+    # 2. Financial Year-End Closing Wizard
+    ye = client.post("/api/accounting/year-end-close", json={"close_date": "2026-06-30", "fy_label": "FY 2025-26"})
+    assert ye.status_code == 200, ye.text
+    assert ye.json()["lock_date"] == "2026-06-30"
+    # Unlock so subsequent tests can post freely
+    assert client.put("/api/accounting/lock-date", json={"lock_date": ""}).status_code == 200
+
+    # 3. External Accountant Read-Only Access (grant -> read pack -> revoke -> 403)
+    inv = client.post(
+        "/api/accounting/accountant-access",
+        json={"accountant_name": "Jane CPA", "firm_name": "Harbour Tax", "email": "jane@harbourtax.test", "expires_days": 14},
+    )
+    assert inv.status_code == 201, inv.text
+    token = inv.json()["access_token"]
+    access_id = inv.json()["id"]
+    pack = client.get(f"/api/accounting/accountant-pack?token={token}")
+    assert pack.status_code == 200, pack.text
+    assert pack.json()["read_only"] is True
+    assert pack.json()["accountant"]["email"] == "jane@harbourtax.test"
+    rev = client.delete(f"/api/accounting/accountant-access/{access_id}")
+    assert rev.status_code == 200
+    assert client.get(f"/api/accounting/accountant-pack?token={token}").status_code == 403
+
+    # 4. Customer Loyalty & Points Program
+    adv = client.get("/api/accounting/advanced").json()
+    fam_id = adv["loyalty"]["balances"][0]["family_id"]
+    aw = client.post("/api/loyalty/award", json={"family_id": fam_id, "points_delta": 150, "reason": "Welcome bonus"})
+    assert aw.status_code == 201 and aw.json()["new_balance"] == 150
+    red = client.post("/api/loyalty/award", json={"family_id": fam_id, "points_delta": -50, "reason": "Booking discount"})
+    assert red.status_code == 201 and red.json()["new_balance"] == 100
+    over = client.post("/api/loyalty/award", json={"family_id": fam_id, "points_delta": -200, "reason": "Too much"})
+    assert over.status_code == 400
+
+    # 5. Digital Signature Pad on Quotes
+    q = client.post(
+        "/api/accounting/quotes",
+        json={"family_id": fam_id, "title": "Term 3 Package", "description": "10 sessions", "amount_cents": 32000, "valid_until": "2026-12-31"},
+    )
+    assert q.status_code == 201, q.text
+    qid = q.json()["id"]
+    fake_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    sig = client.post(f"/api/accounting/quotes/{qid}/sign", json={"signer_name": "Alex Client", "signature_data": fake_png})
+    assert sig.status_code == 200, sig.text
+    assert sig.json()["status"] == "accepted"

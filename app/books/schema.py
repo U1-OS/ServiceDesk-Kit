@@ -320,6 +320,35 @@ CREATE TABLE IF NOT EXISTS automation_rules (
   run_count INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS accountant_access (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  accountant_name TEXT NOT NULL,
+  firm_name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_prefix TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+  expires_at TEXT NOT NULL,
+  last_accessed_at TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS loyalty_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  family_id INTEGER NOT NULL REFERENCES users(id),
+  points_delta INTEGER NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS quote_signatures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  quote_id INTEGER NOT NULL UNIQUE REFERENCES business_quotes(id) ON DELETE CASCADE,
+  signer_name TEXT NOT NULL,
+  signature_data TEXT NOT NULL,
+  signed_at TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id)
+);
 """
 
 
