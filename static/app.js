@@ -2600,10 +2600,10 @@ async function accountingView() {
   const acctTab = state.acctTab || "overview";
   const acctTabsBar = `<div class="acct-subtabs" role="tablist">
     <button type="button" class="chip" data-acct-tab="overview" aria-pressed="${acctTab === "overview"}">${esc(t("acct.ageingTitle"))}</button>
-    <button type="button" class="chip" data-acct-tab="bills" aria-pressed="${acctTab === "bills"}">${esc(t("acct.billsTitle"))} &amp; ${esc(t("acct.quotesTitle"))}</button>
-    <button type="button" class="chip" data-acct-tab="automation" aria-pressed="${acctTab === "automation"}">${esc(t("acct.bankRulesTitle"))} &amp; ${esc(t("acct.recurringTitle"))}</button>
-    <button type="button" class="chip" data-acct-tab="ops" aria-pressed="${acctTab === "ops"}">${esc(t("acct.inventoryTitle"))} &amp; ${esc(t("acct.projectsTitle"))}</button>
-    <button type="button" class="chip" data-acct-tab="ledger" aria-pressed="${acctTab === "ledger"}">${esc(t("acct.journalsTitle"))} &amp; ${esc(t("acct.coaTitle"))}</button>
+    <button type="button" class="chip" data-acct-tab="bills" aria-pressed="${acctTab === "bills"}">Bills &amp; Quotes</button>
+    <button type="button" class="chip" data-acct-tab="automation" aria-pressed="${acctTab === "automation"}">Bank Rules &amp; Recurring</button>
+    <button type="button" class="chip" data-acct-tab="ops" aria-pressed="${acctTab === "ops"}">Inventory &amp; Projects</button>
+    <button type="button" class="chip" data-acct-tab="ledger" aria-pressed="${acctTab === "ledger"}">Journals &amp; COA</button>
   </div>`;
 
   const universalSearchBar = `<section class="card acct-search-card">
@@ -3410,6 +3410,29 @@ async function signOut() {
 }
 document.querySelector("#sign-out").addEventListener("click", () => { closeAccount(); signOut(); });
 document.querySelector("#account-theme").addEventListener("click", () => setTheme(isLight() ? "dark" : "light"));
+const navLayoutBtn = document.querySelector("#nav-layout-toggle");
+const paintNavLayoutBtn = () => {
+  if (!navLayoutBtn) return;
+  const mode = document.documentElement.dataset.navLayout === "top" ? "top" : "left";
+  navLayoutBtn.innerHTML = icon("panel");
+  navLayoutBtn.title = mode === "top" ? "Switch to left sidebar" : "Switch to top menu bar";
+};
+paintNavLayoutBtn();
+navLayoutBtn?.addEventListener("click", () => {
+  const next = document.documentElement.dataset.navLayout === "top" ? "left" : "top";
+  document.documentElement.dataset.navLayout = next;
+  try { localStorage.setItem("kit-nav-layout", next); } catch (_) {}
+  paintNavLayoutBtn();
+  playSound("tap");
+  toast(next === "top" ? "Switched to top menu bar." : "Switched to left sidebar.", "good");
+});
+document.addEventListener("pointermove", (e) => {
+  const card = e.target?.closest?.(".metric, .treasury-act");
+  if (!card) return;
+  const r = card.getBoundingClientRect();
+  card.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
+  card.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
+}, {passive: true});
 document.querySelector("#account-button").addEventListener("click", (event) => {
   const menu = document.querySelector("#account-menu");
   const open = menu.hidden;
