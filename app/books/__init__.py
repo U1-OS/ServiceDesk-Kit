@@ -249,6 +249,40 @@ class ProjectIn(Strict):
     cost_cents: int = Field(default=0, ge=0, le=500_000_000)
 
 
+class BankRuleIn(Strict):
+    match_text: str = Field(min_length=1, max_length=120)
+    account_code: str = Field(default="6900", max_length=16)
+    category: str = Field(default="general", max_length=40)
+    tax_default: str = Field(default="Taxable", max_length=32)
+
+
+class FeeSplitIn(Strict):
+    provider: str = Field(default="Stripe", max_length=40)
+    gross_cents: int = Field(gt=0, le=500_000_000)
+    net_cents: int = Field(gt=0, le=500_000_000)
+    entry_date: str = Field(default="", pattern=OPT_DAY)
+    reference: str = Field(default="", max_length=60)
+
+
+class BillScanIn(Strict):
+    raw_text: str = Field(min_length=1, max_length=20_000)
+
+
+class QuoteIn(Strict):
+    family_id: int
+    title: str = Field(min_length=1, max_length=140)
+    description: str = Field(default="", max_length=500)
+    amount_cents: int = Field(gt=0, le=500_000_000)
+    valid_until: str = Field(default="", pattern=OPT_DAY)
+
+
+class EntityIn(Strict):
+    name: str = Field(min_length=1, max_length=120)
+    tax_number: str = Field(default="", max_length=40)
+    location: str = Field(default="", max_length=80)
+    currency: str = Field(default="AUD", max_length=3)
+
+
 def _csv_cell(value) -> str:
     text = "" if value is None else str(value)
     return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") and not text.lstrip("-").replace(".", "").isdigit() else text
@@ -1179,6 +1213,8 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 clients = conn.execute(
                     "SELECT id, first_name, last_name, email FROM users WHERE role='family' AND active=1 ORDER BY first_name, last_name"
                 ).fetchall()
+                b = brand(conn)
+                cur = currency_for(conn)
                 return {
                     "balance_sheet": accounting.balance_sheet(conn, tax_cfg=cfg, today_d=today_d),
                     "coa": accounting.list_coa(conn),
@@ -1187,9 +1223,17 @@ def register(app, *, settings, database, session_user, management, http_call, st
                     "journals": accounting.list_journals(conn),
                     "inventory": accounting.list_inventory(conn),
                     "projects": accounting.list_projects(conn),
+                    "bank_rules": accounting.list_bank_rules(conn),
+                    "quotes": accounting.list_quotes(conn),
+                    "entities": accounting.list_entities(
+                        conn,
+                        default_name=b.get("business_name") or cfg.get("legal_name") or "Main Business",
+                        tax_number=cfg.get("business_number") or "",
+                        currency=cur,
+                    ),
                     "clients": [dict(r) for r in clients],
                     "can_pay": user["role"] == "owner",
-                    "currency": currency_for(conn),
+                    "currency": cur,
                 }
         return http_call(run)
 
@@ -1326,3 +1370,87 @@ def register(app, *, settings, database, session_user, management, http_call, st
     def accounting_universal_search(q: str = "", user: dict = Depends(management)):
         with database.session() as conn:
             return accounting.universal_search(conn, q)
+
+    @app.post("/api/accounting/bank-rules", status_code=201)
+    def accounting_create_bank_rule(payload: BankRuleIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_bank_rule(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.delete("/api/accounting/bank-rules/{rule_id}")
+    def accounting_delete_bank_rule(rule_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.delete_bank_rule(conn, rule_id, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/bank-rules/apply")
+    def accounting_apply_bank_rules(user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.apply_bank_rules(conn, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/fee-split", status_code=201)
+    def accounting_fee_split(payload: FeeSplitIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.record_fee_split(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/scan-bill")
+    def accounting_scan_bill(payload: BillScanIn, user: dict = Depends(management)):
+        with database.session() as conn:
+            return accounting.scan_bill_text(conn, payload.raw_text)
+
+    @app.post("/api/accounting/quotes", status_code=201)
+    def accounting_create_quote(payload: QuoteIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_quote(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/quotes/{quote_id}/convert")
+    def accounting_convert_quote(quote_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.convert_quote_to_invoice(
+                    conn,
+                    quote_id,
+                    today_d=business_today(conn),
+                    tax_cfg=tax_cfg(conn),
+                    seller={"business_name": brand(conn)["business_name"]},
+                    actor_id=user["id"],
+                )
+        return http_call(run)
+
+    @app.post("/api/accounting/entities", status_code=201)
+    def accounting_create_entity(payload: EntityIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return accounting.create_entity(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/entities/{entity_id}/activate")
+    def accounting_activate_entity(entity_id: int, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return accounting.set_active_entity(conn, entity_id, user["id"])
+        return http_call(run)
+
+    @app.get("/api/accounting/batch-pay.aba")
+    def accounting_batch_pay_aba(user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        with database.session() as conn:
+            aba = accounting.generate_aba_batch(conn, brand=brand(conn), today_d=business_today(conn))
+        return Response(
+            aba,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="batch-payments.aba"'},
+        )

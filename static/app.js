@@ -2496,11 +2496,15 @@ async function accountingView() {
   const journals = data.journals || [];
   const inventory = data.inventory || [];
   const projects = data.projects || [];
+  const bankRules = data.bank_rules || [];
+  const quotes = data.quotes || [];
+  const entities = data.entities || [];
   const clients = data.clients || [];
   const todayIso = new Date().toISOString().slice(0, 10);
 
   const headActions = `<a class="button secondary" href="/api/accounting/statements/print" target="_blank" rel="noopener">${icon("finance")}<span>${esc(t("acct.printStatements"))}</span></a>
     <a class="button secondary" href="/api/accounting/trial-balance.csv" download>${esc(t("acct.trialBalanceCsv"))}</a>
+    ${data.can_pay ? `<a class="button secondary" href="/api/accounting/batch-pay.aba" download>${esc(t("acct.abaExport"))}</a>` : ""}
     ${data.can_pay ? `<button class="button secondary" type="button" id="acct-tax-vault">${icon("shield")}<span>${esc(t("acct.autoTaxVault"))}</span></button>` : ""}
     <button class="button secondary" type="button" id="acct-send-reminders">${icon("bell")}<span>${esc(t("acct.sendReminders"))}</span></button>
     <button class="button magic" type="button" id="acct-add-bill">${icon("plus")}<span>${esc(t("acct.newBill"))}</span></button>`;
@@ -2572,9 +2576,35 @@ async function accountingView() {
     <td class="num"><strong>${cash(j.total_cents)}</strong></td>
   </tr>`).join("");
 
+  const entityBar = `<div class="finance-bar" style="margin-bottom:16px">
+    <div class="chip-row" role="group" aria-label="${esc(t("acct.entities"))}">
+      ${entities.map((e) => `<button type="button" class="chip" data-switch-entity="${e.id}" aria-pressed="${e.is_default ? "true" : "false"}">${esc(e.name)}${e.location ? ` · ${esc(e.location)}` : ""}</button>`).join("")}
+    </div>
+    ${data.can_pay ? `<button class="button sm secondary" type="button" id="acct-add-entity">${icon("plus")}<span>${esc(t("acct.newEntity"))}</span></button>` : ""}
+  </div>`;
+
+  const quoteRows = quotes.map((q) => `<tr>
+    <td><span class="mono"><strong>${esc(q.quote_number)}</strong></span><span class="micro">${esc(q.title)}</span></td>
+    <td>${esc(`${q.first_name || ""} ${q.last_name || ""}`.trim())}</td>
+    <td>${esc(q.valid_until ? formatDay(q.valid_until) : "—")}</td>
+    <td class="num"><strong>${cash(q.amount_cents)}</strong></td>
+    <td>${pill(q.status)}</td>
+    <td class="row-actions">${q.status !== "converted" ? `<button class="button sm magic" type="button" data-convert-quote="${q.id}">${esc(t("acct.convertInvoice"))}</button>` : `<span class="micro">Converted</span>`}</td>
+  </tr>`).join("");
+
+  const ruleRows = bankRules.map((r) => `<tr>
+    <td><strong>${esc(r.match_text)}</strong></td>
+    <td><span class="mono">${esc(r.account_code)}</span> ${esc(r.account_name || "")}</td>
+    <td><span class="tag">${esc(r.category)}</span></td>
+    <td class="row-actions"><button class="button sm ghost danger" type="button" data-del-rule="${r.id}">${esc(t("invoice.void"))}</button></td>
+  </tr>`).join("");
+
   const universalSearchBar = `<section class="card" style="padding:16px 18px;margin-bottom:18px;display:grid;gap:12px">
     <label class="search-box" style="width:100%">${icon("search")}<input type="search" id="acct-uni-search" placeholder="${esc(t("acct.universalSearchPh"))}" aria-label="${esc(t("acct.universalSearchPh"))}"></label>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button class="button sm secondary" type="button" id="acct-scan-bill">${icon("upload")}<span>${esc(t("acct.scanBill"))}</span></button>
+      <button class="button sm secondary" type="button" id="acct-add-quote">${icon("finance")}<span>${esc(t("acct.newQuote"))}</span></button>
+      <button class="button sm secondary" type="button" id="acct-fee-split">${icon("bolt")}<span>${esc(t("acct.feeSplit"))}</span></button>
       <button class="button sm secondary" type="button" id="acct-add-rec">${icon("clock")}<span>${esc(t("acct.newRecurring"))}</span></button>
       <button class="button sm secondary" type="button" id="acct-add-inv">${icon("plus")}<span>${esc(t("acct.newInventory"))}</span></button>
       <button class="button sm secondary" type="button" id="acct-add-proj">${icon("sparkle")}<span>${esc(t("acct.newProject"))}</span></button>
@@ -2583,10 +2613,18 @@ async function accountingView() {
     <div id="acct-uni-results" style="display:none"></div>
   </section>`;
 
-  app.innerHTML = shell(t("nav.accounting"), `${kpis}${universalSearchBar}
+  app.innerHTML = shell(t("nav.accounting"), `${entityBar}${kpis}${universalSearchBar}
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("acct.quotesTitle"))} <span class="count">${quotes.length}</span></h2></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Quote</th><th>${esc(label("family"))}</th><th>Valid until</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${quoteRows || `<tr><td colspan="6">${empty("acct.noQuotes")}</td></tr>`}</tbody></table></div>
+    </section>
     <section class="card table-card">
       <div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("acct.billsTitle"))} <span class="count">${bills.length}</span></h2></div>
       <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.supplier"))}</th><th>${esc(t("acct.account"))}</th><th>${esc(t("invoice.due"))}</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${billRows || `<tr><td colspan="6">${empty("acct.noBills")}</td></tr>`}</tbody></table></div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("bolt")}</span>${esc(t("acct.bankRulesTitle"))} <span class="count">${bankRules.length}</span></h2><div class="row-actions"><button class="button sm secondary" type="button" id="acct-apply-rules">${icon("play")}<span>${esc(t("acct.applyRules"))}</span></button><button class="button sm secondary" type="button" id="acct-add-rule">${icon("plus")}<span>${esc(t("acct.newRule"))}</span></button></div></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Keyword match</th><th>${esc(t("acct.account"))}</th><th>${esc(t("acct.category"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${ruleRows || `<tr><td colspan="4">${empty("acct.noRules")}</td></tr>`}</tbody></table></div>
     </section>
     <div class="grid-2">
       <section class="card table-card">
@@ -2720,6 +2758,129 @@ async function accountingView() {
     toast(res.transferred_cents > 0 ? `${money(res.transferred_cents)} reserved to Auto Tax Vault.` : (res.message || "Tax vault up to date."), "good");
     render();
   });
+
+  app.querySelector("#acct-scan-bill")?.addEventListener("click", () => {
+    const coaOpts = coa.filter((c) => c.acct_type === "expense").map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${esc(c.name)}</option>`).join("");
+    openDialog(`<h2>${esc(t("acct.scanBill"))}</h2>
+      <p class="micro">${esc(t("acct.scanBillHint"))}</p>
+      <label class="field">Receipt / invoice text<textarea class="textarea" name="raw_text" rows="5" placeholder="Paste supplier email or receipt text (e.g. Studio Power Co, Invoice #PWR-901, Total $245.00, GST $22.27)" required></textarea></label>`,
+    async (f) => {
+      const parsed = await api("/api/accounting/scan-bill", {method: "POST", body: JSON.stringify({raw_text: f.get("raw_text")})});
+      await api("/api/accounting/bills", {method: "POST", body: JSON.stringify({
+        supplier_name: parsed.supplier_name || "Scanned Supplier",
+        bill_number: parsed.bill_number || "",
+        account_code: parsed.account_code || "6900",
+        issue_date: parsed.issue_date || todayIso,
+        due_date: parsed.due_date || todayIso,
+        amount_cents: parsed.amount_cents || 100,
+        tax_cents: parsed.tax_cents || 0,
+        note: "Auto-scanned from receipt/bill text",
+      })});
+      playSound("success");
+      toast(`${parsed.supplier_name || "Bill"} scanned & saved (${money(parsed.amount_cents || 0)}).`, "good");
+    });
+  });
+
+  app.querySelector("#acct-add-quote")?.addEventListener("click", () => {
+    const clientOpts = clients.map((c) => `<option value="${c.id}">${esc(`${c.first_name} ${c.last_name}`.trim())} · ${esc(c.email)}</option>`).join("");
+    openDialog(`<h2>${esc(t("acct.newQuote"))}</h2>
+      <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${clientOpts}</select></label>
+      <label class="field">Title<input class="input" name="title" maxlength="140" required></label>
+      <label class="field">${esc(t("invoice.description"))}<textarea class="textarea" name="description" maxlength="500"></textarea></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" placeholder="0.00" required></label>
+        <label class="field">Valid until<input class="input" name="valid_until" type="date" value="${todayIso}"></label>
+      </div>`,
+    async (f) => {
+      await api("/api/accounting/quotes", {method: "POST", body: JSON.stringify({
+        family_id: Number(f.get("family_id")), title: f.get("title"),
+        description: f.get("description") || "", amount_cents: toCents(f.get("amount")),
+        valid_until: f.get("valid_until") || "",
+      })});
+      playSound("success");
+      toast(t("acct.quoteSaved"), "good");
+    });
+  });
+
+  app.querySelectorAll("[data-convert-quote]").forEach((btn) => btn.addEventListener("click", async () => {
+    const res = await api(`/api/accounting/quotes/${btn.dataset.convertQuote}/convert`, {method: "POST", body: "{}"});
+    playSound("success");
+    toast(`Converted to invoice ${res.invoice_number || ""}`, "good");
+    render();
+  }));
+
+  app.querySelector("#acct-add-rule")?.addEventListener("click", () => {
+    const coaOpts = coa.map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${esc(c.name)}</option>`).join("");
+    openDialog(`<h2>${esc(t("acct.newRule"))}</h2>
+      <label class="field">If bank description contains<input class="input" name="match_text" maxlength="120" placeholder="e.g. OPENAI, TELSTRA, RENT" required></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("acct.account"))}<select class="input" name="account_code">${coaOpts}</select></label>
+        <label class="field">${esc(t("acct.category"))}<input class="input" name="category" value="software" maxlength="40"></label>
+      </div>`,
+    async (f) => {
+      await api("/api/accounting/bank-rules", {method: "POST", body: JSON.stringify({
+        match_text: f.get("match_text"), account_code: f.get("account_code") || "6900", category: f.get("category") || "general",
+      })});
+      playSound("success");
+      toast(t("acct.ruleSaved"), "good");
+    });
+  });
+
+  app.querySelector("#acct-apply-rules")?.addEventListener("click", async () => {
+    const res = await api("/api/accounting/bank-rules/apply", {method: "POST", body: "{}"});
+    playSound("success");
+    toast(`${res.matched || 0} bank line(s) auto-reconciled.`, "good");
+    render();
+  });
+
+  app.querySelectorAll("[data-del-rule]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/accounting/bank-rules/${btn.dataset.delRule}`, {method: "DELETE"});
+    playSound("tap");
+    render();
+  }));
+
+  app.querySelector("#acct-fee-split")?.addEventListener("click", () => {
+    openDialog(`<h2>${esc(t("acct.feeSplit"))}</h2>
+      <p class="micro">${esc(t("acct.feeSplitHint"))}</p>
+      <div class="grid-2">
+        <label class="field">Provider<select class="input" name="provider"><option value="Stripe">Stripe</option><option value="Square">Square</option><option value="Apple Pay">Apple Pay</option><option value="Google Pay">Google Pay</option><option value="PayID">PayID</option></select></label>
+        <label class="field">${esc(t("roster.date"))}<input class="input" name="entry_date" type="date" value="${todayIso}" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">Gross sale amount<input class="input" name="gross" inputmode="decimal" placeholder="1000.00" required></label>
+        <label class="field">Net bank deposit<input class="input" name="net" inputmode="decimal" placeholder="970.50" required></label>
+      </div>`,
+    async (f) => {
+      const res = await api("/api/accounting/fee-split", {method: "POST", body: JSON.stringify({
+        provider: f.get("provider"), entry_date: f.get("entry_date"),
+        gross_cents: toCents(f.get("gross")), net_cents: toCents(f.get("net")),
+      })});
+      playSound("success");
+      toast(`Posted fee split (fee ${money(res.fee_cents || 0)}).`, "good");
+    });
+  });
+
+  app.querySelector("#acct-add-entity")?.addEventListener("click", () => {
+    openDialog(`<h2>${esc(t("acct.newEntity"))}</h2>
+      <label class="field">${esc(t("people.name"))}<input class="input" name="name" maxlength="120" placeholder="e.g. Sydney Branch" required></label>
+      <div class="grid-2">
+        <label class="field">Location<input class="input" name="location" maxlength="80" placeholder="City / Region"></label>
+        <label class="field">ABN / Tax ID<input class="input" name="tax_number" maxlength="40"></label>
+      </div>`,
+    async (f) => {
+      await api("/api/accounting/entities", {method: "POST", body: JSON.stringify({
+        name: f.get("name"), location: f.get("location") || "", tax_number: f.get("tax_number") || "",
+      })});
+      playSound("success");
+      toast(t("acct.entitySaved"), "good");
+    });
+  });
+
+  app.querySelectorAll("[data-switch-entity]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/accounting/entities/${btn.dataset.switchEntity}/activate`, {method: "POST", body: "{}"});
+    playSound("tap");
+    render();
+  }));
 
   app.querySelector("#acct-add-inv")?.addEventListener("click", () => {
     openDialog(`<h2>${esc(t("acct.newInventory"))}</h2>

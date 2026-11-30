@@ -286,6 +286,33 @@ def test_linked_bank_payouts_and_auto_payslip_cycles(make_client):
     assert srch.status_code == 200
     assert any(r["kind"] == "inventory" for r in srch.json()["results"])
 
+    # 7. Bank Rules, Stripe/Square Fee Split, Receipt Scan, Quotes -> Invoice, Multi-Entity, ABA Export
+    br = client.post("/api/accounting/bank-rules", json={"match_text": "OPENAI", "account_code": "6200", "category": "software"})
+    assert br.status_code == 201, br.text
+    assert client.post("/api/accounting/bank-rules/apply", json={}).status_code == 200
+
+    fs = client.post("/api/accounting/fee-split", json={"provider": "Stripe", "gross_cents": 100000, "net_cents": 97050})
+    assert fs.status_code == 201 and fs.json()["fee_cents"] == 2950
+
+    sc = client.post("/api/accounting/scan-bill", json={"raw_text": "OpenAI Cloud\nInvoice #INV-909\nDate: 2026-03-10\nGST $10.00\nTotal $110.00"})
+    assert sc.status_code == 200
+    assert sc.json()["amount_cents"] == 11000
+    assert sc.json()["account_code"] == "6200"
+
+    qt = client.post("/api/accounting/quotes", json={"family_id": world["family"], "title": "Full Studio Fitout", "amount_cents": 450000})
+    assert qt.status_code == 201, qt.text
+    conv = client.post(f"/api/accounting/quotes/{qt.json()['id']}/convert", json={})
+    assert conv.status_code == 200 and conv.json()["invoice_number"]
+
+    ent = client.post("/api/accounting/entities", json={"name": "Sydney Branch", "location": "Sydney", "tax_number": "12 345 678 901"})
+    assert ent.status_code == 201
+    act = client.post(f"/api/accounting/entities/{ent.json()['id']}/activate", json={})
+    assert act.status_code == 200 and act.json()["is_default"] == 1
+
+    aba = client.get("/api/accounting/batch-pay.aba")
+    assert aba.status_code == 200
+    assert aba.text.startswith("0") and "\r\n7999-999" in aba.text
+
     # Confirm only current session remains
     ov2 = client.get("/api/security/overview").json()
     assert len(ov2["sessions"]) == 1
