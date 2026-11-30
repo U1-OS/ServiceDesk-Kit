@@ -2572,15 +2572,15 @@ async function accountingView() {
     <td class="num"><strong>${cash(j.total_cents)}</strong></td>
   </tr>`).join("");
 
-  const universalSearchBar = `<section class="card" style="padding:14px 18px;margin-bottom:18px">
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-      <label class="search-box" style="flex:1;min-width:240px">${icon("search")}<input type="search" id="acct-uni-search" placeholder="${esc(t("acct.universalSearchPh"))}" aria-label="${esc(t("acct.universalSearchPh"))}"></label>
+  const universalSearchBar = `<section class="card" style="padding:16px 18px;margin-bottom:18px;display:grid;gap:12px">
+    <label class="search-box" style="width:100%">${icon("search")}<input type="search" id="acct-uni-search" placeholder="${esc(t("acct.universalSearchPh"))}" aria-label="${esc(t("acct.universalSearchPh"))}"></label>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       <button class="button sm secondary" type="button" id="acct-add-rec">${icon("clock")}<span>${esc(t("acct.newRecurring"))}</span></button>
       <button class="button sm secondary" type="button" id="acct-add-inv">${icon("plus")}<span>${esc(t("acct.newInventory"))}</span></button>
       <button class="button sm secondary" type="button" id="acct-add-proj">${icon("sparkle")}<span>${esc(t("acct.newProject"))}</span></button>
       <button class="button sm secondary" type="button" id="acct-add-journal">${icon("audit")}<span>${esc(t("acct.newJournal"))}</span></button>
     </div>
-    <div id="acct-uni-results" style="margin-top:10px;display:none"></div>
+    <div id="acct-uni-results" style="display:none"></div>
   </section>`;
 
   app.innerHTML = shell(t("nav.accounting"), `${kpis}${universalSearchBar}
@@ -2606,19 +2606,17 @@ async function accountingView() {
       <div class="card-head"><h2><span class="card-icon">${icon("audit")}</span>${esc(t("acct.journalsTitle"))} <span class="count">${journals.length}</span></h2></div>
       <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.date"))}</th><th>Memo</th><th>Double-Entry Lines</th><th class="num">${esc(t("finance.amount"))}</th></tr></thead><tbody>${jRows || `<tr><td colspan="4">${empty("acct.noJournals")}</td></tr>`}</tbody></table></div>
     </section>
-    <div class="grid-2">
-      <section class="card table-card">
-        <div class="card-head"><h2><span class="card-icon">${icon("trend")}</span>${esc(t("acct.ageingTitle"))}</h2></div>
-        <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.category"))}</th><th class="num">${esc(t("acct.current"))}</th><th class="num">1–30d</th><th class="num">31–60d</th><th class="num">60+d</th></tr></thead><tbody>
-          <tr><td><strong>${esc(t("acct.receivables"))}</strong></td><td class="num">${cash(ar.current || 0)}</td><td class="num">${cash(ar.d1_30 || 0)}</td><td class="num">${cash(ar.d31_60 || 0)}</td><td class="num">${cash(ar.d60_plus || 0)}</td></tr>
-          <tr><td><strong>${esc(t("acct.payables"))}</strong></td><td class="num">${cash(ap.current || 0)}</td><td class="num">${cash(ap.d1_30 || 0)}</td><td class="num">${cash(ap.d31_60 || 0)}</td><td class="num">${cash(ap.d60_plus || 0)}</td></tr>
-        </tbody></table></div>
-      </section>
-      <section class="card table-card">
-        <div class="card-head"><h2><span class="card-icon">${icon("treasury")}</span>${esc(t("acct.coaTitle"))} <span class="count">${coa.length}</span></h2><button class="button sm secondary" type="button" id="acct-add-coa">${icon("plus")}<span>${esc(t("acct.newAccount"))}</span></button></div>
-        <div class="table-wrap" style="max-height:320px;overflow-y:auto"><table class="table"><thead><tr><th>${esc(t("acct.code"))}</th><th>${esc(t("people.name"))}</th><th>${esc(t("treasury.type"))}</th><th>Tax</th></tr></thead><tbody>${coaRows}</tbody></table></div>
-      </section>
-    </div>`, headActions);
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("trend")}</span>${esc(t("acct.ageingTitle"))}</h2></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.category"))}</th><th class="num">${esc(t("acct.current"))}</th><th class="num">1–30d</th><th class="num">31–60d</th><th class="num">60+d</th></tr></thead><tbody>
+        <tr><td><strong>${esc(t("acct.receivables"))}</strong></td><td class="num">${cash(ar.current || 0)}</td><td class="num">${cash(ar.d1_30 || 0)}</td><td class="num">${cash(ar.d31_60 || 0)}</td><td class="num">${cash(ar.d60_plus || 0)}</td></tr>
+        <tr><td><strong>${esc(t("acct.payables"))}</strong></td><td class="num">${cash(ap.current || 0)}</td><td class="num">${cash(ap.d1_30 || 0)}</td><td class="num">${cash(ap.d31_60 || 0)}</td><td class="num">${cash(ap.d60_plus || 0)}</td></tr>
+      </tbody></table></div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("treasury")}</span>${esc(t("acct.coaTitle"))} <span class="count">${coa.length}</span></h2><button class="button sm secondary" type="button" id="acct-add-coa">${icon("plus")}<span>${esc(t("acct.newAccount"))}</span></button></div>
+      <div class="table-wrap" style="max-height:360px;overflow-y:auto"><table class="table"><thead><tr><th>${esc(t("acct.code"))}</th><th>${esc(t("people.name"))}</th><th>${esc(t("treasury.type"))}</th><th>Tax</th></tr></thead><tbody>${coaRows}</tbody></table></div>
+    </section>`, headActions);
 
   app.querySelector("#acct-add-bill")?.addEventListener("click", () => {
     const coaOpts = coa.filter((c) => c.acct_type === "expense").map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${esc(c.name)}</option>`).join("");

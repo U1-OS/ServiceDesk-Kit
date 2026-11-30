@@ -3136,7 +3136,7 @@ body {
 /* Zero-overflow responsive tables & compact inline actions */
 .table-card { overflow: hidden; }
 .table-wrap { overflow-x: auto; max-width: 100%; }
-#invoices-table { width: 100%; }
+.table-card table.table, #invoices-table { width: 100%; }
 #invoices-table td, #invoices-table th { padding: 11px 12px; }
 #invoices-table .row-actions {
   display: flex;

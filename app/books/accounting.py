@@ -43,8 +43,8 @@ def ensure_default_coa(conn) -> None:
     ts = now_iso()
     for code, name, atype, tax_def in DEFAULT_COA:
         conn.execute(
-            "INSERT OR IGNORE INTO chart_of_accounts(code, name, acct_type, tax_default, active, created_at) "
-            "VALUES(?,?,?,?,1,?)",
+            "INSERT INTO chart_of_accounts(code, name, acct_type, tax_default, active, created_at) "
+            "VALUES(?,?,?,?,1,?) ON CONFLICT(code) DO NOTHING",
             (code, name, atype, tax_def, ts),
         )
 
