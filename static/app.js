@@ -1320,7 +1320,7 @@ async function enrolmentView() {
     }
   }));
   app.querySelectorAll("[data-deposit]").forEach((button) => button.addEventListener("click", () => {
-    const methods = ["bank", "cash", "card", "link", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+    const methods = ["bank", "payid", "card", "stripe", "apple_pay", "google_pay", "cash", "link", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
     openDialog(`<h2>${esc(t("payments.deposit"))}</h2><label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" required></label><label class="field">${esc(t("invoice.method"))}<select class="input" name="method">${methods}</select></label><label class="field">${esc(t("invoice.referenceLabel"))}<input class="input" name="reference"></label>`,
       async (data) => { await api(`/api/bookings/${button.dataset.deposit}/deposit`, {method: "POST", body: JSON.stringify({amount_cents: toCents(data.get("amount")), method: data.get("method"), reference: data.get("reference") || ""})}); });
   }));
@@ -1971,7 +1971,7 @@ function openDialog(html, onSubmit) {
 
 function paymentDialog(invoice) {
   const today = new Date().toISOString().slice(0, 10);
-  const methods = ["bank", "cash", "card", "link", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+  const methods = ["bank", "payid", "card", "stripe", "apple_pay", "google_pay", "cash", "link", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
   openDialog(`<h2>${esc(t("payments.record"))}</h2><p>${esc(invoice.number || "")} · ${esc(t("invoice.balance"))} ${esc(money(invoice.balance_cents))}</p>
     <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" value="${esc(centsToInput(invoice.balance_cents))}" required></label>
     <label class="field">${esc(t("invoice.method"))}<select class="input" name="method">${methods}</select></label>
@@ -2055,7 +2055,7 @@ async function financeView() {
   app.querySelector("#quick-charge-btn")?.addEventListener("click", () => {
     playSound("tap");
     const todayIso = new Date().toISOString().slice(0, 10);
-    const methods = ["card", "cash", "bank", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+    const methods = ["card", "apple_pay", "google_pay", "stripe", "payid", "bank", "cash", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
     openDialog(`<h2>${esc(t("finance.quickCharge"))}</h2>
       <p class="micro">${esc(t("finance.quickChargeHint"))}</p>
       <label class="field">${esc(label("family"))}<select class="input" name="family_id" required>${options}</select></label>
@@ -2239,7 +2239,7 @@ async function treasuryView() {
     ].map(([k, lbl]) => `<option value="${k}" ${k === presetType ? "selected" : ""}>${esc(lbl)}</option>`).join("");
     const staffOpts = `<option value="">—</option>` + staffList.map((u) => `<option value="${u.id}">${esc(`${u.first_name} ${u.last_name}`.trim())}</option>`).join("");
     const invOpts = `<option value="">—</option>` + invList.map((i) => `<option value="${i.id}">${esc(`${i.invoice_number} · ${i.client_name || ""} (${money(i.total_cents)})`)}</option>`).join("");
-    const methods = ["bank", "card", "cash", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+    const methods = ["bank", "payid", "card", "stripe", "apple_pay", "google_pay", "cash", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
     openDialog(`<h2>${esc(payoutLabels[presetType] || t("treasury.sendPayout"))}</h2>
       <p class="micro">${esc(t("treasury.payoutHint"))}</p>
       <div class="grid-2">
@@ -2292,7 +2292,7 @@ async function treasuryView() {
       ["tax_reserve", t("treasury.kindTaxReserve")],
       ["transfer", t("treasury.kindTransfer")],
     ].map(([k, lbl]) => `<option value="${k}" ${k === presetKind ? "selected" : ""}>${esc(lbl)}</option>`).join("");
-    const methods = ["bank", "cash", "card", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
+    const methods = ["bank", "payid", "card", "stripe", "apple_pay", "google_pay", "cash", "other"].map((m) => `<option value="${m}">${esc(t(`status.${m}`))}</option>`).join("");
     openDialog(`<h2>${esc(t("treasury.recordTitle"))}</h2>
       <p class="micro">${esc(t("treasury.recordHint"))}</p>
       <label class="field">${esc(t("treasury.type"))}<select class="input" name="kind" required>${kindOpts}</select></label>
@@ -2918,7 +2918,7 @@ if (config.needs_setup) state.view = "setup";
 
 /* ---------- Refunds & returns ---------- */
 const REFUND_REASONS = () => [["cancellation", t("status.cancellation")], ["no_show_waiver", t("status.no_show_waiver")], ["service_issue", t("status.service_issue")], ["goodwill", t("status.goodwill")], ["product_return", t("status.product_return")], ["other", t("status.other")]];
-const REFUND_METHODS = () => [["bank", t("status.bank")], ["cash", t("status.cash")], ["card", t("status.card")], ["link", t("status.link")], ["store_credit", t("status.store_credit")], ["pack_credit", t("status.pack_credit")]];
+const REFUND_METHODS = () => [["bank", t("status.bank")], ["payid", t("status.payid")], ["card", t("status.card")], ["stripe", t("status.stripe")], ["apple_pay", t("status.apple_pay")], ["google_pay", t("status.google_pay")], ["cash", t("status.cash")], ["link", t("status.link")], ["store_credit", t("status.store_credit")], ["pack_credit", t("status.pack_credit")]];
 const CONDITIONS = () => [["", "—"], ["unopened", t("status.unopened")], ["as_new", t("status.as_new")], ["used", t("status.used")], ["damaged", t("status.damaged")]];
 const opts = (pairs, chosen = "") => pairs.map(([value, name]) => `<option value="${esc(value)}" ${value === chosen ? "selected" : ""}>${esc(name)}</option>`).join("");
 const personName = (row) => `${row.first_name || row.client_first_name || ""} ${row.last_name || row.client_last_name || ""}`.trim();

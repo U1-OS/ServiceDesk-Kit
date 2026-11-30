@@ -233,7 +233,7 @@ class RefundIn(BaseModel):
     invoice_id: int
     kind: str = Field(default="refund", pattern=r"^(refund|return)$")
     reason: str = Field(pattern=r"^(cancellation|no_show_waiver|service_issue|goodwill|product_return|other)$")
-    method: str = Field(pattern=r"^(cash|bank|card|link|store_credit|pack_credit)$")
+    method: str = Field(pattern=r"^(cash|bank|payid|card|stripe|apple_pay|google_pay|link|store_credit|pack_credit)$")
     amount_cents: int | None = Field(default=None, ge=1, le=10_000_000)
     lines: list[RefundLineIn] = Field(default_factory=list, max_length=100)
     notes: str = Field(default="", max_length=1000)
@@ -257,7 +257,7 @@ class RefundRequestIn(BaseModel):
 
 class RefundDecisionIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    method: str = Field(default="bank", pattern=r"^(cash|bank|card|link|store_credit|pack_credit)$")
+    method: str = Field(default="bank", pattern=r"^(cash|bank|payid|card|stripe|apple_pay|google_pay|link|store_credit|pack_credit)$")
     amount_cents: int | None = Field(default=None, ge=1, le=10_000_000)
     notes: str = Field(default="", max_length=1000)
     item_condition: str = Field(default="", pattern=r"^(|unopened|as_new|used|damaged)$")
@@ -270,7 +270,7 @@ class RefundDecisionIn(BaseModel):
 class PaymentIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     amount_cents: int = Field(ge=1, le=10_000_000)
-    method: str = Field(pattern=r"^(cash|bank|card|link|other)$")
+    method: str = Field(pattern=r"^(cash|bank|payid|card|stripe|apple_pay|google_pay|link|other)$")
     kind: str = Field(default="payment", pattern=r"^(payment|refund)$")
     reference: str = Field(default="", max_length=120)
     received_on: str = Field(default="", max_length=10)
@@ -284,7 +284,7 @@ class PaymentIn(BaseModel):
 class DepositIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     amount_cents: int = Field(ge=1, le=10_000_000)
-    method: str = Field(pattern=r"^(cash|bank|card|link|other)$")
+    method: str = Field(pattern=r"^(cash|bank|payid|card|stripe|apple_pay|google_pay|link|other)$")
     reference: str = Field(default="", max_length=120)
 
 

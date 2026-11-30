@@ -7,7 +7,7 @@ from ..security import now_iso
 
 CATEGORIES = ("supplies", "rent", "equipment", "software", "marketing", "travel", "vehicle", "insurance", "fees",
               "training", "utilities", "contractors", "other")
-METHODS = ("card", "bank", "cash", "other")
+METHODS = ("card", "bank", "payid", "stripe", "apple_pay", "google_pay", "cash", "other")
 
 
 def category_labels() -> dict:

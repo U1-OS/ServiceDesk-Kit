@@ -16,7 +16,7 @@ from . import taxsummary
 
 KINDS = ("deposit", "withdrawal", "tax_reserve", "transfer")
 PAYOUT_TYPES = ("staff_pay", "invoice_pay", "refund", "supplier_bill")
-METHODS = ("bank", "cash", "card", "other")
+METHODS = ("bank", "payid", "card", "stripe", "apple_pay", "google_pay", "cash", "other")
 
 
 def get_bank_account(conn) -> dict | None:

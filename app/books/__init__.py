@@ -74,7 +74,7 @@ class OwnerTxIn(Strict):
     kind: str = Field(pattern=r"^(deposit|withdrawal|tax_reserve|transfer)$")
     amount_cents: int = Field(gt=0, le=500_000_000)
     account_name: str = Field(default="Business Operating", max_length=80)
-    method: str = Field(default="bank", pattern=r"^(bank|cash|card|other)$")
+    method: str = Field(default="bank", pattern=r"^(bank|payid|cash|card|stripe|apple_pay|google_pay|other)$")
     reference: str = Field(default="", max_length=120)
     note: str = Field(default="", max_length=400)
 
@@ -97,7 +97,7 @@ class OwnerPayoutIn(Strict):
     invoice_id: int | None = None
     amount_cents: int = Field(gt=0, le=500_000_000)
     from_account: str = Field(default="", max_length=100)
-    method: str = Field(default="bank", pattern=r"^(bank|cash|card|other)$")
+    method: str = Field(default="bank", pattern=r"^(bank|payid|cash|card|stripe|apple_pay|google_pay|other)$")
     reference: str = Field(default="", max_length=120)
     note: str = Field(default="", max_length=400)
 
