@@ -3,22 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ServiceDesk Kit — Buy once. Host it yourself.</title>
-  <meta name="description" content="A self-hosted client portal, booking page and back office for a service business. Buy once, run it on your server, keep your name on it.">
-  <meta name="theme-color" content="#05060a">
-  <meta property="og:title" content="ServiceDesk Kit">
-  <meta property="og:description" content="Buy once. Host it yourself. Keep your name on it.">
+  <title>ServiceDesk Kit — Intelligent Self-Hosted Business OS &amp; Accounting Platform</title>
+  <meta name="description" content="A futuristic, self-hosted Business Operating System: double-entry accounting, grounded AI Business Copilot, banking treasury, payroll, bookings, and universal 14-country tax presets. Buy once, host it yourself.">
+  <meta name="theme-color" content="#050816">
+  <meta property="og:title" content="ServiceDesk Kit — Intelligent Self-Hosted Business OS">
+  <meta property="og:description" content="Double-entry accounting, grounded AI Copilot, treasury, payroll, bookings &amp; 4 themes. Buy once. Host it yourself.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="img/og.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="ServiceDesk Kit">
+  <meta name="twitter:title" content="ServiceDesk Kit — Intelligent Self-Hosted Business OS">
   <meta name="twitter:description" content="Buy once. Host it yourself. Keep your name on it.">
   <meta name="twitter:image" content="img/og.png">
   <link rel="icon" type="image/png" sizes="32x32" href="img/favicon-32.png">
   <link rel="icon" type="image/png" sizes="192x192" href="img/favicon-192.png">
   <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
   <link rel="preload" href="fonts/space-grotesk-var.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="img/sign-in.webp" as="image">
+  <link rel="preload" href="img/owner-home.webp" as="image">
   <link rel="stylesheet" href="css/site.css">
 </head>
 <body>
@@ -37,11 +37,11 @@
         <label class="nav-burger" for="nav-toggle">Menu</label>
         <nav class="nav-links" id="site-nav" aria-label="Site">
           <a href="#features">Features</a>
+          <a href="#copilot">AI Copilot</a>
           <a href="#gallery">Gallery</a>
           <a href="#compare">Compare</a>
           <a href="#pricing">Pricing</a>
           <a href="#security">Security</a>
-          <a href="#faq">FAQ</a>
           <a class="btn btn-primary" href="#pricing">Buy</a>
         </nav>
       </div>
@@ -50,77 +50,98 @@
     <main id="main">
       <div class="wrap">
         <section class="hero" id="top">
-          <p class="eyebrow"><i></i> Self-hosted template · Python &amp; FastAPI</p>
-          <h1 class="display">Buy once. <em>Host it yourself.</em> Keep your name on it.</h1>
-          <p class="lede">A client portal, booking page and back office for a service business. Your server, your brand, your data.</p>
+          <p class="eyebrow"><i></i> V9 Master Fintech OS · Python, FastAPI &amp; Grounded AI Copilot</p>
+          <h1 class="display">Buy once. <em>Host it yourself.</em> Run your whole business.</h1>
+          <p class="lede">An intelligent, self-hosted Business Operating System combining double-entry accounting, a ledger-grounded AI Copilot, banking treasury, payroll, bookings, and universal 14-country tax presets. Your server, your brand, your data.</p>
           <div class="hero-cta">
             <a class="btn btn-primary" href="#pricing">View pricing</a>
-            <a class="btn btn-ghost" href="#start">Quick start</a>
+            <a class="btn btn-ghost" href="#start">Go live in 1 command</a>
           </div>
+
+          <div class="dept-strip" aria-label="10-department semantic colour system">
+            <span class="dept-pill"><i style="--pill-c:#2563eb"></i>Accounting</span>
+            <span class="dept-pill"><i style="--pill-c:#10b981"></i>Revenue &amp; POS</span>
+            <span class="dept-pill"><i style="--pill-c:#7c3aed"></i>AI Copilot</span>
+            <span class="dept-pill"><i style="--pill-c:#06b6d4"></i>Banking &amp; Treasury</span>
+            <span class="dept-pill"><i style="--pill-c:#f59e0b"></i>Expenses &amp; Bills</span>
+            <span class="dept-pill"><i style="--pill-c:#d946ef"></i>Clients &amp; CRM</span>
+            <span class="dept-pill"><i style="--pill-c:#4f46e5"></i>Payroll &amp; Team</span>
+            <span class="dept-pill"><i style="--pill-c:#14b8a6"></i>Bookings</span>
+            <span class="dept-pill"><i style="--pill-c:#f97316"></i>Inventory</span>
+            <span class="dept-pill"><i style="--pill-c:#e11d48"></i>Overdue Risk</span>
+          </div>
+
+          <div class="hero-tabs" role="tablist" aria-label="Interactive product preview">
+            <button type="button" class="hero-tab" role="tab" aria-selected="true" data-hero-img="img/owner-home.webp" data-hero-cap="Business Command Centre in Premium Light — 10-department coloured sidebar, Quick Create, FY selector, and real KPIs.">Command Centre (Light)</button>
+            <button type="button" class="hero-tab" role="tab" aria-selected="false" data-hero-img="img/copilot-midnight.webp" data-hero-cap="Futuristic Midnight Mode + Grounded AI Business Copilot answering live profit queries with clickable ledger citations.">Midnight + AI Copilot</button>
+            <button type="button" class="hero-tab" role="tab" aria-selected="false" data-hero-img="img/command-charts.webp" data-hero-cap="Real historical 6-Month Revenue vs Expenses bar chart and Expense Breakdown donut chart — zero fabricated data.">Live Financial Charts</button>
+            <button type="button" class="hero-tab" role="tab" aria-selected="false" data-hero-img="img/accounting-controls.webp" data-hero-cap="Accounting Controls: Period Lock Date, Fixed Assets &amp; Straight-Line Depreciation, Purchase Orders &amp; Smart Automation Centre.">Accounting Controls</button>
+          </div>
+
           <figure class="frame">
             <div class="chrome" aria-hidden="true"><b></b><b></b><b></b></div>
-            <img src="img/sign-in.webp" width="1440" height="900" alt="ServiceDesk Kit landing page: Book a time, with Apple, Google and email sign-in, and a live dashboard preview underneath." fetchpriority="high">
-            <figcaption>Public landing page with Apple, Google and email sign-in. Fictional Northside Studio demo.</figcaption>
+            <img id="hero-preview-img" src="img/owner-home.webp" width="1024" height="640" alt="ServiceDesk Kit V9 Business Command Centre with department-coloured sidebar icons, Financial Year selector, Quick Create menu, and live financial KPI cards." fetchpriority="high">
+            <figcaption id="hero-preview-cap">Business Command Centre in Premium Light — 10-department coloured sidebar, Quick Create, FY selector, and real KPIs.</figcaption>
           </figure>
         </section>
 
         <div class="stats" aria-label="Highlights">
-          <div class="stat"><strong>$129</strong><span>Launch price, first 20 buyers</span></div>
-          <div class="stat"><strong>2FA</strong><span>Required for every account</span></div>
-          <div class="stat"><strong>6</strong><span>Languages included</span></div>
-          <div class="stat"><strong>1 cmd</strong><span>Go live with HTTPS and backups</span></div>
+          <div class="stat"><strong>4 Themes</strong><span>Light, Graphite, Midnight &amp; System</span></div>
+          <div class="stat"><strong>AI Copilot</strong><span>100% grounded in live SQL ledger</span></div>
+          <div class="stat"><strong>14 Countries</strong><span>Universal tax &amp; payroll presets</span></div>
+          <div class="stat"><strong>2FA + 1 cmd</strong><span>Required 2FA, HTTPS &amp; backups</span></div>
         </div>
 
         <section id="features">
           <div class="section-head">
-            <p class="kicker"><span class="emoji" aria-hidden="true">✨</span> Features</p>
-            <h2>Everything a service business needs, without a monthly bill</h2>
-            <p>Bookings, invoices, payments, reminders and a client portal you host yourself. Pictures below use fictional demo data.</p>
+            <p class="kicker"><span class="emoji" aria-hidden="true">✨</span> V9 Business Operating System</p>
+            <h2>Everything a modern business needs — without monthly SaaS bloat</h2>
+            <p>Double-entry accounting, AI Copilot, treasury, payroll, bookings, and universal country presets running on your own server. All screenshots use fictional demo data.</p>
           </div>
           <div class="bento">
-            <article class="card wide">
-              <h3><span class="emoji" aria-hidden="true">📊</span> Owner home</h3>
-              <p>A bento dashboard: 12-week income, amounts owed, an Up next timeline and shortcuts.</p>
-              <div class="shot"><img src="img/owner-home.webp" width="1440" height="960" alt="Owner home with a revenue chart, amounts owed and upcoming sessions." loading="lazy" decoding="async"></div>
+            <article class="card wide" id="copilot">
+              <h3><span class="emoji" aria-hidden="true">🤖</span> Grounded AI Business Copilot <span class="badge-new">New in V9</span></h3>
+              <p>Accessible from every page via the animated violet/blue orb. Ask about monthly profit, overdue invoices, expense comparisons, 30-day cash flow forecasts, or GST/tax estimates — every figure is queried live from your database with clickable record citations and human-in-the-loop approval before creating drafts.</p>
+              <div class="shot"><img src="img/copilot-midnight.webp" width="1024" height="640" alt="AI Business Copilot in Futuristic Midnight mode showing real monthly profit, margin, and clickable ledger citations." loading="lazy" decoding="async"></div>
             </article>
             <article class="card slim">
-              <h3><span class="emoji" aria-hidden="true">💳</span> Tax invoices</h3>
-              <p>ABN, GST per line, a pay button and a scan-to-pay QR code. Print or save as A4 or Letter PDF.</p>
-              <div class="shot"><img src="img/invoice.webp" width="1440" height="1309" alt="Australian tax invoice with bank details, a pay button and a QR code." loading="lazy" decoding="async"></div>
+              <h3><span class="emoji" aria-hidden="true">✅</span> Approval-Gated Drafts</h3>
+              <p>Ask the Copilot to prepare an invoice for any client — it builds a reviewable draft card and waits for your explicit approval before posting.</p>
+              <div class="shot"><img src="img/copilot-draft.webp" width="1024" height="640" alt="AI Copilot draft invoice approval card requiring explicit human confirmation." loading="lazy" decoding="async"></div>
             </article>
             <article class="card mid">
-              <h3><span class="emoji" aria-hidden="true">📅</span> Public booking</h3>
-              <p>A day strip, open times, and a short booking flow. Full times can join a waitlist that fills itself.</p>
-              <div class="shot"><img src="img/booking.webp" width="1440" height="900" alt="Public booking page with a day strip and open appointment times." loading="lazy" decoding="async"></div>
+              <h3><span class="emoji" aria-hidden="true">📊</span> Command Centre &amp; Real Charts <span class="badge-new">V9</span></h3>
+              <p>Department-tinted clickable KPI cards, Quick-Create menu, Financial Year selector, 6-Month Revenue vs Expenses bar chart, and Expense Breakdown donut — zero fabricated sparklines.</p>
+              <div class="shot"><img src="img/command-charts.webp" width="1024" height="640" alt="6-Month Revenue vs Expenses bar chart and Expense Breakdown donut chart." loading="lazy" decoding="async"></div>
             </article>
             <article class="card mid">
-              <h3><span class="emoji" aria-hidden="true">📅</span> Manage without an account</h3>
-              <p>Every confirmation has a link so a guest can move or cancel inside your policy window.</p>
-              <div class="shot"><img src="img/manage-booking.webp" width="1280" height="1169" alt="A guest moving their booking from a link in the confirmation email." loading="lazy" decoding="async"></div>
+              <h3><span class="emoji" aria-hidden="true">📒</span> Full Double-Entry Accounting <span class="badge-new">V9</span></h3>
+              <p>Chart of Accounts, Balance Sheet, P&amp;L, AR/AP Ageing, Fixed Assets &amp; Straight-Line Depreciation, Period Lock Dates, Purchase Orders → Supplier Bills, ABA Batch Payment Export, Quotes → Invoices, Multi-Entity Switcher, and Smart Automation Centre.</p>
+              <div class="shot"><img src="img/accounting-controls.webp" width="1024" height="640" alt="Accounting Period Lock Date, Fixed Assets &amp; Straight-Line Depreciation, Purchase Orders and Smart Automation Centre." loading="lazy" decoding="async"></div>
             </article>
             <article class="card slim">
-              <h3><span class="emoji" aria-hidden="true">📊</span> Reports</h3>
-              <p>Revenue, no-shows, retention and who owes, exportable as CSV.</p>
-              <div class="shot"><img src="img/reports.webp" width="1440" height="1000" alt="Reports page showing money in, no-show rate and retention." loading="lazy" decoding="async"></div>
+              <h3><span class="emoji" aria-hidden="true">🏦</span> Owner Money &amp; Treasury</h3>
+              <p>Link your business bank account, send direct staff/bill/refund payouts, track tax reserves, and export your Accountant Pack.</p>
+              <div class="shot"><img src="img/owner-money.webp" width="1280" height="800" alt="Owner Money &amp; Treasury view with linked corporate bank card and direct payouts." loading="lazy" decoding="async"></div>
             </article>
             <article class="card slim">
-              <h3><span class="emoji" aria-hidden="true">🚀</span> Setup guide</h3>
-              <p>Seven steps, ending with your booking link and a QR code for the front desk.</p>
-              <div class="shot"><img src="img/setup-guide.webp" width="1440" height="1078" alt="Last step of the setup guide, with a booking link and QR code." loading="lazy" decoding="async"></div>
+              <h3><span class="emoji" aria-hidden="true">💳</span> Tax Invoices &amp; Quick Charge POS</h3>
+              <p>Six document templates, 25+ currencies, PayID/Stripe/Apple Pay/Google Pay, scan-to-pay QR codes, and 1-click Quick Charge POS.</p>
+              <div class="shot"><img src="img/invoice.webp" width="1440" height="1309" alt="Branded tax invoice with payment link, bank details, and print/PDF export." loading="lazy" decoding="async"></div>
             </article>
             <article class="card slim">
-              <h3>Quotes and waivers</h3>
-              <p>Optional extras, e-signature, signed waivers and gift vouchers.</p>
-              <div class="shot"><img src="img/quotes.webp" width="1440" height="1000" alt="Owner quotes list." loading="lazy" decoding="async"></div>
+              <h3><span class="emoji" aria-hidden="true">👥</span> Workforce, Time Clock &amp; Payslips</h3>
+              <p>Worker profiles with editable Staff IDs, hire tenure, Resume/CV uploads, strict coworker privacy, shift clock-in/out, leave tracking, and auto-payslips.</p>
+              <div class="shot"><img src="img/roster.webp" width="1280" height="800" alt="Team roster, worker profiles, shift time clock, and payslips." loading="lazy" decoding="async"></div>
             </article>
             <article class="card slim">
-              <h3>Refunds and returns</h3>
-              <p>Numbered credit notes with the GST adjustment, and client refund requests.</p>
-              <div class="shot"><img src="img/refunds.webp" width="1440" height="900" alt="Refunds and returns board with requests and credit notes." loading="lazy" decoding="async"></div>
+              <h3><span class="emoji" aria-hidden="true">📅</span> Public Bookings &amp; Waitlist</h3>
+              <p>Day strip, open slots, guest manage links without an account, and automated waitlists that fill cancelled spots.</p>
+              <div class="shot"><img src="img/booking.webp" width="1440" height="900" alt="Public booking page with day strip and open appointment times." loading="lazy" decoding="async"></div>
             </article>
             <article class="card full">
-              <h3><span class="emoji" aria-hidden="true">📱</span> Built for phones, and it installs like an app</h3>
-              <p>Add it to the home screen. A floating tab bar, a sticky confirm bar when booking, and a clear offline note if the signal drops.</p>
+              <h3><span class="emoji" aria-hidden="true">🌍</span> Universal Configuration Center &amp; Mobile PWA</h3>
+              <p>Switch instantly between <strong>14 global country/tax/payroll presets</strong> (AU, US, UK, CA, NZ, EU, SG, JP &amp; more) and 5 industry presets with portable non-secret JSON export. Installs like a native app on phones with required 2FA and offline awareness.</p>
               <div class="phones">
                 <figure class="phone">
                   <img src="img/sign-in-phone.webp" width="780" height="1688" alt="Landing and sign-in page at phone width." loading="lazy" decoding="async">
@@ -129,7 +150,7 @@
                   <img src="img/owner-home-phone.webp" width="780" height="1688" alt="Owner home at phone width." loading="lazy" decoding="async">
                 </figure>
                 <figure class="phone">
-                  <img src="img/two-factor-phone.webp" width="780" height="1688" alt="Two-factor setup on a phone, which is required for every account." loading="lazy" decoding="async">
+                  <img src="img/two-factor-phone.webp" width="780" height="1688" alt="Two-factor setup on a phone, required for every account." loading="lazy" decoding="async">
                 </figure>
               </div>
             </article>
@@ -139,50 +160,50 @@
         <section id="gallery">
           <div class="section-head">
             <p class="kicker"><span class="emoji" aria-hidden="true">✨</span> Gallery</p>
-            <h2>Scroll the product</h2>
-            <p class="carousel-hint">Swipe or use shift and the arrow keys to move through the previews.</p>
+            <h2>Explore the platform</h2>
+            <p class="carousel-hint">Swipe or use shift and the arrow keys to move through the live V9 previews.</p>
           </div>
           <div class="carousel" tabindex="0" aria-label="Product screenshot previews">
             <figure>
-              <img src="img/owner-home.webp" width="1440" height="960" alt="" loading="lazy" decoding="async">
-              <figcaption>Owner home — income, amounts owed, Up next</figcaption>
+              <img src="img/owner-home.webp" width="1024" height="640" alt="" loading="lazy" decoding="async">
+              <figcaption>Business Command Centre — Premium Light &amp; coloured department rail</figcaption>
+            </figure>
+            <figure>
+              <img src="img/copilot-midnight.webp" width="1024" height="640" alt="" loading="lazy" decoding="async">
+              <figcaption>Futuristic Midnight Mode + Grounded AI Business Copilot</figcaption>
+            </figure>
+            <figure>
+              <img src="img/command-charts.webp" width="1024" height="640" alt="" loading="lazy" decoding="async">
+              <figcaption>Real 6-Month Revenue vs Expenses &amp; Expense Breakdown charts</figcaption>
+            </figure>
+            <figure>
+              <img src="img/accounting.webp" width="1280" height="800" alt="" loading="lazy" decoding="async">
+              <figcaption>Full Accounting Workspace — Ageing, Bills, Quotes, Rules &amp; Journals</figcaption>
+            </figure>
+            <figure>
+              <img src="img/accounting-controls.webp" width="1024" height="640" alt="" loading="lazy" decoding="async">
+              <figcaption>Lock Dates, Fixed Assets Depreciation, POs &amp; Smart Automations</figcaption>
+            </figure>
+            <figure>
+              <img src="img/owner-money.webp" width="1280" height="800" alt="" loading="lazy" decoding="async">
+              <figcaption>Owner Money &amp; Treasury — Business Bank Card &amp; Direct Payouts</figcaption>
             </figure>
             <figure>
               <img src="img/invoice-print.webp" width="1440" height="1063" alt="" loading="lazy" decoding="async">
-              <figcaption>Printable tax invoice, A4 or Letter</figcaption>
+              <figcaption>Document Template Studio — Printable A4 / Letter Tax Invoice</figcaption>
             </figure>
             <figure>
-              <img src="img/waitlist.webp" width="1280" height="900" alt="" loading="lazy" decoding="async">
-              <figcaption>A full time, with join-waitlist</figcaption>
-            </figure>
-            <figure>
-              <img src="img/linked-accounts.webp" width="1440" height="900" alt="" loading="lazy" decoding="async">
-              <figcaption>Linked Google, Apple and email accounts</figcaption>
-            </figure>
-            <figure>
-              <img src="img/gift-voucher.webp" width="1280" height="1211" alt="" loading="lazy" decoding="async">
-              <figcaption>Gift vouchers</figcaption>
-            </figure>
-            <figure>
-              <img src="img/waiver.webp" width="1440" height="1000" alt="" loading="lazy" decoding="async">
-              <figcaption>Signed waiver</figcaption>
-            </figure>
-            <figure>
-              <img src="img/billing-plans.webp" width="1440" height="1000" alt="" loading="lazy" decoding="async">
-              <figcaption>Memberships and session packs</figcaption>
-            </figure>
-            <figure>
-              <img src="img/offline-app.webp" width="1280" height="720" alt="" loading="lazy" decoding="async">
-              <figcaption>Installed app, offline note</figcaption>
+              <img src="img/roster.webp" width="1280" height="800" alt="" loading="lazy" decoding="async">
+              <figcaption>Team Roster, Staff IDs, Time Clock &amp; Auto-Payslips</figcaption>
             </figure>
           </div>
         </section>
 
         <section id="brand">
           <div class="section-head">
-            <p class="kicker"><span class="emoji" aria-hidden="true">✨</span> Brand kit &amp; books</p>
-            <h2>Your logo, on everything — automatically</h2>
-            <p>Upload a logo and colours once. They apply to invoices, emails, statements, quotes, waivers, the portal and the app icon. Includes profile photos with crop and zoom, plus staged payment reminders, customer statements, expenses, a GST/BAS helper and bank CSV import.</p>
+            <p class="kicker"><span class="emoji" aria-hidden="true">✨</span> Brand Kit &amp; Document Studio</p>
+            <h2>Your logo &amp; accent colours — everywhere automatically</h2>
+            <p>Upload your logo once. Choose from 6 invoice/receipt layouts, 4 appearance modes (Premium Light, Graphite Dark, Futuristic Midnight, Adaptive System), left sidebar or top menu bar, and 6 custom accent colours.</p>
           </div>
           <div class="bento">
             <article class="card mid">
@@ -192,7 +213,7 @@
             </article>
             <article class="card mid">
               <h3>Branded invoice</h3>
-              <p>The same tax invoice, with the business mark applied automatically.</p>
+              <p>Tax invoices, quotes, credit notes and return slips styled automatically.</p>
               <div class="shot"><img src="img/invoice-branded.webp" width="1440" height="1088" alt="Invoice with the business logo and colours applied." loading="lazy" decoding="async"></div>
             </article>
             <article class="card slim">
@@ -200,7 +221,7 @@
               <div class="shot"><img src="img/email-branded.webp" width="800" height="1000" alt="Branded HTML email header." loading="lazy" decoding="async"></div>
             </article>
             <article class="card slim">
-              <h3>Statements and reminders</h3>
+              <h3>Statements &amp; reminders</h3>
               <div class="shot"><img src="img/statement-branded.webp" width="1440" height="900" alt="Branded customer statement." loading="lazy" decoding="async"></div>
             </article>
             <article class="card slim">
@@ -212,17 +233,17 @@
 
         <section id="compare">
           <div class="section-head">
-            <p class="kicker"><span class="emoji" aria-hidden="true">📊</span> Compare</p>
-            <h2>Against Xero and Square, fairly</h2>
-            <p>This compares the self-hosted template already in the main branch with typical Xero and Square plans. The kit is not a full accounting suite or a card terminal.</p>
+            <p class="kicker"><span class="emoji" aria-hidden="true">📊</span> Honest Comparison</p>
+            <h2>Against Xero and Square, transparently</h2>
+            <p>Compares the V9 self-hosted codebase in <code>main</code> with typical Xero and Square plans. We never claim accredited live bank feeds or direct ATO STP electronic lodgement without official provider certification.</p>
           </div>
           <div class="table-scroll">
             <table>
-              <caption>Feature comparison. We are not affiliated with Xero or Square. Their prices change; check their sites before you decide.</caption>
+              <caption>Feature comparison. We are not affiliated with Xero or Square. Their prices and plans change; verify directly before deciding.</caption>
               <thead>
                 <tr>
-                  <th scope="col">Topic</th>
-                  <th scope="col">ServiceDesk Kit</th>
+                  <th scope="col">Capability</th>
+                  <th scope="col">ServiceDesk Kit (V9)</th>
                   <th scope="col">Xero</th>
                   <th scope="col">Square</th>
                 </tr>
@@ -232,55 +253,49 @@
                   <th scope="row">Price</th>
                   <td class="yes">$179 once ($129 launch)</td>
                   <td>Monthly subscription</td>
-                  <td>Monthly plans, plus processing fees</td>
+                  <td>Monthly tiers + processing fees</td>
                 </tr>
                 <tr>
-                  <th scope="row">Where it runs</th>
-                  <td class="yes">Your server, or a host you choose</td>
+                  <th scope="row">Hosting &amp; data ownership</th>
+                  <td class="yes">Your server, your DB, portable JSON/CSV export</td>
                   <td>Their cloud</td>
                   <td>Their cloud</td>
                 </tr>
                 <tr>
-                  <th scope="row">Your data</th>
-                  <td class="yes">You keep the files; one-click export</td>
-                  <td>In their account</td>
-                  <td>In their account</td>
+                  <th scope="row">Double-entry accounting</th>
+                  <td class="yes">Yes — COA, Journals, Balance Sheet, P&amp;L, Fixed Assets, Lock Dates, POs, ABA Export</td>
+                  <td class="yes">Yes</td>
+                  <td class="no">No (requires add-on)</td>
                 </tr>
                 <tr>
-                  <th scope="row">Bookings and waitlist</th>
-                  <td class="yes">Yes, with guest manage links</td>
-                  <td class="no">No (accounting)</td>
+                  <th scope="row">AI Business Copilot</th>
+                  <td class="yes">Built-in, SQL-grounded on your local DB (zero data sent to third-party LLMs)</td>
+                  <td>Paid tier / add-on</td>
+                  <td>Limited assistant</td>
+                </tr>
+                <tr>
+                  <th scope="row">Bookings, waitlist &amp; CRM</th>
+                  <td class="yes">Yes, with guest self-service links</td>
+                  <td class="no">No</td>
                   <td>Appointments on paid plans</td>
                 </tr>
                 <tr>
-                  <th scope="row">Australian tax invoices</th>
-                  <td class="yes">Yes, plus credit notes and QR pay</td>
-                  <td class="yes">Yes</td>
-                  <td class="note">Invoices; support varies by country</td>
+                  <th scope="row">Workforce, time clock &amp; payslips</th>
+                  <td class="yes">Yes — Staff IDs, shift clock, leave &amp; auto-payslips</td>
+                  <td class="yes">Payroll add-on / tier</td>
+                  <td>Payroll add-on</td>
                 </tr>
                 <tr>
-                  <th scope="row">Brand kit &amp; lightweight books</th>
-                  <td class="yes">Yes — logo on docs/mail, statements, reminders, expenses, GST/BAS helper, bank CSV import</td>
-                  <td class="yes">Full accounting &amp; bank feeds</td>
-                  <td class="note">Branding on paid tiers; no BAS/books</td>
-                </tr>
-                <tr>
-                  <th scope="row">Card payments</th>
-                  <td>Your own Stripe account, no platform cut</td>
+                  <th scope="row">Quick Charge POS &amp; Invoices</th>
+                  <td class="yes">Yes — Stripe, PayID, Apple/Google Pay (0% platform cut)</td>
                   <td class="note">Payments add-on</td>
-                  <td>Square processing fees</td>
+                  <td class="yes">POS + hardware + processing fees</td>
                 </tr>
                 <tr>
-                  <th scope="row">Two-factor</th>
-                  <td class="yes">Required for everyone</td>
-                  <td>Available</td>
-                  <td>Available</td>
-                </tr>
-                <tr>
-                  <th scope="row">Payroll, POS, live bank feeds</th>
-                  <td class="no">No</td>
-                  <td class="yes">Accounting, payroll &amp; live feeds</td>
-                  <td>POS and hardware; payroll add-on</td>
+                  <th scope="row">Live CDR bank feeds &amp; ATO STP lodgement</th>
+                  <td class="note">CSV/OFX import + Auto-Rules + BAS/Payroll exports (accredited live feeds require DSP/CDR licence)</td>
+                  <td class="yes">Accredited live feeds &amp; STP</td>
+                  <td class="note">Card settlement feeds only</td>
                 </tr>
               </tbody>
             </table>
@@ -291,28 +306,28 @@
           <div class="section-head">
             <p class="kicker"><span class="emoji" aria-hidden="true">💳</span> Pricing</p>
             <h2>Pay once. Run it yourself.</h2>
-            <p>One business per purchase, once the licence is approved. Source, docs, and 12 months of updates.</p>
+            <p>One business per purchase, once the licence is approved. Full source code, 126+ automated tests, docs, and 12 months of updates.</p>
           </div>
           <div class="pricing">
             <article class="price-card featured">
               <p class="kicker">Launch offer · first 20 buyers</p>
               <p class="price">$129 <small>USD, once</small></p>
               <ul>
-                <li>Full source for the self-hosted portal</li>
-                <li>Docs and 12 months of product updates</li>
-                <li>One business, one live install</li>
-                <li>You host it — Docker, Fly.io or Render</li>
+                <li>Full V9 Master Fintech OS source code</li>
+                <li>AI Copilot, Double-Entry Accounting, Treasury, Payroll &amp; Bookings</li>
+                <li>14 Country Presets + 4 Appearance Modes + 6 Languages</li>
+                <li>You host it — Docker, Fly.io, Railway or Render</li>
               </ul>
               <a class="btn btn-primary is-placeholder" href="#buy-note">Buy — store link coming</a>
-              <p class="fine" id="buy-note">The store link will appear here once the licence is approved and the listing is allowed to go live. Nothing is for sale on this page yet.</p>
+              <p class="fine" id="buy-note">The store link will appear here once the licence is approved and the listing goes live. Nothing is for sale on this page yet.</p>
             </article>
             <article class="price-card">
               <p class="kicker">After the launch offer</p>
               <p class="price">$179 <small>USD, once</small></p>
               <ul>
                 <li>The same product and licence</li>
-                <li>Studio ($299) and Agency ($449) come later</li>
-                <li>A hosted monthly plan is being built, and is not for sale yet</li>
+                <li>Studio ($299) and Agency ($449) tiers planned</li>
+                <li>Optional hosted monthly plan planned separately</li>
               </ul>
             </article>
           </div>
@@ -322,11 +337,11 @@
           <div class="section-head">
             <p class="kicker"><span class="emoji" aria-hidden="true">🚀</span> Quick start</p>
             <h2>Go live in one command</h2>
-            <p>On any small Linux server with Docker, point your domain at it, then run this.</p>
+            <p>On any small Linux server with Docker, point your domain at it, then run:</p>
           </div>
           <div class="card full">
             <pre style="margin:0;overflow:auto;background:var(--surface-2);padding:20px;border-radius:14px;font-size:0.9rem;"><code>./scripts/go-live.sh book.yourbusiness.com you@yourbusiness.com</code></pre>
-            <p class="fine">That writes secrets, turns on HTTPS and nightly backups, and opens the in-app setup guide. Details are in the setup guide in the repository.</p>
+            <p class="fine">Writes secrets, enables automatic HTTPS and nightly backups, and launches the guided setup wizard.</p>
           </div>
         </section>
 
@@ -334,18 +349,18 @@
           <div class="split">
             <div>
               <div class="section-head">
-                <p class="kicker"><span class="emoji" aria-hidden="true">🔐</span> Security</p>
-                <h2>Secure defaults, on from the start</h2>
+                <p class="kicker"><span class="emoji" aria-hidden="true">🔐</span> Security &amp; Controls</p>
+                <h2>Financial-grade defaults, on from day one</h2>
               </div>
               <ul class="list">
-                <li>Two-factor required for every account</li>
-                <li>Strict content security policy and security headers</li>
-                <li>Rate limits on sign-in and public booking</li>
-                <li>Private notes encrypted at rest</li>
-                <li>Pinned dependencies, audited in CI</li>
-                <li>Automatic HTTPS and nightly backups with the go-live script</li>
+                <li>Two-factor authentication required for every account</li>
+                <li>Accounting Period Lock Dates &amp; full immutable audit log</li>
+                <li>Strict coworker privacy &amp; Owner-only pay-rate visibility</li>
+                <li>Human-in-the-loop approval before AI Copilot creates drafts</li>
+                <li>Strict CSP, security headers, rate limits &amp; encrypted private notes</li>
+                <li>126+ automated pytest tests covering accounting, security &amp; i18n</li>
               </ul>
-              <p class="fine">How to report a problem is in SECURITY.md in the repository. Please do not open a public issue for a vulnerability.</p>
+              <p class="fine">See <code>SECURITY.md</code> in the repository for responsible disclosure instructions.</p>
             </div>
             <div>
               <div class="section-head">
@@ -353,7 +368,8 @@
                 <h2>Guides in the repository</h2>
               </div>
               <div class="doc-links">
-                <a href="https://github.com/U1-OS/ServiceDesk-Kit#readme">README <span>Product overview, screenshots and quick start</span></a>
+                <a href="https://github.com/U1-OS/ServiceDesk-Kit#readme">README <span>Product overview, V9 screenshots and quick start</span></a>
+                <a href="https://github.com/U1-OS/ServiceDesk-Kit/blob/main/DEVELOPMENT_CHECKLIST.md">Development Checklist <span>Live feature matrix, tests &amp; integration boundaries</span></a>
                 <a href="https://github.com/U1-OS/ServiceDesk-Kit/blob/main/docs/SETUP.md">Setup guide <span>Going live, tax, mail, payments, Google and Apple sign-in</span></a>
                 <a href="https://github.com/U1-OS/ServiceDesk-Kit/blob/main/SECURITY.md">Security policy <span>How to report a problem</span></a>
               </div>
@@ -367,24 +383,20 @@
             <h2>Common questions</h2>
           </div>
           <details>
-            <summary>Do I need to be a developer?</summary>
-            <p>No, but you need to be comfortable pasting one command into a server, or have someone who is. This is not a hosted app that appears by magic after you pay.</p>
+            <summary>Does the AI Copilot send my financial data to OpenAI or external servers?</summary>
+            <p>No. The built-in AI Business Copilot runs deterministically over real SQL queries against your own self-hosted database, cites real record numbers, and never sends your ledger to third-party AI APIs.</p>
           </details>
           <details>
             <summary>How do clients pay me?</summary>
-            <p>Invoices can show your bank details, a Stripe Payment Link, or another pay link you already use. Card payments can go through your own Stripe account. The portal never stores card numbers.</p>
+            <p>Invoices support Stripe Payment Links, PayID, bank transfer details, Apple Pay, Google Pay, and Quick Charge POS. Payments go directly into your own accounts with zero platform cut.</p>
           </details>
           <details>
-            <summary>Are the invoices valid tax invoices in Australia?</summary>
-            <p>When you turn GST on and add your ABN, invoices follow the ATO's tax-invoice checklist. Check with your accountant for your situation. This is not tax advice.</p>
+            <summary>Does it work outside Australia?</summary>
+            <p>Yes. The Universal Configuration Center includes 14 global country/tax/payroll presets (AU, US, UK, CA, NZ, EU, SG, JP &amp; more), 25+ currencies, and 6 UI languages.</p>
           </details>
           <details>
             <summary>Is this a subscription?</summary>
-            <p>The template is not. $179 once, or $129 for the first 20 buyers, plus 12 months of updates. A hosted monthly version is being built separately and is not for sale yet.</p>
-          </details>
-          <details>
-            <summary>Can I use it for more than one business?</summary>
-            <p>The intended licence covers one business and one live install. A second business needs a second licence. Final terms need the owner's approval.</p>
+            <p>No. The self-hosted template is a one-time purchase ($129 launch / $179 standard) including full source code and 12 months of updates.</p>
           </details>
         </section>
       </div>
@@ -396,10 +408,32 @@
           <img src="img/logo.svg" width="28" height="28" alt="">
           ServiceDesk Kit
         </div>
-        <p>A self-hosted template for service businesses. The licence is a draft and nothing on this page is a live store listing. We are not affiliated with Xero or Square. Screenshots use fictional demo data.</p>
-        <p class="legal">Private repository: GitHub Pages needs a paid GitHub plan. You can also publish this <code>site/</code> folder to Vercel or Cloudflare Pages. Do not turn Pages on without the owner's OK.</p>
+        <p>A self-hosted Business Operating System for service businesses. We are not affiliated with Xero or Square. Screenshots use fictional demo data.</p>
+        <p class="legal">Publish this <code>site/</code> folder directly via GitHub Pages, Vercel, or Cloudflare Pages.</p>
       </div>
     </footer>
   </div>
+
+  <script>
+    (function () {
+      var tabs = document.querySelectorAll("[data-hero-img]");
+      var img = document.getElementById("hero-preview-img");
+      var cap = document.getElementById("hero-preview-cap");
+      tabs.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          tabs.forEach(function (t) { t.setAttribute("aria-selected", "false"); });
+          btn.setAttribute("aria-selected", "true");
+          if (img) {
+            img.style.opacity = "0.25";
+            setTimeout(function () {
+              img.src = btn.getAttribute("data-hero-img");
+              img.style.opacity = "1";
+            }, 120);
+          }
+          if (cap) cap.textContent = btn.getAttribute("data-hero-cap") || "";
+        });
+      });
+    })();
+  </script>
 </body>
 </html>

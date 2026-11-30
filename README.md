@@ -30,13 +30,17 @@
 > [!NOTE]
 > This is a **self-hosted template**, not a hosted account run by us. The `LICENSE` is still a **draft** and must be approved before any sale. The Buy button is a placeholder until a store URL is added. The buyer zip is not in this repository; it belongs on Gumroad or Lemon Squeezy.
 
-## ✨ See the product
+## ✨ See the product (V9 Master Fintech OS)
 
-All pictures use fictional demo data (Northside Studio / Harbour Pilates).
+All pictures use fictional demo data (Northside Studio / Harbour Pilates). See [`DEVELOPMENT_CHECKLIST.md`](DEVELOPMENT_CHECKLIST.md) for the complete verified feature matrix and external integration boundaries.
 
-| Owner home | Tax invoice | Public booking |
+| Business Command Centre (Premium Light) | Futuristic Midnight + AI Business Copilot | Accounting Controls (Lock Dates, Fixed Assets, POs) |
 | :---: | :---: | :---: |
-| <img src="docs/assets/screenshots/owner-home.webp" alt="Owner home with a 12-week income chart, amounts owed and an Up next timeline" width="400"> | <img src="docs/assets/screenshots/invoice.webp" alt="Australian tax invoice with a pay button, QR code and action bar" width="400"> | <img src="docs/assets/screenshots/booking.webp" alt="Public booking page with a day strip and open times" width="400"> |
+| <img src="docs/assets/screenshots/owner-home.webp" alt="V9 Business Command Centre with 10-department coloured sidebar, FY selector, Quick Create, and live KPIs" width="400"> | <img src="docs/assets/screenshots/copilot-midnight.webp" alt="Futuristic Midnight Mode with Grounded AI Business Copilot answering live profit queries and showing ledger citations" width="400"> | <img src="docs/assets/screenshots/accounting-controls.webp" alt="Accounting Period Lock Date, Fixed Assets & Straight-Line Depreciation, Purchase Orders and Smart Automation Centre" width="400"> |
+
+| Live 6-Month Revenue vs Expenses & Donut | Owner Money & Treasury | Branded Tax Invoice |
+| :---: | :---: | :---: |
+| <img src="docs/assets/screenshots/command-charts.webp" alt="Real 6-Month Revenue vs Expenses bar chart and Expense Breakdown donut chart" width="400"> | <img src="docs/assets/screenshots/owner-money.webp" alt="Owner Money & Treasury with linked business bank card and direct payouts" width="400"> | <img src="docs/assets/screenshots/invoice.webp" alt="Australian tax invoice with a pay button and action bar" width="400"> |
 
 <p align="center">
   <img src="docs/assets/screenshots/sign-in.webp" alt="Landing page: Book a time, with Apple, Google and email sign-in" width="900">
