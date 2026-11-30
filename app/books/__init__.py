@@ -21,7 +21,7 @@ from ..db import audit
 from ..errors import PortalError
 from ..i18n import t
 from ..security import now_iso
-from . import accounting, bank, expenses, reminders, safety, schema, staffing, statements, taxsummary, treasury, universal_config
+from . import accounting, bank, copilot, expenses, reminders, safety, schema, staffing, statements, taxsummary, treasury, universal_config
 
 DAY = r"^\d{4}-\d{2}-\d{2}$"
 OPT_DAY = r"^(\d{4}-\d{2}-\d{2})?$"
@@ -29,6 +29,37 @@ OPT_DAY = r"^(\d{4}-\d{2}-\d{2})?$"
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class CopilotAskIn(Strict):
+    question: str = Field(min_length=1, max_length=600)
+
+
+class FixedAssetIn(Strict):
+    name: str = Field(min_length=1, max_length=140)
+    asset_code: str = Field(default="", max_length=40)
+    category: str = Field(default="Equipment", max_length=60)
+    purchase_date: str = Field(pattern=DAY)
+    cost_cents: int = Field(gt=0, le=1_000_000_000)
+    salvage_cents: int = Field(default=0, ge=0, le=1_000_000_000)
+    useful_life_months: int = Field(default=36, ge=1, le=600)
+
+
+class PurchaseOrderIn(Strict):
+    supplier: str = Field(min_length=1, max_length=140)
+    po_number: str = Field(default="", max_length=40)
+    issue_date: str = Field(pattern=DAY)
+    expected_date: str = Field(default="", pattern=OPT_DAY)
+    amount_cents: int = Field(gt=0, le=1_000_000_000)
+    notes: str = Field(default="", max_length=400)
+
+
+class LockDateIn(Strict):
+    lock_date: str = Field(default="", pattern=OPT_DAY)
+
+
+class AutomationToggleIn(Strict):
+    enabled: bool
 
 
 class StageIn(Strict):
@@ -1491,3 +1522,163 @@ def register(app, *, settings, database, session_user, management, http_call, st
             media_type="application/json; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="universal-config.json"'},
         )
+
+    # ---------- Grounded AI Business Copilot + Command Centre Real Analytics ----------
+    @app.post("/api/copilot/ask")
+    def copilot_ask(payload: CopilotAskIn, user: dict = Depends(management)):
+        with database.session() as conn:
+            return copilot.ask_copilot(conn, payload.question, user)
+
+    @app.get("/api/analytics/overview")
+    def analytics_overview(fy: str = "", user: dict = Depends(management)):
+        """Return real historical monthly revenue vs expenses, expense categories, and 30-day forecast."""
+        today = business_today(None) if False else date.today()
+        with database.session() as conn:
+            today = business_today(conn)
+            months = []
+            # Last 6 calendar months (real historical data only)
+            y, m = today.year, today.month
+            for i in range(5, -1, -1):
+                mm = m - i
+                yy = y
+                while mm <= 0:
+                    mm += 12
+                    yy -= 1
+                m_start = date(yy, mm, 1)
+                m_next = (m_start.replace(day=28) + timedelta(days=4)).replace(day=1)
+                rev_row = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END), 0) AS s "
+                    "FROM payments p JOIN invoices i ON i.id=p.invoice_id "
+                    "WHERE p.voided_at IS NULL AND i.voided_at IS NULL AND p.received_on >= ? AND p.received_on < ?",
+                    (m_start.isoformat(), m_next.isoformat()),
+                ).fetchone()
+                exp_row = conn.execute(
+                    "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses WHERE spent_on >= ? AND spent_on < ?",
+                    (m_start.isoformat(), m_next.isoformat()),
+                ).fetchone()
+                months.append({
+                    "label": m_start.strftime("%b"),
+                    "month": m_start.strftime("%Y-%m"),
+                    "revenue_cents": int(rev_row["s"] or 0),
+                    "expense_cents": int(exp_row["s"] or 0),
+                    "is_forecast": False,
+                })
+            # Category breakdown (real expenses only)
+            cats = [
+                {"category": r["category"], "total_cents": int(r["total_cents"] or 0)}
+                for r in conn.execute(
+                    "SELECT COALESCE(category, 'General') AS category, COALESCE(SUM(amount_cents), 0) AS total_cents "
+                    "FROM expenses GROUP BY category ORDER BY total_cents DESC LIMIT 6"
+                ).fetchall()
+            ]
+            open_invs = conn.execute(
+                """SELECT i.amount_cents, i.due_date,
+                          COALESCE((SELECT SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END)
+                                    FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0) AS paid_cents
+                   FROM invoices i WHERE i.voided_at IS NULL AND i.status IN ('issued','approved')"""
+            ).fetchall()
+            open_ar = sum(max(0, int(r["amount_cents"] or 0) - int(r["paid_cents"] or 0)) for r in open_invs)
+            overdue_cnt = sum(
+                1 for r in open_invs
+                if int(r["amount_cents"] or 0) > int(r["paid_cents"] or 0) and (r["due_date"] or "") < today.isoformat()
+            )
+            open_ap = int(conn.execute(
+                "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM supplier_bills WHERE status = 'unpaid'"
+            ).fetchone()["s"] or 0)
+            bank_bal = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM bank_lines").fetchone()["s"] or 0)
+            clients_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM users WHERE role='family'").fetchone()["c"] or 0)
+            bookings_cnt = int(conn.execute(
+                "SELECT COUNT(*) AS c FROM bookings WHERE status='booked' AND occurrence_date >= ?",
+                (today.isoformat(),),
+            ).fetchone()["c"] or 0)
+            cfg = universal_config.get_universal_config(conn)
+            tax_rate = float(cfg.get("tax_rate_percent") or 10.0)
+            rev_all = int(conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END), 0) AS s "
+                "FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.voided_at IS NULL AND i.voided_at IS NULL"
+            ).fetchone()["s"] or 0)
+            exp_all = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses").fetchone()["s"] or 0)
+            div = 1.0 + (tax_rate / 100.0) if tax_rate > 0 else 1.0
+            est_tax = int(round((rev_all - exp_all) - ((rev_all - exp_all) / div))) if tax_rate > 0 else 0
+            return {
+                "months": months,
+                "categories": cats,
+                "kpis": {
+                    "revenue_cents": rev_all,
+                    "expenses_cents": exp_all,
+                    "net_profit_cents": rev_all - exp_all,
+                    "bank_balance_cents": bank_bal,
+                    "open_ar_cents": open_ar,
+                    "open_ap_cents": open_ap,
+                    "overdue_count": overdue_cnt,
+                    "est_tax_cents": est_tax,
+                    "active_clients": clients_cnt,
+                    "upcoming_bookings": bookings_cnt,
+                    "forecast_30d_net_cents": bank_bal + open_ar - open_ap,
+                },
+                "tax_name": cfg.get("tax_name") or "GST",
+                "currency_symbol": cfg.get("currency_symbol") or "$",
+            }
+
+
+    # ---------- Accounting Engine V9: Fixed Assets, Lock Dates, Purchase Orders, Automation Centre ----------
+    @app.get("/api/accounting/advanced")
+    def accounting_advanced_get(user: dict = Depends(management)):
+        with database.session() as conn:
+            return {
+                "lock_date": accounting.get_lock_date(conn),
+                "fixed_assets": accounting.list_fixed_assets(conn),
+                "purchase_orders": accounting.list_purchase_orders(conn),
+                "automations": accounting.list_automations(conn),
+            }
+
+    @app.put("/api/accounting/lock-date")
+    def accounting_set_lock_date(payload: LockDateIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return accounting.set_lock_date(conn, payload.lock_date, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/fixed-assets", status_code=201)
+    def accounting_create_asset(payload: FixedAssetIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_fixed_asset(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/fixed-assets/{asset_id}/depreciate")
+    def accounting_depreciate_asset(asset_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.post_asset_depreciation(conn, asset_id, business_today(conn), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/purchase-orders", status_code=201)
+    def accounting_create_po(payload: PurchaseOrderIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_purchase_order(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/purchase-orders/{po_id}/convert")
+    def accounting_convert_po(po_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.convert_po_to_bill(conn, po_id, business_today(conn), user["id"])
+        return http_call(run)
+
+    @app.put("/api/accounting/automations/{rule_id}")
+    def accounting_toggle_automation(rule_id: int, payload: AutomationToggleIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.toggle_automation(conn, rule_id, payload.enabled, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/automations/{rule_id}/run")
+    def accounting_run_automation(rule_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.run_automation_now(conn, rule_id, business_today(conn), user["id"])
+        return http_call(run)

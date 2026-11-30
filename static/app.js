@@ -114,12 +114,44 @@ function applyBrand() {
   paintChrome();
 }
 
-function setTheme(theme) {
-  document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
-  try { localStorage.setItem("kit-theme", document.documentElement.dataset.theme); } catch (_) { /* private mode */ }
-  if (state.config) applyBrand();
+function resolveThemeMode(mode) {
+  if (mode === "system") {
+    try {
+      return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    } catch (_) { return "light"; }
+  }
+  return (mode === "dark" || mode === "midnight") ? mode : "light";
 }
+function setTheme(mode) {
+  const cleanMode = ["light", "dark", "midnight", "system"].includes(mode) ? mode : "light";
+  const resolved = resolveThemeMode(cleanMode);
+  document.documentElement.dataset.themeMode = cleanMode;
+  document.documentElement.dataset.theme = resolved;
+  try {
+    localStorage.setItem("kit-theme-mode", cleanMode);
+    localStorage.setItem("kit-theme", resolved);
+  } catch (_) { /* private mode */ }
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", resolved === "midnight" ? "#050816" : resolved === "dark" ? "#09090b" : "#f5f4ef");
+  if (state.config) applyBrand();
+  else paintChrome();
+}
+try {
+  window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
+    if ((document.documentElement.dataset.themeMode || "light") === "system") setTheme("system");
+  });
+} catch (_) {}
 const isLight = () => document.documentElement.dataset.theme === "light";
+const THEME_MODES = [
+  ["light", "Light"],
+  ["dark", "Graphite"],
+  ["midnight", "Midnight"],
+  ["system", "System"],
+];
+function nextThemeMode() {
+  const cur = document.documentElement.dataset.themeMode || "light";
+  const idx = THEME_MODES.findIndex(([id]) => id === cur);
+  return THEME_MODES[(idx + 1) % THEME_MODES.length][0];
+}
 
 /** Top bar: theme toggle, search trigger, notifications and the account menu, in the current language. */
 function paintChrome() {
@@ -146,18 +178,25 @@ function paintChrome() {
   trigger.removeAttribute("aria-label");
   const signOut = document.querySelector("#sign-out");
   signOut.innerHTML = `${icon("logout")}<span>${esc(t("auth.signOut"))}</span>`;
-  document.querySelector("#account-theme").innerHTML = `${icon(light ? "moon" : "sun")}<span>${esc(toggleLabel)}</span>`;
+  const curMode = document.documentElement.dataset.themeMode || (light ? "light" : "dark");
+  const modeLabel = (THEME_MODES.find(([id]) => id === curMode) || ["light", "Light"])[1];
+  document.querySelector("#account-theme").innerHTML = `${icon(light ? "moon" : "sun")}<span>Appearance: ${esc(modeLabel)}</span>`;
   const palHost = document.querySelector("#palette-picker");
   if (palHost) {
-    const curPal = document.documentElement.dataset.palette || "indigo";
+    const curPal = document.documentElement.dataset.palette || "emerald";
     const swatches = [
+      ["emerald", "#10b981", "Emerald"],
+      ["sapphire", "#2563eb", "Electric Blue"],
+      ["violet", "#7c3aed", "Violet AI"],
+      ["cyan", "#06b6d4", "Cyan Banking"],
       ["indigo", "#4f46e5", "Indigo"],
-      ["obsidian", "#0f172a", "Obsidian"],
-      ["emerald", "#047857", "Emerald"],
-      ["sapphire", "#1d4ed8", "Sapphire"],
-      ["amber", "#b45309", "Amber"],
+      ["amber", "#d97706", "Amber"],
     ];
-    palHost.innerHTML = `<span>${esc(t("theme.accent"))}</span><div class="palette-dots">${swatches.map(([id, hex, name]) => `<button type="button" class="palette-dot" data-set-palette="${id}" style="--dot:${hex}" title="${name}" aria-label="${name}" aria-pressed="${curPal === id}"></button>`).join("")}</div>`;
+    palHost.innerHTML = `<div class="theme-mode-grid" role="group" aria-label="Appearance mode">${THEME_MODES.map(([id, name]) => `<button type="button" class="theme-mode-btn" data-set-theme-mode="${id}" aria-pressed="${curMode === id}">${esc(name)}</button>`).join("")}</div><span>${esc(t("theme.accent"))}</span><div class="palette-dots">${swatches.map(([id, hex, name]) => `<button type="button" class="palette-dot" data-set-palette="${id}" style="--dot:${hex}" title="${name}" aria-label="${name}" aria-pressed="${curPal === id}"></button>`).join("")}</div>`;
+    palHost.querySelectorAll("[data-set-theme-mode]").forEach((btn) => btn.addEventListener("click", () => {
+      playSound("tap");
+      setTheme(btn.dataset.setThemeMode);
+    }));
     palHost.querySelectorAll("[data-set-palette]").forEach((btn) => btn.addEventListener("click", () => {
       const id = btn.dataset.setPalette;
       document.documentElement.dataset.palette = id;
@@ -168,6 +207,8 @@ function paintChrome() {
   }
   document.querySelector("#account").hidden = !signed;
   document.querySelector("#notify").hidden = !signed || Boolean(state.session?.mfa_setup_required);
+  const copilotFab = document.querySelector("#copilot-fab");
+  if (copilotFab) copilotFab.hidden = !(signed && isManager() && !state.session?.mfa_setup_required);
   if (!signed) { closeAccount(); return; }
   const me = state.session.user;
   const name = [me.first_name, me.last_name].filter(Boolean).join(" ") || me.email || "";
@@ -805,7 +846,23 @@ function shell(title, inner, actions = "") {
   const activeHub = isOwnerMgr && HUB_MAP[state.view] ? HUB_MAP[state.view][0] : state.view;
   const tabs = TAB_BAR[role] || TAB_BAR.family;
   const today = new Intl.DateTimeFormat(i18n.locale(), {dateStyle: "full", timeZone: activeZone()}).format(new Date());
-  const button = ([id, name]) => `<button type="button" data-view="${id}" data-tip="${esc(name)}" ${tabs.includes(id) || sidebarItems.length === 1 ? "data-primary" : ""} aria-current="${activeHub === id ? "page" : "false"}">${icon(id)}<span class="menu-label">${esc(name)}</span></button>`;
+  const DEPT_MAP = {
+    home: "accounting",
+    schedule: "bookings",
+    bookings: "bookings",
+    clients: "crm",
+    messages: "crm",
+    finance: "revenue",
+    treasury: "banking",
+    accounting: "accounting",
+    roster: "payroll",
+    timesheets: "payroll",
+    staff: "payroll",
+    brand: "ai",
+    settings: "expenses",
+    security: "risk",
+  };
+  const button = ([id, name]) => `<button type="button" data-view="${id}" data-dept="${DEPT_MAP[id] || "accounting"}" data-tip="${esc(name)}" ${tabs.includes(id) || sidebarItems.length === 1 ? "data-primary" : ""} aria-current="${activeHub === id ? "page" : "false"}">${icon(id)}<span class="menu-label">${esc(name)}</span></button>`;
   const groups = NAV_SECTIONS().map(([heading, ids], index) => {
     const found = sidebarItems.filter(([id]) => ids.includes(id));
     if (!found.length) return "";
@@ -1058,10 +1115,12 @@ function shortcutsPanel(items, cls = "") {
 
 async function homeView() {
   const me = state.session.user;
-  const [data, open, enrolled] = await Promise.all([
+  const isMgr = me.role === "owner" || me.role === "manager";
+  const [data, open, enrolled, analytics] = await Promise.all([
     api("/api/dashboard"),
     api("/api/open-times?include_full=true").catch(() => ({times: []})),
     api("/api/enrolments").catch(() => ({enrolments: []})),
+    isMgr ? api("/api/analytics/overview").catch(() => null) : Promise.resolve(null),
   ]);
   noteMetrics(data.metrics);
   let alerts = "";
@@ -1077,26 +1136,104 @@ async function homeView() {
   const card = (art, title, body, action = "", cls = "") => `<article class="card ${cls}"><h3><span class="card-icon">${icon(art)}</span>${esc(title)}</h3><p>${esc(body)}</p>${action}</article>`;
   let bento;
   let headActions = "";
-  if (me.role === "owner" || me.role === "manager") {
+  if (isMgr) {
     const range = state.chartRange || 12;
     const bizName = state.config?.business_name || t("nav.home");
+    const ak = analytics?.kpis || {};
+    const taxName = analytics?.tax_name || "GST";
+    const fy = state.selectedFY || "FY 2026-27";
     const execHero = `<section class="exec-hero">
       <div class="exec-hero-copy">
-        <span class="exec-hero-pill"><span class="exec-hero-dot" aria-hidden="true"></span>${esc(t("nav.home"))}</span>
+        <span class="exec-hero-pill"><span class="exec-hero-dot" aria-hidden="true"></span>${esc(t("nav.home"))} · Command Centre</span>
         <h2>${esc(bizName)}</h2>
-        <p>${esc(t("home.bookingsTitle"))} · ${esc(numberFormat(m[3]?.value || 0))} ${esc(label("participant_plural"))}</p>
+        <p>${esc(t("home.bookingsTitle"))} · ${esc(numberFormat(ak.active_clients ?? m[3]?.value ?? 0))} ${esc(label("participant_plural"))} · ${esc(numberFormat(ak.upcoming_bookings ?? 0))} upcoming</p>
+        <div class="cmd-bar">
+          <select class="cmd-fy-select" id="cmd-fy-select" aria-label="Financial Year">
+            <option value="FY 2026-27"${fy === "FY 2026-27" ? " selected" : ""}>FY 2026–27</option>
+            <option value="FY 2025-26"${fy === "FY 2025-26" ? " selected" : ""}>FY 2025–26</option>
+            <option value="All Time"${fy === "All Time" ? " selected" : ""}>All Time</option>
+          </select>
+          <button type="button" class="button secondary small" id="cmd-open-copilot" style="border-color:rgba(124,58,237,.45);color:var(--dept-ai)">Ask AI Copilot</button>
+        </div>
       </div>
       <div class="exec-hero-stats">
-        <div class="exec-hero-stat"><span>${esc(m[2]?.label || t("nav.invoices"))}</span><strong>${esc(money(m[2]?.value || 0))}</strong></div>
-        <div class="exec-hero-stat"><span>${esc(m[0]?.label || t("nav.invoices"))}</span><strong>${esc(money(m[0]?.value || 0))}</strong></div>
+        <div class="exec-hero-stat"><span>Paid Revenue</span><strong>${esc(money(ak.revenue_cents ?? m[2]?.value ?? 0))}</strong></div>
+        <div class="exec-hero-stat"><span>Net Profit</span><strong>${esc(money(ak.net_profit_cents ?? 0))}</strong></div>
+        <div class="exec-hero-stat"><span>30d Forecast (Est.)</span><strong>${esc(money(ak.forecast_30d_net_cents ?? 0))}</strong></div>
       </div>
     </section>`;
+    const deptKpi = (dept, view, ico, lbl, val, sub) => `<button type="button" class="metric" data-dept="${dept}" data-view="${view}">
+      <div class="kpi-top"><span class="kpi-label">${esc(lbl)}</span><span class="kpi-icon">${icon(ico)}</span></div>
+      <strong class="kpi-val">${esc(val)}</strong>
+      <span class="kpi-sub">${esc(sub)}</span>
+    </button>`;
+    const kpiStrip = `<div class="kpi-strip">
+      ${deptKpi("revenue", "finance", "finance", "Total Revenue", money(ak.revenue_cents ?? m[2]?.value ?? 0), m[0]?.value ? t("home.kpiOpenInvoices") : t("home.kpiAllClear"))}
+      ${deptKpi("accounting", "accounting", "sparkle", "Net Profit", money(ak.net_profit_cents ?? 0), `Expenses: ${money(ak.expenses_cents ?? 0)}`)}
+      ${deptKpi("banking", "treasury", "wallet", "Bank Balance", money(ak.bank_balance_cents ?? 0), `30d est: ${money(ak.forecast_30d_net_cents ?? 0)}`)}
+      ${deptKpi(ak.overdue_count ? "risk" : "expenses", "finance", "alert", "Receivables / Overdue", money(ak.open_ar_cents ?? m[0]?.value ?? 0), ak.overdue_count ? `${ak.overdue_count} · ${t("home.kpiNeedsAction")}` : t("home.kpiAllClear"))}
+      ${deptKpi("expenses", "accounting", "receipt", `Est. ${taxName} & Bills`, money(ak.est_tax_cents ?? 0), m[7]?.value ? `${m[7].value} · ${t("home.kpiNeedsReply")}` : `Unpaid bills: ${money(ak.open_ap_cents ?? 0)}`)}
+      ${deptKpi("crm", "people", "people", "Active Clients", numberFormat(ak.active_clients ?? m[3]?.value ?? 0), t("home.kpiActiveRoster"))}
+    </div>`;
+
+    // Real 6-Month Revenue vs Expenses SVG chart (zero fabricated data, fill-only rects)
+    const months = analytics?.months || [];
+    const maxVal = Math.max(100, ...months.flatMap((x) => [x.revenue_cents, x.expense_cents]));
+    const barSvg = months.length ? `<svg class="viz-bars-svg" viewBox="0 0 420 175" role="img" aria-label="Monthly Revenue vs Expenses">${months.map((mo, i) => {
+      const gx = 16 + i * 66;
+      const rh = Math.max(4, Math.round((mo.revenue_cents / maxVal) * 124));
+      const eh = Math.max(4, Math.round((mo.expense_cents / maxVal) * 124));
+      return `<g>
+        <rect class="viz-bar-rect" x="${gx}" y="${142 - rh}" width="22" height="${rh}" rx="4" fill="#10b981"><title>${esc(mo.label)} Revenue: ${esc(money(mo.revenue_cents))}</title></rect>
+        <rect class="viz-bar-rect" x="${gx + 26}" y="${142 - eh}" width="22" height="${eh}" rx="4" fill="#f59e0b"><title>${esc(mo.label)} Expenses: ${esc(money(mo.expense_cents))}</title></rect>
+        <text x="${gx + 24}" y="162" text-anchor="middle" fill="currentColor" opacity="0.68" font-size="11" font-weight="600">${esc(mo.label)}</text>
+      </g>`;
+    }).join("")}</svg>` : `<p class="muted">No historical transactions recorded yet.</p>`;
+
+    // Real Expense Category Breakdown Donut (conic-gradient ring)
+    const cats = analytics?.categories || [];
+    const catColors = ["#2563eb", "#10b981", "#f59e0b", "#7c3aed", "#06b6d4", "#e11d48"];
+    const catTotal = cats.reduce((s, c) => s + (c.total_cents || 0), 0);
+    let accPct = 0;
+    const stops = cats.map((c, idx) => {
+      const p = catTotal > 0 ? (c.total_cents / catTotal) * 100 : 0;
+      const s = `${catColors[idx % catColors.length]} ${accPct.toFixed(1)}% ${(accPct + p).toFixed(1)}%`;
+      accPct += p;
+      return s;
+    }).join(", ");
+    const donutBg = catTotal > 0 ? `conic-gradient(${stops})` : "conic-gradient(var(--v8-line-strong) 0% 100%)";
+    const donutHtml = `<div class="viz-donut-wrap">
+      <div class="viz-donut-ring" style="background:${donutBg}">
+        <div class="viz-donut-hole">
+          <span class="muted" style="font-size:10px">Expenses</span>
+          <strong style="font-size:13px">${esc(money(catTotal))}</strong>
+        </div>
+      </div>
+      <div class="viz-donut-list">${cats.length ? cats.map((c, idx) => `<div class="viz-donut-row"><span><i class="viz-dot" style="background:${catColors[idx % catColors.length]}"></i>${esc(c.category)}</span><strong>${esc(money(c.total_cents))}</strong></div>`).join("") : `<p class="muted" style="font-size:12.5px">Record expenses to see real category distribution.</p>`}</div>
+    </div>`;
+
+    const vizSection = `<div class="viz-grid">
+      <article class="viz-card">
+        <div class="viz-head">
+          <div><h3 style="margin:0;font-size:15px">Revenue vs Expenses (6 Months)</h3><span class="muted" style="font-size:12px">Historical ledger data · hover bars for totals</span></div>
+          <div class="viz-legend"><span><i class="viz-dot" style="background:#10b981"></i>Revenue</span><span><i class="viz-dot" style="background:#f59e0b"></i>Expenses</span></div>
+        </div>
+        ${barSvg}
+      </article>
+      <article class="viz-card">
+        <div class="viz-head">
+          <div><h3 style="margin:0;font-size:15px">Expense Breakdown</h3><span class="muted" style="font-size:12px">Real recorded categories</span></div>
+          <button type="button" class="button ghost small" data-view="accounting">Details →</button>
+        </div>
+        ${donutHtml}
+      </article>
+    </div>`;
+
     const stats = [[m[4], "schedule"], [m[5], "finance"], [m[6], "notices"], [m[8], "refunds"]].map(([item, art]) => item ? `<div class="mini-stat"><i>${icon(art)}</i><span>${esc(item.label)}</span><b>${esc(numberFormat(item.value))}</b></div>` : "").join("");
-    const kpiStrip = `<div class="kpi-strip">${metricCard(m[0], 0, "", "finance", m[0]?.value ? t("home.kpiOpenInvoices") : t("home.kpiAllClear"))}${metricCard(m[1], 1, "", "finance", m[1]?.value ? t("home.kpiNeedsAction") : t("home.kpiAllClear"))}${metricCard(m[7], 7, "", "enquiries", m[7]?.value ? t("home.kpiNeedsReply") : t("home.kpiAllClear"))}${metricCard(m[3], 3, "", "people", t("home.kpiActiveRoster"))}</div>`;
     const mainStage = `<div class="dash-main">${revenuePanel(data.revenue_weeks, m[2], range)}${upNextPanel(open.times, enrolled.enrolments)}</div>`;
-    const bottomStage = `<div class="dash-bottom"><section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}"><div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("home.bookingsTitle"))}</h2></div><div class="stats-grid">${stats}</div></section>${shortcutsPanel([["treasury", t("nav.treasury")], ["finance", t("nav.invoices")], ["enrolments", t("nav.bookings")], ["timesheets", t("nav.timesheets")], ["people", label("participant_plural")], ["settings", t("nav.settings")]])}</div>`;
-    bento = `<div class="dash-exec">${execHero}${kpiStrip}${mainStage}${bottomStage}</div>`;
-    headActions = `<button class="button secondary" type="button" data-view="treasury">${icon("wallet")}<span>${esc(t("nav.treasury"))}</span></button><button class="button magic" type="button" data-view="finance">${icon("plus")}<span>${esc(t("finance.new"))}</span></button>`;
+    const bottomStage = `<div class="dash-bottom"><section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}"><div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("home.bookingsTitle"))}</h2></div><div class="stats-grid">${stats}</div></section>${shortcutsPanel([["treasury", t("nav.treasury")], ["finance", t("nav.invoices")], ["accounting", t("nav.accounting")], ["enrolments", t("nav.bookings")], ["timesheets", t("nav.timesheets")], ["settings", t("nav.settings")]])}</div>`;
+    bento = `<div class="dash-exec">${execHero}${kpiStrip}${vizSection}${mainStage}${bottomStage}</div>`;
+    headActions = `<button class="button secondary" type="button" data-view="treasury">${icon("wallet")}<span>${esc(t("nav.treasury"))}</span></button><div class="quick-create-wrap"><button class="button magic" type="button" id="quick-create-btn" aria-haspopup="true" aria-expanded="false">${icon("plus")}<span>Quick Create ▾</span></button><div class="quick-create-menu" id="quick-create-menu" hidden><button type="button" data-qc="finance">${icon("finance")}<span>${esc(t("finance.new"))} / Quick Charge</span></button><button type="button" data-qc="accounting">${icon("receipt")}<span>Add Bill / Purchase Order</span></button><button type="button" data-qc="treasury">${icon("wallet")}<span>Record Payout / Transfer</span></button><button type="button" data-qc="people">${icon("people")}<span>Add Client</span></button><button type="button" data-qc="copilot">${icon("sparkle")}<span>Ask AI Copilot</span></button></div></div>`;
   } else if (me.role === "staff") {
     const icons = ["schedule", "roster", "clock"];
     const targets = ["schedule", "roster", "attendance"];
@@ -1107,8 +1244,27 @@ async function homeView() {
     bento = `<div class="bento family">${card("enrolments", t("home.clientBookTitle"), t("home.clientBookBody"), `<button class="button magic" type="button" data-view="enrolments">${esc(t("booking.title"))}${icon("arrow")}</button>`, "b-feature")}${m.map((item, index) => metricCard({...item, icon: icons[index]}, index, `b-k${index + 1}`, targets[index] || "")).join("")}${card("finance", t("home.clientPayTitle"), t("home.clientPayBody"), `<button class="button rim" type="button" data-view="finance">${esc(t("nav.invoices"))}${icon("arrow")}</button>`, "b-pay")}${upNextPanel(open.times, enrolled.enrolments, "wide")}</div>`;
     headActions = `<button class="button magic" type="button" data-view="enrolments">${icon("schedule")}<span>${esc(t("booking.title"))}</span></button>`;
   }
-  const guide = me.role === "owner" || me.role === "manager" ? onboard.homeCard() : "";
+  const guide = isMgr ? onboard.homeCard() : "";
   app.innerHTML = shell(greetingFor(me.first_name), `${guide}${alerts}${bento}`, headActions);
+  const qcBtn = app.querySelector("#quick-create-btn");
+  const qcMenu = app.querySelector("#quick-create-menu");
+  qcBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const openNow = qcMenu.hidden;
+    qcMenu.hidden = !openNow;
+    qcBtn.setAttribute("aria-expanded", String(openNow));
+  });
+  qcMenu?.querySelectorAll("[data-qc]").forEach((b) => b.addEventListener("click", () => {
+    qcMenu.hidden = true;
+    const target = b.dataset.qc;
+    if (target === "copilot") openCopilot();
+    else go(target);
+  }));
+  app.querySelector("#cmd-open-copilot")?.addEventListener("click", () => openCopilot());
+  app.querySelector("#cmd-fy-select")?.addEventListener("change", (e) => {
+    state.selectedFY = e.target.value;
+    toast(`Switched reporting period to ${state.selectedFY}.`, "good");
+  });
   const bindRange = () => {
     app.querySelectorAll("[data-chart-range]").forEach((btn) => btn.addEventListener("click", () => {
       state.chartRange = Number(btn.dataset.chartRange) || 12;
@@ -2485,7 +2641,10 @@ async function treasuryView() {
 }
 
 async function accountingView() {
-  const data = await api("/api/accounting/overview");
+  const [data, adv] = await Promise.all([
+    api("/api/accounting/overview"),
+    api("/api/accounting/advanced").catch(() => ({lock_date: "", fixed_assets: [], purchase_orders: [], automations: []})),
+  ]);
   const bs = data.balance_sheet || {};
   const assets = bs.assets || {};
   const liab = bs.liabilities || {};
@@ -2606,6 +2765,7 @@ async function accountingView() {
     <button type="button" class="chip" data-acct-tab="automation" aria-pressed="${acctTab === "automation"}">Bank Rules &amp; Recurring</button>
     <button type="button" class="chip" data-acct-tab="ops" aria-pressed="${acctTab === "ops"}">Inventory &amp; Projects</button>
     <button type="button" class="chip" data-acct-tab="ledger" aria-pressed="${acctTab === "ledger"}">Journals &amp; COA</button>
+    <button type="button" class="chip" data-acct-tab="controls" aria-pressed="${acctTab === "controls"}">Assets, POs &amp; Automations</button>
   </div>`;
 
   const universalSearchBar = `<section class="card acct-search-card">
@@ -2663,7 +2823,61 @@ async function accountingView() {
       <div class="table-wrap" style="max-height:380px;overflow-y:auto"><table class="table"><thead><tr><th>${esc(t("acct.code"))}</th><th>${esc(t("people.name"))}</th><th>${esc(t("treasury.type"))}</th><th>Tax</th></tr></thead><tbody>${coaRows}</tbody></table></div>
     </section>`;
 
-  const activePane = ({overview: tabOverview, bills: tabBills, automation: tabAuto, ops: tabOps, ledger: tabLedger})[acctTab] || tabOverview;
+  const fixedAssets = adv.fixed_assets || [];
+  const purchaseOrders = adv.purchase_orders || [];
+  const automations = adv.automations || [];
+  const lockDateVal = adv.lock_date || "";
+
+  const assetRows = fixedAssets.map((a) => `<tr>
+    <td><strong>${esc(a.asset_code)}</strong> · ${esc(a.name)}<div class="micro">${esc(a.category)} · Purchased ${esc(a.purchase_date)}</div></td>
+    <td class="num">${cash(a.cost_cents)}</td>
+    <td class="num">${cash(a.accumulated_depreciation_cents)}</td>
+    <td class="num"><strong>${cash(a.net_book_value_cents)}</strong></td>
+    <td class="row-actions">${a.status === "active" ? `<button class="button sm secondary" type="button" data-dep-asset="${a.id}">Post Dep (${cash(a.monthly_depreciation_cents)})</button>` : `<span class="tag">${esc(a.status)}</span>`}</td>
+  </tr>`).join("");
+
+  const poRows = purchaseOrders.map((po) => `<tr>
+    <td><strong>${esc(po.po_number)}</strong> · ${esc(po.supplier)}<div class="micro">${esc(po.notes || po.issue_date)}</div></td>
+    <td>${esc(po.expected_date || po.issue_date)}</td>
+    <td class="num">${cash(po.amount_cents)}</td>
+    <td><span class="tag">${esc(po.status)}</span></td>
+    <td class="row-actions">${po.status !== "billed" ? `<button class="button sm secondary" type="button" data-convert-po="${po.id}">Convert → Bill</button>` : `<span class="micro">Bill #${po.bill_id}</span>`}</td>
+  </tr>`).join("");
+
+  const autoRows = automations.map((r) => `<tr>
+    <td><strong>${esc(r.title)}</strong><div class="micro">${esc(r.description)}</div></td>
+    <td><span class="tag">${esc(r.trigger_type)}</span></td>
+    <td>${r.last_run_at ? `${esc(r.last_run_at.slice(0, 16).replace("T", " "))} (${r.run_count}×)` : "Never run"}</td>
+    <td class="row-actions">
+      <button class="button sm ${r.enabled ? "secondary" : "ghost"}" type="button" data-toggle-auto="${r.id}" data-next-enabled="${r.enabled ? "0" : "1"}">${r.enabled ? "Enabled" : "Paused"}</button>
+      <button class="button sm primary" type="button" data-run-auto="${r.id}">Run Now</button>
+    </td>
+  </tr>`).join("");
+
+  const tabControls = `<section class="card">
+      <div class="card-head">
+        <div><h2><span class="card-icon">${icon("shield")}</span>Accounting Period Lock Date</h2><p class="micro">Prevents posting journals, depreciation, or supplier bills dated on or before the lock date.</p></div>
+        <div class="row" style="gap:8px;align-items:center">
+          <input class="input" id="acct-lock-date" type="date" value="${esc(lockDateVal)}" style="max-width:170px">
+          <button class="button sm primary" type="button" id="acct-save-lock">Save Lock Date</button>
+          ${lockDateVal ? `<button class="button sm ghost" type="button" id="acct-clear-lock">Unlock</button>` : ""}
+        </div>
+      </div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>Fixed Assets &amp; Straight-Line Depreciation <span class="count">${fixedAssets.length}</span></h2><button class="button sm secondary" type="button" id="acct-add-asset">${icon("plus")}<span>Add Fixed Asset</span></button></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Asset</th><th class="num">Cost</th><th class="num">Accum. Dep.</th><th class="num">Net Book Value</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${assetRows || `<tr><td colspan="5"><p class="empty">No fixed assets registered yet.</p></td></tr>`}</tbody></table></div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("receipt")}</span>Purchase Orders <span class="count">${purchaseOrders.length}</span></h2><button class="button sm secondary" type="button" id="acct-add-po">${icon("plus")}<span>New Purchase Order</span></button></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>PO / Supplier</th><th>Expected</th><th class="num">Amount</th><th>Status</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${poRows || `<tr><td colspan="5"><p class="empty">No purchase orders created yet.</p></td></tr>`}</tbody></table></div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("bolt")}</span>Smart Automation Centre <span class="count">${automations.length}</span></h2></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Automation Rule</th><th>Cadence</th><th>Last Run</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${autoRows}</tbody></table></div>
+    </section>`;
+
+  const activePane = ({overview: tabOverview, bills: tabBills, automation: tabAuto, ops: tabOps, ledger: tabLedger, controls: tabControls})[acctTab] || tabOverview;
 
   app.innerHTML = shell(t("nav.accounting"), `${entityBar}${kpis}${universalSearchBar}${acctTabsBar}${activePane}`, headActions);
 
@@ -2671,6 +2885,107 @@ async function accountingView() {
     playSound("tap");
     state.acctTab = btn.dataset.acctTab;
     render();
+  }));
+
+  app.querySelector("#acct-save-lock")?.addEventListener("click", async () => {
+    const val = app.querySelector("#acct-lock-date")?.value || "";
+    try {
+      await api("/api/accounting/lock-date", {method: "PUT", body: JSON.stringify({lock_date: val})});
+      playSound("success");
+      toast(val ? `Accounting period locked through ${val}.` : "Accounting period unlocked.", "good");
+      render();
+    } catch (err) { toast(err.message, "bad"); }
+  });
+  app.querySelector("#acct-clear-lock")?.addEventListener("click", async () => {
+    try {
+      await api("/api/accounting/lock-date", {method: "PUT", body: JSON.stringify({lock_date: ""})});
+      playSound("success");
+      toast("Accounting period unlocked.", "good");
+      render();
+    } catch (err) { toast(err.message, "bad"); }
+  });
+  app.querySelector("#acct-add-asset")?.addEventListener("click", () => {
+    openDialog(`<h2>Add Fixed Asset</h2>
+      <div class="grid-2">
+        <label class="field">Asset Name<input class="input" name="name" maxlength="140" placeholder="e.g. MacBook Pro 16" required></label>
+        <label class="field">Category<input class="input" name="category" value="Equipment" maxlength="60"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">Purchase Date<input class="input" name="purchase_date" type="date" value="${todayIso}" required></label>
+        <label class="field">Useful Life (Months)<input class="input" name="useful_life_months" type="number" min="1" max="600" value="36" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">Purchase Cost<input class="input" name="cost" inputmode="decimal" placeholder="2500.00" required></label>
+        <label class="field">Salvage Value<input class="input" name="salvage" inputmode="decimal" value="0.00"></label>
+      </div>`,
+    async (f) => {
+      await api("/api/accounting/fixed-assets", {method: "POST", body: JSON.stringify({
+        name: f.get("name"),
+        category: f.get("category") || "Equipment",
+        purchase_date: f.get("purchase_date"),
+        useful_life_months: Number(f.get("useful_life_months") || 36),
+        cost_cents: toCents(f.get("cost")),
+        salvage_cents: toCents(f.get("salvage") || "0"),
+      })});
+      playSound("success");
+      toast("Fixed asset registered.", "good");
+      render();
+    });
+  });
+  app.querySelectorAll("[data-dep-asset]").forEach((btn) => btn.addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/accounting/fixed-assets/${btn.dataset.depAsset}/depreciate`, {method: "POST"});
+      playSound("success");
+      toast(`Posted depreciation journal #${res.journal_id} (${cash(res.depreciated_cents)}).`, "good");
+      render();
+    } catch (err) { toast(err.message, "bad"); }
+  }));
+  app.querySelector("#acct-add-po")?.addEventListener("click", () => {
+    openDialog(`<h2>New Purchase Order</h2>
+      <div class="grid-2">
+        <label class="field">Supplier<input class="input" name="supplier" maxlength="140" required></label>
+        <label class="field">Amount<input class="input" name="amount" inputmode="decimal" placeholder="0.00" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">Issue Date<input class="input" name="issue_date" type="date" value="${todayIso}" required></label>
+        <label class="field">Expected Delivery<input class="input" name="expected_date" type="date" value="${todayIso}"></label>
+      </div>
+      <label class="field">Notes<textarea class="textarea" name="notes" maxlength="400"></textarea></label>`,
+    async (f) => {
+      await api("/api/accounting/purchase-orders", {method: "POST", body: JSON.stringify({
+        supplier: f.get("supplier"),
+        issue_date: f.get("issue_date"),
+        expected_date: f.get("expected_date") || "",
+        amount_cents: toCents(f.get("amount")),
+        notes: f.get("notes") || "",
+      })});
+      playSound("success");
+      toast("Purchase order created.", "good");
+      render();
+    });
+  });
+  app.querySelectorAll("[data-convert-po]").forEach((btn) => btn.addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/accounting/purchase-orders/${btn.dataset.convertPo}/convert`, {method: "POST"});
+      playSound("success");
+      toast(`Converted PO to Supplier Bill #${res.bill_id}.`, "good");
+      render();
+    } catch (err) { toast(err.message, "bad"); }
+  }));
+  app.querySelectorAll("[data-toggle-auto]").forEach((btn) => btn.addEventListener("click", async () => {
+    try {
+      await api(`/api/accounting/automations/${btn.dataset.toggleAuto}`, {method: "PUT", body: JSON.stringify({enabled: btn.dataset.nextEnabled === "1"})});
+      playSound("tap");
+      render();
+    } catch (err) { toast(err.message, "bad"); }
+  }));
+  app.querySelectorAll("[data-run-auto]").forEach((btn) => btn.addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/accounting/automations/${btn.dataset.runAuto}/run`, {method: "POST"});
+      playSound("success");
+      toast(res.summary || "Automation executed.", "good");
+      render();
+    } catch (err) { toast(err.message, "bad"); }
   }));
 
   app.querySelector("#acct-add-bill")?.addEventListener("click", () => {
@@ -3443,7 +3758,11 @@ async function signOut() {
   render();
 }
 document.querySelector("#sign-out").addEventListener("click", () => { closeAccount(); signOut(); });
-document.querySelector("#account-theme").addEventListener("click", () => setTheme(isLight() ? "dark" : "light"));
+document.querySelector("#account-theme").addEventListener("click", () => {
+  const nxt = nextThemeMode();
+  setTheme(nxt);
+  toast(`Appearance: ${(THEME_MODES.find(([id]) => id === nxt) || ["", nxt])[1]}`, "good");
+});
 const navLayoutBtn = document.querySelector("#nav-layout-toggle");
 const paintNavLayoutBtn = () => {
   if (!navLayoutBtn) return;
@@ -3477,7 +3796,12 @@ document.querySelector("#account-button").addEventListener("click", (event) => {
 document.addEventListener("click", (event) => { if (!event.target.closest("#account")) closeAccount(); });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !document.querySelector("#account-menu").hidden) { closeAccount(); document.querySelector("#account-button").focus(); } });
 document.querySelector("#notify").addEventListener("click", () => go(state.notify?.view || "messages"));
-document.querySelector("#theme-toggle").addEventListener("click", () => { playSound("tap"); setTheme(isLight() ? "dark" : "light"); });
+document.querySelector("#theme-toggle").addEventListener("click", () => {
+  playSound("tap");
+  const nxt = nextThemeMode();
+  setTheme(nxt);
+  toast(`Appearance: ${(THEME_MODES.find(([id]) => id === nxt) || ["", nxt])[1]}`, "good");
+});
 document.querySelector("#sound-toggle")?.addEventListener("click", () => { setSoundEnabled(!soundEnabled()); paintChrome(); });
 document.querySelector(".topbar .brand")?.addEventListener("click", (event) => {
   if (!state.session) return;
@@ -3488,6 +3812,103 @@ document.querySelector("#open-palette").addEventListener("click", () => palette.
 document.querySelector("#locale-select").addEventListener("change", (event) => {
   chooseLocale(event.target.value, state.session?.user?.time_zone || "");
 });
+
+/* ---------- AI Business Copilot Drawer Controller ---------- */
+const copilotDrawer = document.querySelector("#copilot-drawer");
+const copilotMsgs = document.querySelector("#copilot-messages");
+const copilotInput = document.querySelector("#copilot-input");
+function fmtCopilotText(raw) {
+  return esc(String(raw || ""))
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/_(.+?)_/g, "<em>$1</em>")
+    .replace(/\n/g, "<br>");
+}
+function openCopilot(initialQuestion = "") {
+  if (!copilotDrawer) return;
+  copilotDrawer.hidden = false;
+  if (copilotMsgs && !copilotMsgs.childElementCount) {
+    appendCopilotMsg("ai", "Hi — I'm your **AI Business Copilot**. Ask me about monthly profit, overdue invoices, expenses, cash flow forecasts, tax estimates, or say **\"Prepare an invoice for $250\"**. Every figure is pulled live from your ledger.");
+  }
+  playSound("tap");
+  if (initialQuestion) {
+    askCopilotQuestion(initialQuestion);
+  } else {
+    copilotInput?.focus();
+  }
+}
+function closeCopilot() {
+  if (copilotDrawer) copilotDrawer.hidden = true;
+}
+function appendCopilotMsg(role, text, citations = [], actions = []) {
+  if (!copilotMsgs) return;
+  const div = document.createElement("div");
+  div.className = `copilot-msg ${role}`;
+  let html = `<div>${fmtCopilotText(text)}</div>`;
+  if (citations?.length) {
+    html += `<div class="copilot-citations">${citations.map((c) => `<button type="button" class="copilot-cite" data-copilot-nav="${esc(c.view || "home")}">${esc(c.label)}</button>`).join("")}</div>`;
+  }
+  if (actions?.length) {
+    html += `<div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">${actions.map((a, idx) => `<button type="button" class="button ${a.type === "approve_draft_invoice" ? "primary" : "ghost"} small" data-copilot-act="${idx}">${esc(a.label)}</button>`).join("")}</div>`;
+  }
+  div.innerHTML = html;
+  div.querySelectorAll("[data-copilot-nav]").forEach((b) => b.addEventListener("click", () => {
+    go(b.dataset.copilotNav);
+  }));
+  div.querySelectorAll("[data-copilot-act]").forEach((b) => b.addEventListener("click", async () => {
+    const act = actions[Number(b.dataset.copilotAct)];
+    if (!act) return;
+    if (act.type === "navigate" && act.view) {
+      go(act.view);
+    } else if (act.type === "approve_draft_invoice" && act.payload) {
+      b.disabled = true;
+      try {
+        const created = await api("/api/invoices", {
+          method: "POST",
+          body: JSON.stringify({
+            family_id: act.payload.family_id,
+            amount_cents: act.payload.amount_cents,
+            due_date: act.payload.due_date,
+            notes: act.payload.description,
+            issue: false,
+          }),
+        });
+        playSound("success");
+        toast(`Draft invoice ${created?.number || ""} created for ${act.payload.client_name}.`, "good");
+        appendCopilotMsg("ai", `Approved and saved **draft invoice ${created?.number || ""}** for **${act.payload.client_name}**.`, [{label: created?.number || "Open Invoices", view: "finance"}], [{type: "navigate", label: "View in Invoices", view: "finance"}]);
+      } catch (err) {
+        b.disabled = false;
+        toast(err.message || "Could not create draft invoice.", "bad");
+      }
+    }
+  }));
+  copilotMsgs.appendChild(div);
+  copilotMsgs.scrollTop = copilotMsgs.scrollHeight;
+}
+async function askCopilotQuestion(q) {
+  const clean = (q || "").trim();
+  if (!clean) return;
+  appendCopilotMsg("user", clean);
+  if (copilotInput) copilotInput.value = "";
+  try {
+    const res = await api("/api/copilot/ask", {method: "POST", body: JSON.stringify({question: clean})});
+    appendCopilotMsg("ai", res.answer || "Done.", res.citations || [], res.actions || []);
+    if (res.auto_navigate) go(res.auto_navigate);
+  } catch (err) {
+    appendCopilotMsg("ai", `Unable to query ledger: ${err.message || "Please sign in as an owner or manager."}`);
+  }
+}
+document.querySelector("#copilot-fab")?.addEventListener("click", () => {
+  if (copilotDrawer && !copilotDrawer.hidden) closeCopilot();
+  else openCopilot();
+});
+document.querySelector("#copilot-close")?.addEventListener("click", closeCopilot);
+document.querySelector("#copilot-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  askCopilotQuestion(copilotInput?.value || "");
+});
+document.querySelectorAll("[data-copilot-q]").forEach((btn) => btn.addEventListener("click", () => {
+  askCopilotQuestion(btn.dataset.copilotQ);
+}));
 
 
 let config;
