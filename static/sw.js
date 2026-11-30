@@ -4,7 +4,7 @@
 const CACHE = "portal-shell-__VERSION__";
 const SHELL = ["/", "/static/theme.css", "/static/kit.css", "/static/demand.css", "/static/auth.css", "/static/boot.js",
   "/static/app.js", "/static/ui.js", "/static/i18n.js", "/static/auth.js", "/static/demand.js", "/static/guest.js",
-  "/static/onboard.js", "/static/brand.js", "/static/brand.css", "/static/logo.svg", "/static/i18n/en.json", "/static/fonts/inter-var.woff2", "/static/fonts/space-grotesk-var.woff2"];
+  "/static/onboard.js", "/static/brand.js", "/static/brand.css", "/static/v8-rebuild.css", "/static/logo.svg", "/static/i18n/en.json", "/static/fonts/inter-var.woff2", "/static/fonts/space-grotesk-var.woff2"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
