@@ -325,8 +325,86 @@ def balance_sheet(conn, *, tax_cfg: dict, today_d: date) -> dict:
             "retained_earnings_cents": retained_earnings,
             "total_cents": net_equity,
         },
+        "forecast_30d": cashflow_forecast_30d(conn, today_d=today_d, current_cash=cash_at_bank),
         "ageing": ag,
     }
+
+
+def cashflow_forecast_30d(conn, *, today_d: date, current_cash: int) -> dict:
+    horizon = (today_d + timedelta(days=30)).isoformat()
+    invs = conn.execute(
+        "SELECT i.amount_cents, "
+        "COALESCE((SELECT SUM(CASE WHEN p.kind='payment' THEN p.amount_cents WHEN p.kind='refund' THEN -p.amount_cents ELSE 0 END) "
+        "FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0) AS paid_cents "
+        "FROM invoices i WHERE i.status IN ('approved','issued') AND i.voided_at IS NULL AND (i.due_date IS NULL OR i.due_date <= ?)",
+        (horizon,),
+    ).fetchall()
+    expected_ar = sum(max(0, int(r["amount_cents"] or 0) - int(r["paid_cents"] or 0)) for r in invs)
+    rec_rows = conn.execute(
+        "SELECT amount_cents FROM recurring_invoices WHERE active=1 AND next_run_date <= ?",
+        (horizon,),
+    ).fetchall()
+    expected_rec = sum(int(r["amount_cents"] or 0) for r in rec_rows)
+    bill_rows = conn.execute(
+        "SELECT amount_cents FROM supplier_bills WHERE status='unpaid' AND due_date <= ?",
+        (horizon,),
+    ).fetchall()
+    expected_bills = sum(int(r["amount_cents"] or 0) for r in bill_rows)
+    projected = current_cash + expected_ar + expected_rec - expected_bills
+    return {
+        "current_cash_cents": current_cash,
+        "expected_in_cents": expected_ar + expected_rec,
+        "expected_out_cents": expected_bills,
+        "projected_cash_cents": projected,
+    }
+
+
+def trial_balance_rows(conn, *, tax_cfg: dict, today_d: date) -> list[dict]:
+    bs = balance_sheet(conn, tax_cfg=tax_cfg, today_d=today_d)
+    t = treasury.summary(conn, tax_cfg=tax_cfg)
+    return [
+        {"code": "1000", "account": "Business Bank Account", "type": "Asset", "debit_cents": max(0, bs["assets"]["cash_at_bank_cents"]), "credit_cents": max(0, -bs["assets"]["cash_at_bank_cents"])},
+        {"code": "1100", "account": "Accounts Receivable", "type": "Asset", "debit_cents": bs["assets"]["accounts_receivable_cents"], "credit_cents": 0},
+        {"code": "2000", "account": "Accounts Payable (Bills)", "type": "Liability", "debit_cents": 0, "credit_cents": bs["liabilities"]["accounts_payable_cents"]},
+        {"code": "2100", "account": "Tax / GST Payable", "type": "Liability", "debit_cents": 0, "credit_cents": bs["liabilities"]["tax_payable_cents"]},
+        {"code": "3000", "account": "Owner Capital Contributed", "type": "Equity", "debit_cents": 0, "credit_cents": bs["equity"]["owner_capital_cents"]},
+        {"code": "3100", "account": "Owner Drawings", "type": "Equity", "debit_cents": bs["equity"]["owner_drawings_cents"], "credit_cents": 0},
+        {"code": "4000", "account": "Collected Sales Revenue", "type": "Revenue", "debit_cents": 0, "credit_cents": max(0, t["collected_cents"])},
+        {"code": "6900", "account": "Operating Expenses & Payouts", "type": "Expense", "debit_cents": t["expenses_cents"] + t["payouts_cents"], "credit_cents": 0},
+    ]
+
+
+def send_overdue_reminders(conn, *, today_d: date, actor_id: int) -> dict:
+    today_s = today_d.isoformat()
+    rows = conn.execute(
+        "SELECT i.id, i.number, i.amount_cents, i.due_date, u.email, u.first_name, "
+        "COALESCE((SELECT SUM(CASE WHEN p.kind='payment' THEN p.amount_cents WHEN p.kind='refund' THEN -p.amount_cents ELSE 0 END) "
+        "FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0) AS paid_cents "
+        "FROM invoices i JOIN users u ON u.id=i.family_id "
+        "WHERE i.status IN ('approved','issued') AND i.voided_at IS NULL AND i.due_date < ?",
+        (today_s,),
+    ).fetchall()
+    queued = 0
+    ts = now_iso()
+    for r in rows:
+        bal = max(0, int(r["amount_cents"] or 0) - int(r["paid_cents"] or 0))
+        if bal <= 0 or not r["email"]:
+            continue
+        inv_num = r["number"] or f"INV-{r['id']}"
+        conn.execute(
+            "INSERT INTO outbound_messages(channel, kind, to_address, subject, body, status, scheduled_for, created_at) "
+            "VALUES('email','reminder',?,?,?,'queued',?,?)",
+            (
+                r["email"],
+                f"Payment reminder: Invoice {inv_num}",
+                f"Hi {r['first_name'] or 'there'},\n\nThis is a friendly reminder that invoice {inv_num} (due {r['due_date']}) has an outstanding balance of ${bal/100:.2f}.\n\nThank you!",
+                ts,
+                ts,
+            ),
+        )
+        queued += 1
+    audit(conn, actor_id, "batch_overdue_reminders", "invoice", None, f"queued={queued}")
+    return {"queued": queued}
 
 
 def statements_html(conn, *, today_d: date, brand: dict, tax_cfg: dict, currency: str) -> str:

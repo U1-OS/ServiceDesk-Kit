@@ -241,6 +241,14 @@ def test_linked_bank_payouts_and_auto_payslip_cycles(make_client):
     assert "Balance Sheet" in stmt.text
     assert "Aged Receivables" in stmt.text
 
+    tb = client.get("/api/accounting/trial-balance.csv")
+    assert tb.status_code == 200
+    assert "Business Bank Account" in tb.text
+
+    rem = client.post("/api/accounting/send-overdue-reminders", json={})
+    assert rem.status_code == 200
+    assert "queued" in rem.json()
+
     # Confirm only current session remains
     ov2 = client.get("/api/security/overview").json()
     assert len(ov2["sessions"]) == 1

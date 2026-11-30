@@ -1221,3 +1221,26 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 currency=currency_for(conn),
             )
         return HTMLResponse(html)
+
+    @app.get("/api/accounting/trial-balance.csv")
+    def accounting_trial_balance_csv(user: dict = Depends(management)):
+        with database.session() as conn:
+            rows = accounting.trial_balance_rows(conn, tax_cfg=tax_cfg(conn), today_d=business_today(conn))
+            cur = currency_for(conn)
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["Code", "Account", "Type", f"Debit ({cur})", f"Credit ({cur})"])
+        for r in rows:
+            w.writerow([r["code"], r["account"], r["type"], f"{r['debit_cents']/100:.2f}", f"{r['credit_cents']/100:.2f}"])
+        return Response(
+            buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="trial-balance.csv"'},
+        )
+
+    @app.post("/api/accounting/send-overdue-reminders")
+    def accounting_send_overdue_reminders(user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.send_overdue_reminders(conn, today_d=business_today(conn), actor_id=user["id"])
+        return http_call(run)

@@ -2497,10 +2497,25 @@ async function accountingView() {
   const todayIso = new Date().toISOString().slice(0, 10);
 
   const headActions = `<a class="button secondary" href="/api/accounting/statements/print" target="_blank" rel="noopener">${icon("finance")}<span>${esc(t("acct.printStatements"))}</span></a>
+    <a class="button secondary" href="/api/accounting/trial-balance.csv" download>${esc(t("acct.trialBalanceCsv"))}</a>
+    <button class="button secondary" type="button" id="acct-send-reminders">${icon("bell")}<span>${esc(t("acct.sendReminders"))}</span></button>
     <button class="button secondary" type="button" id="acct-add-rec">${icon("clock")}<span>${esc(t("acct.newRecurring"))}</span></button>
     <button class="button magic" type="button" id="acct-add-bill">${icon("plus")}<span>${esc(t("acct.newBill"))}</span></button>`;
 
-  const kpis = `<div class="kpi-strip">
+  const fc = bs.forecast_30d || {};
+  const forecastBanner = `<section class="exec-hero">
+    <div class="exec-hero-copy">
+      <span class="exec-hero-pill"><span class="exec-hero-dot" aria-hidden="true"></span>${esc(t("acct.forecastTitle"))}</span>
+      <h2>${esc(money(fc.projected_cash_cents || 0))}</h2>
+      <p>${esc(t("acct.forecastSub", {inAmt: money(fc.expected_in_cents || 0), outAmt: money(fc.expected_out_cents || 0)}))}</p>
+    </div>
+    <div class="exec-hero-stats">
+      <div class="exec-hero-stat"><span>${esc(t("acct.totalAssets"))}</span><strong>${esc(money(assets.total_cents || 0))}</strong></div>
+      <div class="exec-hero-stat"><span>${esc(t("acct.netEquity"))}</span><strong>${esc(money(eq.total_cents || 0))}</strong></div>
+    </div>
+  </section>`;
+
+  const kpis = `${forecastBanner}<div class="kpi-strip">
     ${metricCard({label: t("acct.totalAssets"), value: assets.total_cents || 0, kind: "money", icon: "wallet"}, 0, "", "", `${t("acct.receivables")}: ${money(assets.accounts_receivable_cents || 0)}`)}
     ${metricCard({label: t("acct.totalLiab"), value: liab.total_cents || 0, kind: "money", icon: "alert"}, 1, "", "", `${t("acct.payables")}: ${money(liab.accounts_payable_cents || 0)}`)}
     ${metricCard({label: t("acct.netEquity"), value: eq.total_cents || 0, kind: "money", icon: "trend"}, 2, "is-safe", "", `${t("acct.asOf")} ${bs.as_of || todayIso}`)}
@@ -2616,6 +2631,12 @@ async function accountingView() {
       playSound("success");
       toast(t("acct.accountSaved"), "good");
     });
+  });
+
+  app.querySelector("#acct-send-reminders")?.addEventListener("click", async () => {
+    const res = await api("/api/accounting/send-overdue-reminders", {method: "POST", body: "{}"});
+    playSound("success");
+    toast(`${res.queued || 0} reminder(s) queued.`, "good");
   });
 
   app.querySelector("#acct-run-due")?.addEventListener("click", async () => {
