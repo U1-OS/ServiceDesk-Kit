@@ -754,31 +754,33 @@ function setupView() {
 }
 
 const HUB_MAP = {
-  people: ["people", "enrolments", "emails"],
-  enrolments: ["people", "enrolments", "emails"],
-  emails: ["people", "enrolments", "emails"],
-  treasury: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  finance: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  refunds: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  expenses: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  bank: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  tax: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  accounting: ["treasury", "finance", "refunds", "expenses", "bank", "tax", "accounting"],
-  roster: ["roster", "timesheets", "staff", "safety"],
-  timesheets: ["roster", "timesheets", "staff", "safety"],
-  staff: ["roster", "timesheets", "staff", "safety"],
-  safety: ["roster", "timesheets", "staff", "safety"],
-  settings: ["settings", "brand", "security"],
-  brand: ["settings", "brand", "security"],
-  security: ["settings", "brand", "security"],
+  people: ["people", "emails"],
+  emails: ["people", "emails"],
+  finance: ["finance", "refunds"],
+  refunds: ["finance", "refunds"],
+  treasury: ["treasury", "bank"],
+  bank: ["treasury", "bank"],
+  accounting: ["accounting", "expenses", "tax"],
+  expenses: ["accounting", "expenses", "tax"],
+  tax: ["accounting", "expenses", "tax"],
+  roster: ["roster", "safety"],
+  safety: ["roster", "safety"],
+  settings: ["settings", "security"],
+  security: ["settings", "security"],
 };
 
 const NAV_SECTIONS = () => [
-  [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "treasury", "roster", "schedule", "enrolments", "finance", "messages"]],
-  [t("nav.sectionTeam"), ["timesheets", "staff", "safety"]],
-  [t("nav.sectionBusiness"), ["settings", "brand", "security"]],
+  [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "enrolments", "schedule", "messages"]],
+  [t("nav.treasury"), ["finance", "treasury", "accounting"]],
+  [t("nav.sectionTeam"), ["roster", "timesheets", "staff", "safety"]],
+  [t("nav.sectionBusiness"), ["brand", "settings", "security"]],
 ];
-const OWNER_SIDEBAR_IDS = new Set(["mfa", "guide", "home", "people", "treasury", "roster", "settings"]);
+const OWNER_SIDEBAR_IDS = new Set([
+  "mfa", "guide", "home", "people", "enrolments",
+  "finance", "treasury", "accounting",
+  "roster", "timesheets", "staff",
+  "brand", "settings",
+]);
 const navCollapsed = () => document.body.classList.contains("nav-collapsed");
 function setNavCollapsed(value) {
   document.body.classList.toggle("nav-collapsed", value);
