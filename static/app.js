@@ -753,27 +753,30 @@ function setupView() {
 }
 
 const HUB_MAP = {
-  finance: ["finance", "refunds"],
-  refunds: ["finance", "refunds"],
-  treasury: ["treasury", "expenses", "bank", "tax"],
-  expenses: ["treasury", "expenses", "bank", "tax"],
-  bank: ["treasury", "expenses", "bank", "tax"],
-  tax: ["treasury", "expenses", "bank", "tax"],
   people: ["people", "enrolments", "emails"],
   enrolments: ["people", "enrolments", "emails"],
   emails: ["people", "enrolments", "emails"],
+  treasury: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
+  finance: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
+  refunds: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
+  expenses: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
+  bank: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
+  tax: ["treasury", "finance", "refunds", "expenses", "bank", "tax"],
   roster: ["roster", "timesheets", "staff", "safety"],
   timesheets: ["roster", "timesheets", "staff", "safety"],
   staff: ["roster", "timesheets", "staff", "safety"],
   safety: ["roster", "timesheets", "staff", "safety"],
+  settings: ["settings", "brand", "security"],
+  brand: ["settings", "brand", "security"],
+  security: ["settings", "brand", "security"],
 };
 
 const NAV_SECTIONS = () => [
-  [t("nav.sectionDaily"), ["mfa", "guide", "home", "finance", "treasury", "people", "schedule", "enrolments", "messages"]],
-  [t("nav.sectionTeam"), ["roster", "timesheets", "staff", "safety"]],
-  [t("nav.sectionBusiness"), ["brand", "security", "settings"]],
+  [t("nav.sectionDaily"), ["mfa", "guide", "home", "people", "treasury", "roster", "schedule", "enrolments", "finance", "messages"]],
+  [t("nav.sectionTeam"), ["timesheets", "staff", "safety"]],
+  [t("nav.sectionBusiness"), ["settings", "brand", "security"]],
 ];
-const OWNER_SIDEBAR_IDS = new Set(["mfa", "guide", "home", "finance", "treasury", "people", "roster", "brand", "security", "settings"]);
+const OWNER_SIDEBAR_IDS = new Set(["mfa", "guide", "home", "people", "treasury", "roster", "settings"]);
 const navCollapsed = () => document.body.classList.contains("nav-collapsed");
 function setNavCollapsed(value) {
   document.body.classList.toggle("nav-collapsed", value);
