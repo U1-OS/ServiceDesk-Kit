@@ -585,9 +585,10 @@ def universal_search(conn, query: str) -> dict:
         (like, cents_match, cents_match),
     ).fetchall()
     for r in inv_rows:
+        inv_lbl = r["number"] or f"INV-{r['id']}"
         results.append({
             "kind": "invoice", "id": r["id"],
-            "title": f"{r['number'] or f'INV-{r[\"id\"]}'} — {r['first_name'] or ''} {r['last_name'] or ''}".strip(),
+            "title": f"{inv_lbl} — {r['first_name'] or ''} {r['last_name'] or ''}".strip(),
             "sub": r["description"], "amount_cents": r["amount_cents"], "view": "finance",
         })
     # Bills
@@ -598,9 +599,10 @@ def universal_search(conn, query: str) -> dict:
         (like, cents_match, cents_match),
     ).fetchall()
     for r in bill_rows:
+        bill_lbl = r["bill_number"] or f"BILL-{r['id']}"
         results.append({
             "kind": "bill", "id": r["id"],
-            "title": f"{r['supplier_name']} ({r['bill_number'] or f'BILL-{r[\"id\"]}'})",
+            "title": f"{r['supplier_name']} ({bill_lbl})",
             "sub": r["status"], "amount_cents": r["amount_cents"], "view": "accounting",
         })
     # Clients
