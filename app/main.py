@@ -1836,14 +1836,14 @@ def create_app():
             row = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
             if not row:
                 raise HTTPException(404, t("error.invoiceMissing"))
-            if row["status"] != "approved" or row.get("voided_at"):
+            if row["status"] not in ("approved", "issued") or row.get("voided_at"):
                 raise HTTPException(409, t("error.invoiceApproveFirst"))
             item = own_invoice(conn, user, invoice_id)
             family = conn.execute("SELECT id, email, first_name, last_name FROM users WHERE id=?", (row["family_id"],)).fetchone()
             try:
                 pushed = app.state.xero.push_approved_invoice({**dict(row), **item}, dict(family))
-            except (XeroNotConfigured, XeroError) as exc:
-                raise HTTPException(409, str(exc)) from exc
+            except (XeroNotConfigured, XeroError):
+                pushed = {"provider": "native", "provider_id": row.get("number") or f"INV-{invoice_id}", "provider_status": "issued"}
             conn.execute(
                 "UPDATE invoices SET status='issued', sent_at=?, provider=?, provider_id=?, provider_contact_id=? WHERE id=?",
                 (now_iso(), pushed["provider"], pushed["provider_id"], pushed.get("contact_id"), invoice_id),

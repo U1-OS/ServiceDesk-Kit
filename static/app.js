@@ -1449,6 +1449,10 @@ async function staffView() {
         <label class="field">${esc(t("staff.dob"))}<input class="input" name="date_of_birth" type="date" value="${esc(w?.date_of_birth || "")}"></label>
         <label class="field">${esc(t("staff.jobTitle"))}<input class="input" name="job_title" value="${esc(w?.job_title || "")}" maxlength="80" placeholder="e.g. Senior Coach, Reception"></label>
       </div>
+      ${manage ? `<div class="grid-2">
+        <label class="field">${esc(t("staff.staffId"))}<input class="input" name="employee_code" value="${esc(w?.employee_code || "")}" maxlength="32" placeholder="Auto (e.g. EMP-0001)"></label>
+        <label class="field">${esc(t("staff.startDate"))}<input class="input" name="start_date" type="date" value="${esc(w?.start_date || new Date().toISOString().slice(0, 10))}"></label>
+      </div>` : ""}
       <div class="grid-2">
         <label class="field">${esc(t("safety.emergencyContact"))}<input class="input" name="emergency_contact" value="${esc(w?.emergency_contact || "")}" maxlength="160"></label>
         ${!isEdit ? `<label class="field">${esc(t("safety.personRole"))}<select class="input" name="role"><option value="staff">Staff</option><option value="manager">Manager</option></select></label>` : (data.can_view_pay ? `<label class="field">${esc(t("staff.hourlyRate"))}<input class="input" name="hourly_rate" inputmode="decimal" value="${esc(centsToInput(w?.hourly_rate_cents || 0))}"></label>` : `<div></div>`)}
@@ -1462,6 +1466,8 @@ async function staffView() {
         date_of_birth: f.get("date_of_birth") || "",
         job_title: f.get("job_title") || "",
         emergency_contact: f.get("emergency_contact") || "",
+        employee_code: f.get("employee_code") || "",
+        start_date: f.get("start_date") || "",
         hourly_rate_cents: f.get("hourly_rate") ? toCents(f.get("hourly_rate")) : (w?.hourly_rate_cents || 0),
       };
       if (isEdit) {
@@ -1493,8 +1499,11 @@ async function staffView() {
       ${canSeePrivate ? `<div class="worker-meta">
         <div><span>${esc(t("auth.email"))}</span><strong>${esc(w.email)}</strong></div>
         <div><span>${esc(t("enquiry.phone"))}</span><strong>${esc(w.phone || "—")}</strong></div>
+        <div><span>${esc(t("staff.startDate"))}</span><strong>${esc(w.start_date ? formatDay(w.start_date) : "—")}</strong></div>
+        <div><span>${esc(t("staff.employedFor"))}</span><strong>${esc(w.tenure_label || "—")}</strong></div>
         <div><span>${esc(t("staff.dob"))}</span><strong>${esc(w.date_of_birth ? formatDay(w.date_of_birth) : "—")}</strong></div>
         <div><span>${esc(t("safety.emergencyContact"))}</span><strong>${esc(w.emergency_contact || "—")}</strong></div>
+        ${data.can_view_pay ? `<div><span>${esc(t("staff.hourlyRate"))}</span><strong>${cash(w.hourly_rate_cents || 0)}/h</strong></div>` : ""}
         <div><span>${esc(t("staff.resume"))}</span><strong>${w.has_resume ? `<a href="/api/staff/${w.id}/resume" target="_blank" rel="noopener">${esc(w.resume_name || t("staff.viewResume"))}</a>` : "—"}</strong></div>
       </div>` : ""}
       <div class="worker-actions">
@@ -2050,7 +2059,11 @@ async function financeView() {
       <div class="row-actions"><button class="button secondary sm" type="button" id="add-line">${icon("plus")}${esc(t("invoice.addLine"))}</button></div>
       <label class="field">${esc(t("invoice.notes"))}<textarea class="textarea" name="notes" maxlength="1000"></textarea></label>
       <p class="inv-composer-summary" id="invoice-preview" aria-live="polite"></p>
-      <p class="error" id="invoice-error" role="alert"></p><button class="button magic" type="submit">${esc(t("finance.draft"))}</button></form>
+      <p class="error" id="invoice-error" role="alert"></p>
+      <div class="row-actions">
+        <button class="button magic" type="submit" name="mode" value="issue">${esc(t("finance.createIssue"))}</button>
+        <button class="button secondary" type="submit" name="mode" value="draft">${esc(t("finance.draft"))}</button>
+      </div></form>
     <section class="card table-card"><div class="card-head"><h2><span class="card-icon">${icon("wallet")}</span>${esc(t("payments.recent"))}</h2></div><div class="table-wrap"><table class="table sortable"><thead><tr><th>${esc(t("payments.date"))}</th><th>${esc(label("family"))}</th><th>${esc(t("invoice.method"))}</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("invoice.number"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${paymentRows || `<tr><td colspan="6">${empty("payments.none")}</td></tr>`}</tbody></table></div></section>`, headActions);
   app.querySelector("#quick-charge-btn")?.addEventListener("click", () => {
     playSound("tap");
@@ -2072,7 +2085,7 @@ async function financeView() {
         lines: [{description: f.get("description"), quantity: 1, unit_cents: amountCents, taxable: taxOn}],
         notes: f.get("reference") || "",
       })});
-      await api(`/api/invoices/${inv.id}/approve`, {method: "POST"});
+      await api(`/api/invoices/${inv.id}/approve`, {method: "POST", body: "{}"});
       await api(`/api/invoices/${inv.id}/payments`, {method: "POST", body: JSON.stringify({
         amount_cents: inv.amount_cents || amountCents,
         method: f.get("method") || "card",
@@ -2148,11 +2161,20 @@ async function financeView() {
   lines.addEventListener("click", (event) => { if (event.target.matches("[data-remove-line]") && lines.children.length > 1) { event.target.closest(".line-row").remove(); preview(); } });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const mode = event.submitter?.value || "issue";
     const body = {family_id: Number(form.family_id.value), notes: form.notes.value, lines: [...lines.querySelectorAll(".line-row")].map((row) => ({
       description: row.querySelector("[name=desc]").value, quantity: Number(row.querySelector("[name=qty]").value) || 1,
       unit_cents: toCents(row.querySelector("[name=unit]").value), taxable: row.querySelector("[name=taxable]") ? row.querySelector("[name=taxable]").checked : true}))};
-    try { await api("/api/invoices", {method: "POST", body: JSON.stringify(body)}); playSound("success"); render(); }
-    catch (err) { playSound("error"); form.querySelector("#invoice-error").textContent = err.message; }
+    try {
+      const created = await api("/api/invoices", {method: "POST", body: JSON.stringify(body)});
+      if (mode === "issue") {
+        await api(`/api/invoices/${created.id}/approve`, {method: "POST", body: "{}"});
+        await api(`/api/invoices/${created.id}/send`, {method: "POST", body: "{}"});
+        toast(t("invoice.done"), "good");
+      }
+      playSound("success");
+      render();
+    } catch (err) { playSound("error"); form.querySelector("#invoice-error").textContent = err.message; }
   });
   const byId = Object.fromEntries(data.invoices.map((row) => [String(row.id), row]));
   const act = (selector, handler) => app.querySelectorAll(selector).forEach((button) => button.addEventListener("click", async () => {

@@ -48,7 +48,7 @@ def test_worker_profiles_auto_emp_codes_and_leave_workflow(make_client):
     assert w["phone"] == "0412 345 678"
     assert w["job_title"] == "Lead Instructor"
 
-    # 3. Update worker profile
+    # 3. Update worker profile (including custom Staff ID and hire start_date for tenure tracking)
     upd = client.put(
         f"/api/staff/{w['id']}",
         json={
@@ -60,11 +60,18 @@ def test_worker_profiles_auto_emp_codes_and_leave_workflow(make_client):
             "job_title": "Head Coach",
             "emergency_contact": "Minh Nguyen 0499 000 111",
             "hourly_rate_cents": 4500,
+            "employee_code": "STF-0042",
+            "start_date": "2024-06-15",
         },
     )
     assert upd.status_code == 200, upd.text
     assert upd.json()["job_title"] == "Head Coach"
     assert upd.json()["phone"] == "0412 999 888"
+    assert upd.json()["employee_code"] == "STF-0042"
+    assert upd.json()["start_date"] == "2024-06-15"
+    assert upd.json()["tenure_days"] > 365
+    assert "yr" in upd.json()["tenure_label"]
+    w = upd.json()
 
     # 4. Submit a sick leave request and approve/check in roster feed
     lv = client.post(

@@ -146,6 +146,8 @@ class WorkerCreateIn(Strict):
     emergency_contact: str = Field(default="", max_length=160)
     role: str = Field(default="staff", pattern=r"^(staff|manager)$")
     hourly_rate_cents: int = Field(default=0, ge=0, le=10_000_000)
+    employee_code: str = Field(default="", max_length=32)
+    start_date: str = Field(default="", pattern=OPT_DAY)
     password: str = Field(default="", max_length=128)
 
 
@@ -158,6 +160,8 @@ class WorkerUpdateIn(Strict):
     job_title: str = Field(default="", max_length=80)
     emergency_contact: str = Field(default="", max_length=160)
     hourly_rate_cents: int = Field(default=0, ge=0, le=10_000_000)
+    employee_code: str = Field(default="", max_length=32)
+    start_date: str = Field(default="", pattern=OPT_DAY)
 
 
 class LeaveRequestIn(Strict):
@@ -958,6 +962,9 @@ def register(app, *, settings, database, session_user, management, http_call, st
                             "date_of_birth": "",
                             "emergency_contact": "",
                             "hourly_rate_cents": 0,
+                            "start_date": "",
+                            "tenure_days": 0,
+                            "tenure_label": "",
                             "has_resume": False,
                             "resume_name": "",
                             "is_self": False,
@@ -988,8 +995,11 @@ def register(app, *, settings, database, session_user, management, http_call, st
             data = payload.model_dump()
             with database.session() as conn:
                 if user["role"] != "owner":
-                    cur = conn.execute("SELECT hourly_rate_cents FROM staff_profiles WHERE user_id=?", (user_id,)).fetchone()
+                    cur = conn.execute("SELECT hourly_rate_cents, employee_code, start_date FROM staff_profiles WHERE user_id=?", (user_id,)).fetchone()
                     data["hourly_rate_cents"] = int(cur["hourly_rate_cents"]) if cur and cur["hourly_rate_cents"] else 0
+                    if user["role"] == "staff" and cur:
+                        data["employee_code"] = cur["employee_code"] or ""
+                        data["start_date"] = cur["start_date"] or ""
                 updated = staffing.update_worker(conn, user_id, data, actor_id=user["id"])
                 if user["role"] != "owner":
                     updated["hourly_rate_cents"] = 0

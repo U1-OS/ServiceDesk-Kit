@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS staff_profiles (
   job_title TEXT NOT NULL DEFAULT '',
   emergency_contact TEXT NOT NULL DEFAULT '',
   hourly_rate_cents INTEGER NOT NULL DEFAULT 0,
+  start_date TEXT NOT NULL DEFAULT '',
   resume_key TEXT NOT NULL DEFAULT '',
   resume_name TEXT NOT NULL DEFAULT '',
   resume_mime TEXT NOT NULL DEFAULT '',
