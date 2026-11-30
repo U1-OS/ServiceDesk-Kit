@@ -3182,3 +3182,127 @@ body {
     font-size: 13.5px !important;
   }
 }
+
+/* ==========================================================================
+   V7 LUXURY FINTECH VISUAL OVERHAUL — LUMINOUS TOPBAR, FLOATING RAIL, DEPTH
+   ========================================================================== */
+
+/* Signature 2px luminous gradient accent bar across the very top of the app */
+.topbar::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  z-index: 90;
+  background: linear-gradient(90deg, var(--primary) 0%, var(--accent) 50%, #a855f7 100%);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--primary) 70%, transparent);
+}
+
+.topbar {
+  height: 62px !important;
+  background: color-mix(in srgb, var(--surface-solid) 78%, transparent) !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--primary) 16%, var(--line)) !important;
+  box-shadow: 0 8px 32px -18px rgba(2, 6, 23, .38) !important;
+}
+
+.topbar .brand img {
+  border-radius: 9px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 35%, transparent), 0 4px 12px -4px color-mix(in srgb, var(--primary) 60%, transparent);
+}
+
+.topbar .search-trigger {
+  min-width: 240px;
+  height: 36px;
+  background: color-mix(in srgb, var(--surface-2) 90%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--line-strong)) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
+}
+
+/* Floating detached obsidian glass sidebar rail on desktop */
+@media (min-width: 861px) {
+  .workspace {
+    gap: 24px !important;
+    padding-top: 10px !important;
+  }
+  .workspace .menu {
+    border-radius: 18px !important;
+    margin-left: 8px;
+    top: 76px !important;
+    max-height: calc(100vh - 92px) !important;
+    background:
+      radial-gradient(240px 200px at 0% 0%, color-mix(in srgb, var(--primary) 22%, transparent), transparent 70%),
+      radial-gradient(220px 220px at 100% 100%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
+      linear-gradient(180deg, #0b1122 0%, #070b16 100%) !important;
+    border: 1px solid rgba(255, 255, 255, .1) !important;
+    box-shadow: 0 24px 48px -20px rgba(2, 6, 23, .65), inset 0 1px 0 rgba(255, 255, 255, .1) !important;
+  }
+}
+
+/* Bold editorial page titles & luminous eyebrow badges */
+.portal-head h1 {
+  font-family: var(--font-display) !important;
+  font-size: clamp(1.6rem, 1.35rem + .9vw, 2.15rem) !important;
+  font-weight: 750 !important;
+  letter-spacing: -.035em !important;
+  line-height: 1.1 !important;
+}
+.portal-head .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: color-mix(in srgb, var(--primary) 82%, var(--ink)) !important;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+  font-size: 10.5px !important;
+  font-weight: 700 !important;
+  letter-spacing: .09em !important;
+  margin-bottom: 6px !important;
+}
+
+/* Elevated glass cards with top specular highlight & subtle accent hover */
+.card, .metric, .treasury-act, .worker-card {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 96%, var(--primary) 2%) 0%, var(--surface) 100%) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), var(--elev-1) !important;
+}
+:root[data-theme="light"] .card,
+:root[data-theme="light"] .metric,
+:root[data-theme="light"] .treasury-act,
+:root[data-theme="light"] .worker-card {
+  background: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 10px 28px -14px rgba(15, 23, 42, .12) !important;
+}
+
+/* Richer hub tab bar with glowing active pill */
+.hub-tabs {
+  background: color-mix(in srgb, var(--surface-2) 85%, transparent) !important;
+  backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--primary) 16%, var(--line)) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06);
+}
+.hub-tab[aria-current="page"] {
+  background: linear-gradient(135deg, var(--primary) 0%, color-mix(in srgb, var(--primary) 72%, var(--accent)) 100%) !important;
+  color: #ffffff !important;
+  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--primary) 85%, transparent) !important;
+}
+.hub-tab[aria-current="page"] svg {
+  color: #ffffff !important;
+}
+
+/* Crisp table headers & subtle row hover polish */
+table.table thead th {
+  background: color-mix(in srgb, var(--surface-2) 92%, var(--primary) 4%) !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  letter-spacing: .07em !important;
+  text-transform: uppercase;
+}
+table.table tbody tr {
+  transition: background var(--fast) var(--ease);
+}
+table.table tbody tr:hover {
+  background: color-mix(in srgb, var(--primary) 6%, transparent) !important;
+}

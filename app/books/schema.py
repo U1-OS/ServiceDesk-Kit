@@ -208,6 +208,46 @@ CREATE TABLE IF NOT EXISTS recurring_invoices (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_recurring_inv_next ON recurring_invoices(active, next_run_date);
+CREATE TABLE IF NOT EXISTS journal_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_date TEXT NOT NULL,
+  reference TEXT NOT NULL DEFAULT '',
+  memo TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS journal_lines (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id INTEGER NOT NULL REFERENCES journal_entries(id) ON DELETE CASCADE,
+  account_code TEXT NOT NULL,
+  debit_cents INTEGER NOT NULL DEFAULT 0 CHECK (debit_cents >= 0),
+  credit_cents INTEGER NOT NULL DEFAULT 0 CHECK (credit_cents >= 0),
+  description TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS inventory_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sku TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  cost_cents INTEGER NOT NULL DEFAULT 0 CHECK (cost_cents >= 0),
+  sell_cents INTEGER NOT NULL DEFAULT 0 CHECK (sell_cents >= 0),
+  qty_on_hand INTEGER NOT NULL DEFAULT 0,
+  reorder_level INTEGER NOT NULL DEFAULT 5,
+  supplier_name TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS business_projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  client_name TEXT NOT NULL DEFAULT '',
+  budget_cents INTEGER NOT NULL DEFAULT 0,
+  revenue_cents INTEGER NOT NULL DEFAULT 0,
+  cost_cents INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','completed','archived')),
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
 """
 
 

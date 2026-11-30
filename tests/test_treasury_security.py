@@ -249,6 +249,43 @@ def test_linked_bank_payouts_and_auto_payslip_cycles(make_client):
     assert rem.status_code == 200
     assert "queued" in rem.json()
 
+    # 6. Double-Entry Journal, Inventory, Projects, Auto Tax Vault & Universal Search
+    jrn = client.post(
+        "/api/accounting/journals",
+        json={
+            "entry_date": "2026-03-16",
+            "reference": "JRN-001",
+            "memo": "Equipment depreciation",
+            "lines": [
+                {"account_code": "6900", "debit_cents": 15000, "credit_cents": 0, "description": "Depreciation"},
+                {"account_code": "1000", "debit_cents": 0, "credit_cents": 15000, "description": "Cash offset"},
+            ],
+        },
+    )
+    assert jrn.status_code == 201, jrn.text
+
+    inv_it = client.post(
+        "/api/accounting/inventory",
+        json={"sku": "KIT-01", "name": "Starter Pack", "cost_cents": 2000, "sell_cents": 5000, "qty_on_hand": 12, "reorder_level": 5},
+    )
+    assert inv_it.status_code == 201, inv_it.text
+    assert inv_it.json()["margin_pct"] == 60.0
+    adj = client.post(f"/api/accounting/inventory/{inv_it.json()['id']}/adjust", json={"delta": -2})
+    assert adj.status_code == 200 and adj.json()["qty_on_hand"] == 10
+
+    prj = client.post(
+        "/api/accounting/projects",
+        json={"code": "PRJ-01", "name": "Q1 Expansion", "client_name": "Internal", "revenue_cents": 250000, "cost_cents": 90000},
+    )
+    assert prj.status_code == 201 and prj.json()["profit_cents"] == 160000
+
+    tv = client.post("/api/accounting/auto-tax-vault", json={})
+    assert tv.status_code == 200 and "transferred_cents" in tv.json()
+
+    srch = client.get("/api/accounting/search?q=Starter")
+    assert srch.status_code == 200
+    assert any(r["kind"] == "inventory" for r in srch.json()["results"])
+
     # Confirm only current session remains
     ov2 = client.get("/api/security/overview").json()
     assert len(ov2["sessions"]) == 1

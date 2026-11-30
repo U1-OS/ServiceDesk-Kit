@@ -212,6 +212,43 @@ class RecurringToggleIn(Strict):
     active: bool
 
 
+class JournalLineIn(Strict):
+    account_code: str = Field(min_length=1, max_length=16)
+    debit_cents: int = Field(default=0, ge=0, le=500_000_000)
+    credit_cents: int = Field(default=0, ge=0, le=500_000_000)
+    description: str = Field(default="", max_length=160)
+
+
+class JournalIn(Strict):
+    entry_date: str = Field(default="", pattern=OPT_DAY)
+    reference: str = Field(default="", max_length=60)
+    memo: str = Field(min_length=1, max_length=240)
+    lines: list[JournalLineIn] = Field(min_length=2, max_length=20)
+
+
+class InventoryIn(Strict):
+    sku: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=120)
+    cost_cents: int = Field(default=0, ge=0, le=500_000_000)
+    sell_cents: int = Field(default=0, ge=0, le=500_000_000)
+    qty_on_hand: int = Field(default=0, ge=0, le=10_000_000)
+    reorder_level: int = Field(default=5, ge=0, le=1_000_000)
+    supplier_name: str = Field(default="", max_length=120)
+
+
+class InventoryAdjustIn(Strict):
+    delta: int = Field(ge=-100_000, le=100_000)
+
+
+class ProjectIn(Strict):
+    code: str = Field(min_length=1, max_length=24)
+    name: str = Field(min_length=1, max_length=120)
+    client_name: str = Field(default="", max_length=120)
+    budget_cents: int = Field(default=0, ge=0, le=500_000_000)
+    revenue_cents: int = Field(default=0, ge=0, le=500_000_000)
+    cost_cents: int = Field(default=0, ge=0, le=500_000_000)
+
+
 def _csv_cell(value) -> str:
     text = "" if value is None else str(value)
     return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") and not text.lstrip("-").replace(".", "").isdigit() else text
@@ -1147,6 +1184,9 @@ def register(app, *, settings, database, session_user, management, http_call, st
                     "coa": accounting.list_coa(conn),
                     "bills": accounting.list_bills(conn),
                     "recurring": accounting.list_recurring(conn),
+                    "journals": accounting.list_journals(conn),
+                    "inventory": accounting.list_inventory(conn),
+                    "projects": accounting.list_projects(conn),
                     "clients": [dict(r) for r in clients],
                     "can_pay": user["role"] == "owner",
                     "currency": currency_for(conn),
@@ -1244,3 +1284,45 @@ def register(app, *, settings, database, session_user, management, http_call, st
             with database.session() as conn:
                 return accounting.send_overdue_reminders(conn, today_d=business_today(conn), actor_id=user["id"])
         return http_call(run)
+
+    @app.post("/api/accounting/journals", status_code=201)
+    def accounting_create_journal(payload: JournalIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_journal(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/inventory", status_code=201)
+    def accounting_upsert_inventory(payload: InventoryIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.upsert_inventory(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/inventory/{item_id}/adjust")
+    def accounting_adjust_inventory(item_id: int, payload: InventoryAdjustIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.adjust_inventory(conn, item_id, payload.delta, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/projects", status_code=201)
+    def accounting_create_project(payload: ProjectIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_project(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/auto-tax-vault")
+    def accounting_auto_tax_vault(user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return accounting.auto_tax_vault(conn, tax_cfg=tax_cfg(conn), actor_id=user["id"])
+        return http_call(run)
+
+    @app.get("/api/accounting/search")
+    def accounting_universal_search(q: str = "", user: dict = Depends(management)):
+        with database.session() as conn:
+            return accounting.universal_search(conn, q)

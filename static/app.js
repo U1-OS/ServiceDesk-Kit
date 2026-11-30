@@ -2493,13 +2493,16 @@ async function accountingView() {
   const coa = data.coa || [];
   const bills = data.bills || [];
   const recurring = data.recurring || [];
+  const journals = data.journals || [];
+  const inventory = data.inventory || [];
+  const projects = data.projects || [];
   const clients = data.clients || [];
   const todayIso = new Date().toISOString().slice(0, 10);
 
   const headActions = `<a class="button secondary" href="/api/accounting/statements/print" target="_blank" rel="noopener">${icon("finance")}<span>${esc(t("acct.printStatements"))}</span></a>
     <a class="button secondary" href="/api/accounting/trial-balance.csv" download>${esc(t("acct.trialBalanceCsv"))}</a>
+    ${data.can_pay ? `<button class="button secondary" type="button" id="acct-tax-vault">${icon("shield")}<span>${esc(t("acct.autoTaxVault"))}</span></button>` : ""}
     <button class="button secondary" type="button" id="acct-send-reminders">${icon("bell")}<span>${esc(t("acct.sendReminders"))}</span></button>
-    <button class="button secondary" type="button" id="acct-add-rec">${icon("clock")}<span>${esc(t("acct.newRecurring"))}</span></button>
     <button class="button magic" type="button" id="acct-add-bill">${icon("plus")}<span>${esc(t("acct.newBill"))}</span></button>`;
 
   const fc = bs.forecast_30d || {};
@@ -2546,14 +2549,62 @@ async function accountingView() {
     <td>${esc(c.tax_default)}</td>
   </tr>`).join("");
 
-  app.innerHTML = shell(t("nav.accounting"), `${kpis}
+  const invRows = inventory.map((it) => `<tr>
+    <td><span class="mono"><strong>${esc(it.sku)}</strong></span></td>
+    <td><strong>${esc(it.name)}</strong>${it.supplier_name ? `<span class="micro">${esc(it.supplier_name)}</span>` : ""}</td>
+    <td class="num">${cash(it.cost_cents)} / <strong>${cash(it.sell_cents)}</strong><span class="micro">${it.margin_pct}% margin</span></td>
+    <td class="num"><span class="pill" data-status="${it.low_stock ? "overdue" : "confirmed"}">${it.qty_on_hand}</span></td>
+    <td class="row-actions"><button class="button sm ghost" type="button" data-adj-inv="${it.id}" data-delta="-1">−1</button><button class="button sm secondary" type="button" data-adj-inv="${it.id}" data-delta="5">+5</button></td>
+  </tr>`).join("");
+
+  const projRows = projects.map((p) => `<tr>
+    <td><span class="mono"><strong>${esc(p.code)}</strong></span></td>
+    <td><strong>${esc(p.name)}</strong>${p.client_name ? `<span class="micro">${esc(p.client_name)}</span>` : ""}</td>
+    <td class="num">${cash(p.revenue_cents)}</td>
+    <td class="num">${cash(p.cost_cents)}</td>
+    <td class="num"><strong class="${p.profit_cents >= 0 ? "tx-in" : "tx-out"}">${cash(p.profit_cents)}</strong><span class="micro">${p.margin_pct}%</span></td>
+  </tr>`).join("");
+
+  const jRows = journals.map((j) => `<tr>
+    <td>${esc(formatDay(j.entry_date))}</td>
+    <td><strong>${esc(j.memo)}</strong>${j.reference ? `<span class="micro">${esc(j.reference)}</span>` : ""}</td>
+    <td><span class="micro">${esc((j.lines || []).map((l) => `${l.account_code} ${l.debit_cents ? `Dr ${money(l.debit_cents)}` : `Cr ${money(l.credit_cents)}`}`).join(" · "))}</span></td>
+    <td class="num"><strong>${cash(j.total_cents)}</strong></td>
+  </tr>`).join("");
+
+  const universalSearchBar = `<section class="card" style="padding:14px 18px;margin-bottom:18px">
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <label class="search-box" style="flex:1;min-width:240px">${icon("search")}<input type="search" id="acct-uni-search" placeholder="${esc(t("acct.universalSearchPh"))}" aria-label="${esc(t("acct.universalSearchPh"))}"></label>
+      <button class="button sm secondary" type="button" id="acct-add-rec">${icon("clock")}<span>${esc(t("acct.newRecurring"))}</span></button>
+      <button class="button sm secondary" type="button" id="acct-add-inv">${icon("plus")}<span>${esc(t("acct.newInventory"))}</span></button>
+      <button class="button sm secondary" type="button" id="acct-add-proj">${icon("sparkle")}<span>${esc(t("acct.newProject"))}</span></button>
+      <button class="button sm secondary" type="button" id="acct-add-journal">${icon("audit")}<span>${esc(t("acct.newJournal"))}</span></button>
+    </div>
+    <div id="acct-uni-results" style="margin-top:10px;display:none"></div>
+  </section>`;
+
+  app.innerHTML = shell(t("nav.accounting"), `${kpis}${universalSearchBar}
     <section class="card table-card">
       <div class="card-head"><h2><span class="card-icon">${icon("finance")}</span>${esc(t("acct.billsTitle"))} <span class="count">${bills.length}</span></h2></div>
       <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.supplier"))}</th><th>${esc(t("acct.account"))}</th><th>${esc(t("invoice.due"))}</th><th class="num">${esc(t("finance.amount"))}</th><th>${esc(t("common.status"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${billRows || `<tr><td colspan="6">${empty("acct.noBills")}</td></tr>`}</tbody></table></div>
     </section>
+    <div class="grid-2">
+      <section class="card table-card">
+        <div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("acct.inventoryTitle"))} <span class="count">${inventory.length}</span></h2></div>
+        <div class="table-wrap"><table class="table"><thead><tr><th>SKU</th><th>${esc(t("people.name"))}</th><th class="num">Cost / Sell</th><th class="num">Qty</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${invRows || `<tr><td colspan="5">${empty("acct.noInventory")}</td></tr>`}</tbody></table></div>
+      </section>
+      <section class="card table-card">
+        <div class="card-head"><h2><span class="card-icon">${icon("trend")}</span>${esc(t("acct.projectsTitle"))} <span class="count">${projects.length}</span></h2></div>
+        <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("acct.code"))}</th><th>${esc(t("people.name"))}</th><th class="num">Rev</th><th class="num">Cost</th><th class="num">Profit</th></tr></thead><tbody>${projRows || `<tr><td colspan="5">${empty("acct.noProjects")}</td></tr>`}</tbody></table></div>
+      </section>
+    </div>
     <section class="card table-card">
       <div class="card-head"><h2><span class="card-icon">${icon("clock")}</span>${esc(t("acct.recurringTitle"))} <span class="count">${recurring.length}</span></h2><button class="button sm secondary" type="button" id="acct-run-due">${icon("play")}<span>${esc(t("acct.runDueNow"))}</span></button></div>
       <div class="table-wrap"><table class="table"><thead><tr><th>${esc(label("family"))}</th><th>${esc(t("acct.cadence"))}</th><th>${esc(t("acct.nextRun"))}</th><th class="num">${esc(t("finance.amount"))}</th><th><span class="visually-hidden">${esc(t("refunds.actions"))}</span></th></tr></thead><tbody>${recRows || `<tr><td colspan="5">${empty("acct.noRecurring")}</td></tr>`}</tbody></table></div>
+    </section>
+    <section class="card table-card">
+      <div class="card-head"><h2><span class="card-icon">${icon("audit")}</span>${esc(t("acct.journalsTitle"))} <span class="count">${journals.length}</span></h2></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>${esc(t("roster.date"))}</th><th>Memo</th><th>Double-Entry Lines</th><th class="num">${esc(t("finance.amount"))}</th></tr></thead><tbody>${jRows || `<tr><td colspan="4">${empty("acct.noJournals")}</td></tr>`}</tbody></table></div>
     </section>
     <div class="grid-2">
       <section class="card table-card">
@@ -2664,6 +2715,109 @@ async function accountingView() {
     playSound("tap");
     render();
   }));
+
+  app.querySelector("#acct-tax-vault")?.addEventListener("click", async () => {
+    const res = await api("/api/accounting/auto-tax-vault", {method: "POST", body: "{}"});
+    playSound("success");
+    toast(res.transferred_cents > 0 ? `${money(res.transferred_cents)} reserved to Auto Tax Vault.` : (res.message || "Tax vault up to date."), "good");
+    render();
+  });
+
+  app.querySelector("#acct-add-inv")?.addEventListener("click", () => {
+    openDialog(`<h2>${esc(t("acct.newInventory"))}</h2>
+      <div class="grid-2">
+        <label class="field">SKU<input class="input" name="sku" maxlength="32" placeholder="e.g. SKU-101" required></label>
+        <label class="field">${esc(t("people.name"))}<input class="input" name="name" maxlength="120" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">Cost price<input class="input" name="cost" inputmode="decimal" placeholder="0.00"></label>
+        <label class="field">Sell price<input class="input" name="sell" inputmode="decimal" placeholder="0.00" required></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">Qty on hand<input class="input" name="qty" type="number" min="0" value="10" required></label>
+        <label class="field">Low-stock alert at<input class="input" name="reorder" type="number" min="0" value="5"></label>
+      </div>
+      <label class="field">${esc(t("acct.supplier"))}<input class="input" name="supplier_name" maxlength="120"></label>`,
+    async (f) => {
+      await api("/api/accounting/inventory", {method: "POST", body: JSON.stringify({
+        sku: f.get("sku"), name: f.get("name"), cost_cents: toCents(f.get("cost") || "0"),
+        sell_cents: toCents(f.get("sell") || "0"), qty_on_hand: Number(f.get("qty") || 0),
+        reorder_level: Number(f.get("reorder") || 5), supplier_name: f.get("supplier_name") || "",
+      })});
+      playSound("success");
+      toast(t("acct.inventorySaved"), "good");
+    });
+  });
+
+  app.querySelectorAll("[data-adj-inv]").forEach((btn) => btn.addEventListener("click", async () => {
+    await api(`/api/accounting/inventory/${btn.dataset.adjInv}/adjust`, {method: "POST", body: JSON.stringify({delta: Number(btn.dataset.delta)})});
+    playSound("tap");
+    render();
+  }));
+
+  app.querySelector("#acct-add-proj")?.addEventListener("click", () => {
+    openDialog(`<h2>${esc(t("acct.newProject"))}</h2>
+      <div class="grid-2">
+        <label class="field">${esc(t("acct.code"))}<input class="input" name="code" maxlength="24" placeholder="e.g. PRJ-01" required></label>
+        <label class="field">${esc(t("people.name"))}<input class="input" name="name" maxlength="120" required></label>
+      </div>
+      <label class="field">${esc(label("family"))}<input class="input" name="client_name" maxlength="120"></label>
+      <div class="grid-2">
+        <label class="field">Revenue<input class="input" name="revenue" inputmode="decimal" placeholder="0.00"></label>
+        <label class="field">Cost<input class="input" name="cost" inputmode="decimal" placeholder="0.00"></label>
+      </div>`,
+    async (f) => {
+      await api("/api/accounting/projects", {method: "POST", body: JSON.stringify({
+        code: f.get("code"), name: f.get("name"), client_name: f.get("client_name") || "",
+        revenue_cents: toCents(f.get("revenue") || "0"), cost_cents: toCents(f.get("cost") || "0"),
+      })});
+      playSound("success");
+      toast(t("acct.projectSaved"), "good");
+    });
+  });
+
+  app.querySelector("#acct-add-journal")?.addEventListener("click", () => {
+    const coaOpts = coa.map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${esc(c.name)}</option>`).join("");
+    openDialog(`<h2>${esc(t("acct.newJournal"))}</h2>
+      <div class="grid-2">
+        <label class="field">${esc(t("roster.date"))}<input class="input" name="entry_date" type="date" value="${todayIso}" required></label>
+        <label class="field">${esc(t("invoice.referenceLabel"))}<input class="input" name="reference" maxlength="60" placeholder="e.g. JRN-001"></label>
+      </div>
+      <label class="field">Memo<input class="input" name="memo" maxlength="240" required></label>
+      <div class="grid-2">
+        <label class="field">Debit account<select class="input" name="dr_acct">${coaOpts}</select></label>
+        <label class="field">Credit account<select class="input" name="cr_acct">${coaOpts}</select></label>
+      </div>
+      <label class="field">${esc(t("payments.amount"))}<input class="input" name="amount" inputmode="decimal" placeholder="0.00" required></label>`,
+    async (f) => {
+      const amt = toCents(f.get("amount"));
+      await api("/api/accounting/journals", {method: "POST", body: JSON.stringify({
+        entry_date: f.get("entry_date"), reference: f.get("reference") || "", memo: f.get("memo"),
+        lines: [
+          {account_code: f.get("dr_acct"), debit_cents: amt, credit_cents: 0, description: f.get("memo")},
+          {account_code: f.get("cr_acct"), debit_cents: 0, credit_cents: amt, description: f.get("memo")},
+        ],
+      })});
+      playSound("success");
+      toast(t("acct.journalSaved"), "good");
+    });
+  });
+
+  let searchTimer = null;
+  app.querySelector("#acct-uni-search")?.addEventListener("input", (e) => {
+    clearTimeout(searchTimer);
+    const val = e.target.value.trim();
+    const box = app.querySelector("#acct-uni-results");
+    if (!val) { box.style.display = "none"; box.innerHTML = ""; return; }
+    searchTimer = setTimeout(async () => {
+      const res = await api(`/api/accounting/search?q=${encodeURIComponent(val)}`);
+      const items = res.results || [];
+      box.style.display = "block";
+      box.innerHTML = items.length
+        ? `<div class="client-mini-list">${items.map((it) => `<div class="client-mini-item" style="cursor:pointer" data-view="${esc(it.view)}"><span><span class="tag">${esc(it.kind)}</span> <strong>${esc(it.title)}</strong> <span class="micro">${esc(it.sub || "")}</span></span>${it.amount_cents != null ? `<strong>${cash(it.amount_cents)}</strong>` : ""}</div>`).join("")}</div>`
+        : `<p class="micro">${esc(t("acct.noSearchResults"))}</p>`;
+    }, 180);
+  });
 }
 
 async function securityView() {

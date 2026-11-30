@@ -407,6 +407,229 @@ def send_overdue_reminders(conn, *, today_d: date, actor_id: int) -> dict:
     return {"queued": queued}
 
 
+# ---------- Double-Entry Journal Entries (Sage / Xero Accountant Depth) ----------
+def list_journals(conn) -> list[dict]:
+    entries = conn.execute("SELECT * FROM journal_entries ORDER BY entry_date DESC, id DESC LIMIT 40").fetchall()
+    out = []
+    for e in entries:
+        d = dict(e)
+        lines = conn.execute(
+            "SELECT l.*, c.name AS account_name FROM journal_lines l "
+            "LEFT JOIN chart_of_accounts c ON c.code=l.account_code WHERE l.entry_id=? ORDER BY l.id",
+            (e["id"],),
+        ).fetchall()
+        d["lines"] = [dict(x) for x in lines]
+        d["total_cents"] = sum(int(x["debit_cents"]) for x in d["lines"])
+        out.append(d)
+    return out
+
+
+def create_journal(conn, payload: dict, actor_id: int) -> dict:
+    ensure_default_coa(conn)
+    entry_date = (payload.get("entry_date") or date.today().isoformat()).strip()
+    try:
+        date.fromisoformat(entry_date)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid journal date.") from exc
+    memo = (payload.get("memo") or "").strip()[:240]
+    if not memo:
+        raise PortalError(400, "Journal memo is required.")
+    lines = payload.get("lines") or []
+    if len(lines) < 2:
+        raise PortalError(400, "A double-entry journal requires at least 2 lines.")
+    tot_dr = sum(max(0, int(l.get("debit_cents") or 0)) for l in lines)
+    tot_cr = sum(max(0, int(l.get("credit_cents") or 0)) for l in lines)
+    if tot_dr <= 0 or tot_dr != tot_cr:
+        raise PortalError(400, "Journal entry must balance: total debits must equal total credits.")
+    eid = conn.execute(
+        "INSERT INTO journal_entries(entry_date, reference, memo, created_by, created_at) VALUES(?,?,?,?,?)",
+        (entry_date, (payload.get("reference") or "").strip()[:60], memo, actor_id, now_iso()),
+    ).lastrowid
+    for l in lines:
+        conn.execute(
+            "INSERT INTO journal_lines(entry_id, account_code, debit_cents, credit_cents, description) VALUES(?,?,?,?,?)",
+            (eid, str(l.get("account_code") or "6900")[:16], max(0, int(l.get("debit_cents") or 0)),
+             max(0, int(l.get("credit_cents") or 0)), (l.get("description") or "").strip()[:160]),
+        )
+    audit(conn, actor_id, "journal_post", "journal_entry", eid, f"{tot_dr}c {memo[:60]}")
+    return next(j for j in list_journals(conn) if j["id"] == eid)
+
+
+# ---------- Inventory & Stock Tracking (MYOB / Xero / Square Retail) ----------
+def list_inventory(conn) -> list[dict]:
+    rows = conn.execute("SELECT * FROM inventory_items WHERE active=1 ORDER BY name").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        sell = int(d["sell_cents"] or 0)
+        cost = int(d["cost_cents"] or 0)
+        d["margin_pct"] = round(((sell - cost) / sell) * 100, 1) if sell > 0 else 0.0
+        d["low_stock"] = int(d["qty_on_hand"] or 0) <= int(d["reorder_level"] or 0)
+        out.append(d)
+    return out
+
+
+def upsert_inventory(conn, payload: dict, actor_id: int) -> dict:
+    sku = "".join(ch for ch in (payload.get("sku") or "").strip().upper() if ch.isalnum() or ch in "-_")[:32]
+    name = (payload.get("name") or "").strip()[:120]
+    if not sku or not name:
+        raise PortalError(400, "SKU and item name are required.")
+    cost = max(0, int(payload.get("cost_cents") or 0))
+    sell = max(0, int(payload.get("sell_cents") or 0))
+    qty = int(payload.get("qty_on_hand") or 0)
+    reorder = max(0, int(payload.get("reorder_level") or 5))
+    supplier = (payload.get("supplier_name") or "").strip()[:120]
+    ts = now_iso()
+    existing = conn.execute("SELECT id FROM inventory_items WHERE sku=?", (sku,)).fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE inventory_items SET name=?, cost_cents=?, sell_cents=?, qty_on_hand=?, reorder_level=?, supplier_name=?, updated_at=? WHERE id=?",
+            (name, cost, sell, qty, reorder, supplier, ts, existing["id"]),
+        )
+        iid = existing["id"]
+    else:
+        iid = conn.execute(
+            "INSERT INTO inventory_items(sku, name, cost_cents, sell_cents, qty_on_hand, reorder_level, supplier_name, active, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,1,?)",
+            (sku, name, cost, sell, qty, reorder, supplier, ts),
+        ).lastrowid
+    audit(conn, actor_id, "inventory_upsert", "inventory_item", iid, f"{sku} qty={qty}")
+    return next(i for i in list_inventory(conn) if i["id"] == iid)
+
+
+def adjust_inventory(conn, item_id: int, delta: int, actor_id: int) -> dict:
+    row = conn.execute("SELECT * FROM inventory_items WHERE id=?", (item_id,)).fetchone()
+    if not row:
+        raise PortalError(404, "Inventory item not found.")
+    new_qty = max(0, int(row["qty_on_hand"] or 0) + int(delta))
+    conn.execute("UPDATE inventory_items SET qty_on_hand=?, updated_at=? WHERE id=?", (new_qty, now_iso(), item_id))
+    audit(conn, actor_id, "inventory_adjust", "inventory_item", item_id, f"delta={delta} new={new_qty}")
+    return next(i for i in list_inventory(conn) if i["id"] == item_id)
+
+
+# ---------- Projects / Cost-Center Profitability (FreshBooks / Enterprise) ----------
+def list_projects(conn) -> list[dict]:
+    rows = conn.execute("SELECT * FROM business_projects WHERE status != 'archived' ORDER BY id DESC").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        rev = int(d["revenue_cents"] or 0)
+        cost = int(d["cost_cents"] or 0)
+        d["profit_cents"] = rev - cost
+        d["margin_pct"] = round(((rev - cost) / rev) * 100, 1) if rev > 0 else 0.0
+        out.append(d)
+    return out
+
+
+def create_project(conn, payload: dict, actor_id: int) -> dict:
+    code = "".join(ch for ch in (payload.get("code") or "").strip().upper() if ch.isalnum() or ch in "-_")[:24]
+    name = (payload.get("name") or "").strip()[:120]
+    if not code or not name:
+        raise PortalError(400, "Project code and name are required.")
+    if conn.execute("SELECT 1 FROM business_projects WHERE code=?", (code,)).fetchone():
+        raise PortalError(409, f"Project code {code} already exists.")
+    pid = conn.execute(
+        "INSERT INTO business_projects(code, name, client_name, budget_cents, revenue_cents, cost_cents, status, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,'active',?,?)",
+        (
+            code, name, (payload.get("client_name") or "").strip()[:120],
+            max(0, int(payload.get("budget_cents") or 0)),
+            max(0, int(payload.get("revenue_cents") or 0)),
+            max(0, int(payload.get("cost_cents") or 0)),
+            actor_id, now_iso(),
+        ),
+    ).lastrowid
+    audit(conn, actor_id, "project_create", "business_project", pid, f"{code} {name}")
+    return next(p for p in list_projects(conn) if p["id"] == pid)
+
+
+# ---------- Hnry-Style Auto Tax Vault ----------
+def auto_tax_vault(conn, *, tax_cfg: dict, actor_id: int) -> dict:
+    t_sum = treasury.summary(conn, tax_cfg=tax_cfg)
+    unreserved = max(0, int(t_sum["estimated_tax_owed_cents"]) - int(t_sum["tax_reserved_cents"]))
+    if unreserved <= 0:
+        return {"transferred_cents": 0, "message": "Tax vault is already fully funded."}
+    tx = treasury.record(
+        conn,
+        occurred_on=date.today().isoformat(),
+        kind="tax_reserve",
+        amount_cents=unreserved,
+        account_name="Auto Tax Vault",
+        method="bank",
+        reference="Auto Tax-As-You-Earn Reserve",
+        note="Automatically reserved estimated tax/GST owed.",
+        actor_id=actor_id,
+    )
+    return {"transferred_cents": unreserved, "transaction_id": tx["id"]}
+
+
+# ---------- Universal Global Financial Search (Fixes Xero's #1 Complaint) ----------
+def universal_search(conn, query: str) -> dict:
+    q = (query or "").strip()
+    if not q:
+        return {"query": "", "results": []}
+    like = f"%{q.lower()}%"
+    cents_match = None
+    cleaned_num = q.replace("$", "").replace(",", "").strip()
+    try:
+        cents_match = round(float(cleaned_num) * 100)
+    except ValueError:
+        cents_match = None
+    results = []
+    # Invoices
+    inv_rows = conn.execute(
+        "SELECT i.id, i.number, i.description, i.amount_cents, i.status, u.first_name, u.last_name "
+        "FROM invoices i LEFT JOIN users u ON u.id=i.family_id "
+        "WHERE LOWER(COALESCE(i.number,'') || ' ' || COALESCE(i.description,'') || ' ' || COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) LIKE ? "
+        "OR (? IS NOT NULL AND i.amount_cents = ?) ORDER BY i.id DESC LIMIT 12",
+        (like, cents_match, cents_match),
+    ).fetchall()
+    for r in inv_rows:
+        results.append({
+            "kind": "invoice", "id": r["id"],
+            "title": f"{r['number'] or f'INV-{r[\"id\"]}'} — {r['first_name'] or ''} {r['last_name'] or ''}".strip(),
+            "sub": r["description"], "amount_cents": r["amount_cents"], "view": "finance",
+        })
+    # Bills
+    bill_rows = conn.execute(
+        "SELECT id, supplier_name, bill_number, amount_cents, status FROM supplier_bills "
+        "WHERE LOWER(supplier_name || ' ' || bill_number || ' ' || note) LIKE ? OR (? IS NOT NULL AND amount_cents = ?) "
+        "ORDER BY id DESC LIMIT 10",
+        (like, cents_match, cents_match),
+    ).fetchall()
+    for r in bill_rows:
+        results.append({
+            "kind": "bill", "id": r["id"],
+            "title": f"{r['supplier_name']} ({r['bill_number'] or f'BILL-{r[\"id\"]}'})",
+            "sub": r["status"], "amount_cents": r["amount_cents"], "view": "accounting",
+        })
+    # Clients
+    cli_rows = conn.execute(
+        "SELECT id, first_name, last_name, email FROM users WHERE role='family' AND active=1 "
+        "AND LOWER(first_name || ' ' || last_name || ' ' || email) LIKE ? LIMIT 10",
+        (like,),
+    ).fetchall()
+    for r in cli_rows:
+        results.append({
+            "kind": "client", "id": r["id"],
+            "title": f"{r['first_name']} {r['last_name']}".strip(),
+            "sub": r["email"], "amount_cents": None, "view": "people",
+        })
+    # Inventory
+    inv_items = conn.execute(
+        "SELECT id, sku, name, sell_cents, qty_on_hand FROM inventory_items WHERE active=1 "
+        "AND (LOWER(sku || ' ' || name || ' ' || supplier_name) LIKE ? OR (? IS NOT NULL AND sell_cents = ?)) LIMIT 8",
+        (like, cents_match, cents_match),
+    ).fetchall()
+    for r in inv_items:
+        results.append({
+            "kind": "inventory", "id": r["id"],
+            "title": f"{r['sku']} — {r['name']}",
+            "sub": f"Qty: {r['qty_on_hand']}", "amount_cents": r["sell_cents"], "view": "accounting",
+        })
+    return {"query": q, "results": results[:25]}
+
+
 def statements_html(conn, *, today_d: date, brand: dict, tax_cfg: dict, currency: str) -> str:
     bs = balance_sheet(conn, tax_cfg=tax_cfg, today_d=today_d)
     biz = escape(brand.get("business_name") or tax_cfg.get("legal_name") or "Business")
