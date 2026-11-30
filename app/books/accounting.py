@@ -673,7 +673,7 @@ def apply_bank_rules(conn, actor_id: int) -> dict:
     if not rules:
         return {"matched": 0}
     open_lines = conn.execute(
-        "SELECT id, occurred_on, description, amount_cents FROM bank_lines WHERE status='open' ORDER BY id LIMIT 200"
+        "SELECT id, posted_on, description, amount_cents FROM bank_lines WHERE status='open' ORDER BY id LIMIT 200"
     ).fetchall()
     matched = 0
     ts = now_iso()
@@ -686,16 +686,16 @@ def apply_bank_rules(conn, actor_id: int) -> dict:
                     exp_id = conn.execute(
                         "INSERT INTO expenses(spent_on, supplier, category, description, amount_cents, tax_cents, method, created_by, created_at) "
                         "VALUES(?,?,?,?,?,0,'bank',?,?)",
-                        (line["occurred_on"], r["match_text"], r["category"], line["description"][:200], abs(amt), actor_id, ts),
+                        (line["posted_on"], r["match_text"], r["category"], line["description"][:200], abs(amt), actor_id, ts),
                     ).lastrowid
                     conn.execute(
-                        "UPDATE bank_lines SET status='matched', matched_kind='expense', matched_id=? WHERE id=?",
-                        (exp_id, line["id"]),
+                        "UPDATE bank_lines SET status='matched', match_kind='expense', match_id=?, matched_by=?, matched_at=? WHERE id=?",
+                        (exp_id, actor_id, ts, line["id"]),
                     )
                 else:
                     conn.execute(
-                        "UPDATE bank_lines SET status='matched', matched_kind='rule', matched_id=? WHERE id=?",
-                        (r["id"], line["id"]),
+                        "UPDATE bank_lines SET status='matched', match_kind='rule', match_id=?, matched_by=?, matched_at=? WHERE id=?",
+                        (r["id"], actor_id, ts, line["id"]),
                     )
                 matched += 1
                 break
