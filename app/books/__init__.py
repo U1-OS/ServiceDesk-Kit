@@ -21,7 +21,7 @@ from ..db import audit
 from ..errors import PortalError
 from ..i18n import t
 from ..security import now_iso
-from . import accounting, bank, expenses, reminders, safety, schema, staffing, statements, taxsummary, treasury
+from . import accounting, bank, expenses, reminders, safety, schema, staffing, statements, taxsummary, treasury, universal_config
 
 DAY = r"^\d{4}-\d{2}-\d{2}$"
 OPT_DAY = r"^(\d{4}-\d{2}-\d{2})?$"
@@ -281,6 +281,16 @@ class EntityIn(Strict):
     tax_number: str = Field(default="", max_length=40)
     location: str = Field(default="", max_length=80)
     currency: str = Field(default="AUD", max_length=3)
+
+
+class UniversalConfigIn(Strict):
+    country: str = Field(default="", max_length=4)
+    industry: str = Field(default="", max_length=32)
+    currency: str = Field(default="", max_length=3)
+    locale: str = Field(default="", max_length=16)
+    time_zone: str = Field(default="", max_length=64)
+    tax_label: str = Field(default="", max_length=32)
+    pay_cycle: str = Field(default="", max_length=20)
 
 
 def _csv_cell(value) -> str:
@@ -1453,4 +1463,31 @@ def register(app, *, settings, database, session_user, management, http_call, st
             aba,
             media_type="text/plain; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="batch-payments.aba"'},
+        )
+
+    # ---------- Universal Configuration Center (14 Countries, 5 Industries, Portable JSON Export) ----------
+    @app.get("/api/universal-config")
+    def universal_config_get(user: dict = Depends(management)):
+        with database.session() as conn:
+            return universal_config.get_universal_config(conn)
+
+    @app.put("/api/universal-config")
+    def universal_config_put(payload: UniversalConfigIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return universal_config.apply_universal_config(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.get("/api/universal-config/export")
+    def universal_config_export(user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        with database.session() as conn:
+            bundle = universal_config.export_bundle(conn)
+        return Response(
+            json.dumps(bundle, indent=2),
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="universal-config.json"'},
         )

@@ -313,6 +313,17 @@ def test_linked_bank_payouts_and_auto_payslip_cycles(make_client):
     assert aba.status_code == 200
     assert aba.text.startswith("0") and "\r\n7999-999" in aba.text
 
+    # 8. Universal Configuration Center (14 global jurisdictions, 5 industries, portable JSON export)
+    ug = client.get("/api/universal-config")
+    assert ug.status_code == 200 and len(ug.json()["countries"]) >= 14
+    up = client.put("/api/universal-config", json={"country": "GB", "industry": "agency" if False else "clinic"})
+    assert up.status_code == 200
+    assert up.json()["active"]["currency"] == "GBP"
+    assert up.json()["active"]["tax_label"] == "VAT"
+    assert up.json()["active"]["industry"] == "clinic"
+    ex = client.get("/api/universal-config/export")
+    assert ex.status_code == 200 and "servicedesk-kit-universal-config-v1" in ex.text
+
     # Confirm only current session remains
     ov2 = client.get("/api/security/overview").json()
     assert len(ov2["sessions"]) == 1

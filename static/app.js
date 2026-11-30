@@ -3301,10 +3301,29 @@ async function settingsView() {
     });
     return;
   }
-  const [policy, health] = await Promise.all([api("/api/booking-policy"), api("/api/health")]);
+  const [policy, health, ucfg] = await Promise.all([
+    api("/api/booking-policy"),
+    api("/api/health"),
+    api("/api/universal-config").catch(() => ({active: {}, countries: [], industries: []})),
+  ]);
   const locales = (state.config.locales || []).map((item) => `<option value="${esc(item.id)}" ${item.id===state.config.locale ? "selected" : ""}>${esc(item.name)}</option>`).join("");
   const zones = (state.config.time_zones || []).map((zone) => `<option value="${esc(zone)}" ${zone===(state.session.user.time_zone || state.config.time_zone) ? "selected" : ""}>${esc(zone)}</option>`).join("");
-  app.innerHTML = shell(t("nav.settings"), `<form id="locale-form" class="panel"><h2>${esc(t("settings.locale"))}</h2><label class="field">${esc(t("settings.myLanguage"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.myZone"))}<select class="input" name="time_zone"><option value="">${esc(t("settings.zoneHint"))}</option>${zones}</select></label><p class="micro">${esc(t("settings.zoneHint"))}</p><button class="button" type="submit">${esc(t("settings.save"))}</button><p id="locale-result" role="status"></p></form>
+  const uActive = ucfg.active || {};
+  const countryOpts = (ucfg.countries || []).map((c) => `<option value="${esc(c.code)}" ${c.code === uActive.country ? "selected" : ""}>${esc(`${c.name} (${c.currency} · ${c.tax_label} ${(c.tax_rate_bp / 100).toFixed(0)}%)`)}</option>`).join("");
+  const industryOpts = (ucfg.industries || []).map((ind) => `<option value="${esc(ind.code)}" ${ind.code === uActive.industry ? "selected" : ""}>${esc(ind.name)}</option>`).join("");
+  const universalCard = state.session.user.role === "owner" ? `<form id="universal-config-form" class="panel">
+    <div class="card-head">
+      <h2><span class="card-icon">${icon("globe")}</span>${esc(t("settings.universalTitle"))}</h2>
+      <a class="button sm secondary" href="/api/universal-config/export" download>${esc(t("settings.universalExport"))}</a>
+    </div>
+    <p class="micro">${esc(t("settings.universalHint"))}</p>
+    <div class="grid-2">
+      <label class="field">${esc(t("settings.universalCountry"))}<select class="input" name="country">${countryOpts}</select></label>
+      <label class="field">${esc(t("settings.universalIndustry"))}<select class="input" name="industry">${industryOpts}</select></label>
+    </div>
+    <div class="row-actions"><button class="button magic" type="submit">${esc(t("settings.universalApply"))}</button></div>
+  </form>` : "";
+  app.innerHTML = shell(t("nav.settings"), `${universalCard}<form id="locale-form" class="panel"><h2>${esc(t("settings.locale"))}</h2><label class="field">${esc(t("settings.myLanguage"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.myZone"))}<select class="input" name="time_zone"><option value="">${esc(t("settings.zoneHint"))}</option>${zones}</select></label><p class="micro">${esc(t("settings.zoneHint"))}</p><button class="button" type="submit">${esc(t("settings.save"))}</button><p id="locale-result" role="status"></p></form>
     <form id="region-form" class="panel"><h2>${esc(t("settings.region"))}</h2><div class="row-actions"><button class="button sm secondary" type="button" id="auto-adapt-region">${icon("globe")}<span>${esc(t("settings.autoAdapt"))}</span></button></div><label class="field">${esc(t("settings.locale"))}<select class="input" name="locale">${locales}</select></label><label class="field">${esc(t("settings.country"))}<input class="input" name="country" maxlength="2" value="${esc(state.config.country || "")}" required></label><label class="field">${esc(t("settings.currency"))}<input class="input" name="currency" maxlength="3" value="${esc(state.config.currency || "")}" required></label><label class="field">${esc(t("settings.timeZone"))}<select class="input" name="time_zone">${zones}</select></label><label class="field">${esc(t("settings.weekStart"))}<select class="input" name="week_start"><option value="1" ${Number(state.config.week_start)===1 ? "selected" : ""}>${esc(t("settings.monday"))}</option><option value="0" ${Number(state.config.week_start)===0 ? "selected" : ""}>${esc(t("settings.sunday"))}</option></select></label><label class="field">${esc(t("settings.dateStyle"))}<select class="input" name="date_style"><option value="short" ${state.config.date_style==="short" ? "selected" : ""}>${esc(t("settings.styleShort"))}</option><option value="medium" ${state.config.date_style!=="short" && state.config.date_style!=="long" ? "selected" : ""}>${esc(t("settings.styleMedium"))}</option><option value="long" ${state.config.date_style==="long" ? "selected" : ""}>${esc(t("settings.styleLong"))}</option></select></label><label class="field">${esc(t("settings.taxLabel"))}<input class="input" name="tax_label" value="${esc(state.config.tax_label || "")}" required></label><button class="button" type="submit">${esc(t("settings.regionSave"))}</button><p id="region-result" role="status"></p><p class="error" id="region-error" role="alert"></p></form>
     <form id="policy-form" class="panel"><p>${esc(health.mailer_configured ? t("settings.mailOn") : t("settings.mailOff"))} ${esc(health.payments_enabled ? t("settings.payOn") : t("settings.payOff"))} ${esc(t("settings.cardNote"))}</p>
     <label class="field"><span>${esc(t("settings.public"))}</span><input type="checkbox" name="public_enabled" ${policy.public_enabled ? "checked" : ""}></label>
@@ -3316,6 +3335,19 @@ async function settingsView() {
     <label class="field"><span>${esc(t("settings.waitAuto"))}</span><input type="checkbox" name="waitlist_auto" ${policy.waitlist_auto !== false ? "checked" : ""}></label>
     <label class="field">${esc(t("settings.waitMinutes"))}<input class="input" name="waitlist_claim_minutes" type="number" min="10" max="2880" value="${esc(policy.waitlist_claim_minutes || 120)}" required></label>
     <button class="button" type="submit">${esc(t("settings.save"))}</button><p id="policy-result" role="status"></p><p class="error" id="policy-error" role="alert"></p></form>`);
+  app.querySelector("#universal-config-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const f = new FormData(event.currentTarget);
+    await api("/api/universal-config", {method: "PUT", body: JSON.stringify({
+      country: f.get("country"),
+      industry: f.get("industry"),
+    })});
+    state.config = await api("/api/public-config");
+    applyBrand();
+    playSound("success");
+    toast(t("settings.universalSaved"), "good");
+    render();
+  });
   app.querySelector("#policy-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = new FormData(event.target);
