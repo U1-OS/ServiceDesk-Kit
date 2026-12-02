@@ -1143,9 +1143,12 @@ async function homeView() {
     const ak = analytics?.kpis || {};
     const taxName = analytics?.tax_name || "GST";
     const fy = state.selectedFY || "FY 2026-27";
+    const deptFocus = state.deptFocus || "all";
+    const scenKey = state.scenarioKey || "base";
+    const asOfLabel = analytics?.as_of ? new Date(analytics.as_of).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "Live";
     const execHero = `<section class="exec-hero">
       <div class="exec-hero-copy">
-        <span class="exec-hero-pill"><span class="exec-hero-dot" aria-hidden="true"></span>${esc(t("nav.home"))} · Command Centre</span>
+        <span class="exec-hero-pill"><span class="exec-hero-dot" aria-hidden="true"></span>${esc(t("nav.home"))} · Command Centre · As of ${esc(asOfLabel)}</span>
         <h2>${esc(bizName)}</h2>
         <p>${esc(t("home.bookingsTitle"))} · ${esc(numberFormat(ak.active_clients ?? m[3]?.value ?? 0))} ${esc(label("participant_plural"))} · ${esc(numberFormat(ak.upcoming_bookings ?? 0))} upcoming</p>
         <div class="cmd-bar">
@@ -1161,11 +1164,17 @@ async function homeView() {
           <button type="button" class="button secondary small" id="cmd-open-copilot" style="border-color:rgba(124,58,237,.45);color:var(--dept-ai)">Ask AI Copilot</button>
           <button type="button" class="button ghost small" id="cmd-reset-dnd" title="Reset widget order">Reset Layout</button>
         </div>
+        <div class="dept-filter-bar" role="group" aria-label="Department dashboard focus">
+          <button type="button" class="chip" data-dept-focus="all" aria-pressed="${deptFocus === "all"}">All Departments</button>
+          <button type="button" class="chip" data-dept-focus="finance" aria-pressed="${deptFocus === "finance"}">Finance &amp; Accounting</button>
+          <button type="button" class="chip" data-dept-focus="sales" aria-pressed="${deptFocus === "sales"}">Sales &amp; CRM</button>
+          <button type="button" class="chip" data-dept-focus="ops" aria-pressed="${deptFocus === "ops"}">Operations &amp; Team</button>
+        </div>
       </div>
       <div class="exec-hero-stats">
         <div class="exec-hero-stat"><span>Paid Revenue</span><strong>${esc(money(ak.revenue_cents ?? m[2]?.value ?? 0))}</strong></div>
         <div class="exec-hero-stat"><span>Net Profit</span><strong>${esc(money(ak.net_profit_cents ?? 0))}</strong></div>
-        <div class="exec-hero-stat"><span>30d Forecast (Est.)</span><strong>${esc(money(ak.forecast_30d_net_cents ?? 0))}</strong></div>
+        <div class="exec-hero-stat"><span>Health Score</span><strong>${esc(String(analytics?.health?.score ?? 100))}/100</strong></div>
       </div>
     </section>`;
     const deptKpi = (dept, view, ico, lbl, val, sub) => `<button type="button" class="metric" data-dept="${dept}" data-view="${view}">
@@ -1238,20 +1247,62 @@ async function homeView() {
       </article>
     </div>`;
 
+    const health = analytics?.health || {score: 85, grade: "Strong", breakdown: []};
+    const hColor = health.score >= 85 ? "#10b981" : (health.score >= 65 ? "#2563eb" : "#f59e0b");
+    const hRingBg = `conic-gradient(${hColor} 0% ${health.score}%, var(--v8-surface-3) ${health.score}% 100%)`;
+    const scenarios = analytics?.scenarios || {};
+    const activeScen = scenarios[scenKey] || scenarios.base || {label: "Base Case", net_30d_cents: 0, net_90d_cents: 0};
+    const aQueue = analytics?.action_queue || [];
+    const intelSection = `<div class="v11-intel-grid">
+      <article class="viz-card">
+        <div class="viz-head"><div><h3 style="margin:0;font-size:15px">Financial Health</h3><span class="muted" style="font-size:12px">Deterministic ledger score</span></div><span class="tag">${esc(health.grade)}</span></div>
+        <div class="health-ring-wrap">
+          <div class="health-ring" style="background:${hRingBg}"><div class="health-ring-inner"><strong style="font-size:18px">${esc(String(health.score))}</strong><span class="muted" style="font-size:10px">/ 100</span></div></div>
+          <div class="health-bars">${(health.breakdown || []).map((b) => `<div class="health-bar-row"><div style="display:flex;justify-content:space-between"><span>${esc(b.label)}</span><strong>${b.score}/${b.max}</strong></div><div class="health-bar-track"><div class="health-bar-fill" style="width:${Math.round((b.score / Math.max(1, b.max)) * 100)}%"></div></div></div>`).join("")}</div>
+        </div>
+      </article>
+      <article class="viz-card">
+        <div class="viz-head"><div><h3 style="margin:0;font-size:15px">Cash-Flow Scenario Planner</h3><span class="muted" style="font-size:12px">Projection estimate · not guaranteed</span></div></div>
+        <div class="scenario-tabs" role="group" aria-label="Cash flow scenario">
+          <button type="button" data-scen="conservative" aria-pressed="${scenKey === "conservative"}">Conservative</button>
+          <button type="button" data-scen="base" aria-pressed="${scenKey === "base"}">Base Case</button>
+          <button type="button" data-scen="growth" aria-pressed="${scenKey === "growth"}">Growth</button>
+        </div>
+        <div class="scenario-nums">
+          <div class="scenario-box"><span class="micro">30-Day Est.</span><strong style="display:block;font-size:16px;margin-top:4px">${esc(money(activeScen.net_30d_cents || 0))}</strong></div>
+          <div class="scenario-box"><span class="micro">90-Day Est.</span><strong style="display:block;font-size:16px;margin-top:4px">${esc(money(activeScen.net_90d_cents || 0))}</strong></div>
+        </div>
+        <p class="micro" style="margin:8px 0 0">${esc(activeScen.label)}</p>
+      </article>
+      <article class="viz-card">
+        <div class="viz-head"><div><h3 style="margin:0;font-size:15px">Prioritised Action Queue</h3><span class="muted" style="font-size:12px">Live tasks &amp; approvals</span></div><span class="count">${aQueue.length}</span></div>
+        <div class="action-q-list">${aQueue.length ? aQueue.slice(0, 4).map((q) => `<button type="button" class="action-q-item" data-sev="${esc(q.severity)}" data-view="${esc(q.view)}"><div><strong style="display:block;font-size:12.5px">${esc(q.title)}</strong><span class="micro">${esc(q.detail)}</span></div><span class="micro">→</span></button>`).join("") : `<p class="micro">All clear — zero overdue items or alerts.</p>`}</div>
+      </article>
+    </div>`;
+
     const stats = [[m[4], "schedule"], [m[5], "finance"], [m[6], "notices"], [m[8], "refunds"]].map(([item, art]) => item ? `<div class="mini-stat"><i>${icon(art)}</i><span>${esc(item.label)}</span><b>${esc(numberFormat(item.value))}</b></div>` : "").join("");
     const mainStage = `<div class="dash-main">${revenuePanel(data.revenue_weeks, m[2], range)}${upNextPanel(open.times, enrolled.enrolments)}</div>`;
     const bottomStage = `<div class="dash-bottom"><section class="card b-stats" aria-label="${esc(t("home.bookingsTitle"))}"><div class="card-head"><h2><span class="card-icon">${icon("sparkle")}</span>${esc(t("home.bookingsTitle"))}</h2></div><div class="stats-grid">${stats}</div></section>${shortcutsPanel([["treasury", t("nav.treasury")], ["finance", t("nav.invoices")], ["accounting", t("nav.accounting")], ["enrolments", t("nav.bookings")], ["timesheets", t("nav.timesheets")], ["settings", t("nav.settings")]])}</div>`;
     const widgetMap = {
       kpi: ["Key Financial Metrics", kpiStrip],
+      intel: ["Financial Health, Scenarios & Action Queue", intelSection],
       viz: ["Financial Visualisations", vizSection],
       main: ["Weekly Revenue & Upcoming", mainStage],
       bottom: ["Operations & Quick Shortcuts", bottomStage],
     };
-    let widgetOrder = ["kpi", "viz", "main", "bottom"];
-    try {
-      const saved = JSON.parse(localStorage.getItem("kit-cmd-order") || "null");
-      if (Array.isArray(saved) && saved.length === 4 && saved.every((k) => widgetMap[k])) widgetOrder = saved;
-    } catch (_) {}
+    const deptPresets = {
+      all: ["kpi", "intel", "viz", "main", "bottom"],
+      finance: ["kpi", "intel", "viz"],
+      sales: ["kpi", "main", "bottom"],
+      ops: ["intel", "main", "bottom"],
+    };
+    let widgetOrder = deptPresets[deptFocus] || deptPresets.all;
+    if (deptFocus === "all") {
+      try {
+        const saved = JSON.parse(localStorage.getItem("kit-cmd-order") || "null");
+        if (Array.isArray(saved) && saved.length === 5 && saved.every((k) => widgetMap[k])) widgetOrder = saved;
+      } catch (_) {}
+    }
     const orderedWidgets = widgetOrder.map((id) => `<div class="dnd-widget" draggable="true" data-widget-id="${id}"><div class="dnd-handle" title="Drag to reorder widget">⋮⋮ ${esc(widgetMap[id][0])}</div>${widgetMap[id][1]}</div>`).join("");
     bento = `<div class="dash-exec" id="cmd-dnd-host">${execHero}${orderedWidgets}</div>`;
     headActions = `<button class="button secondary" type="button" data-view="treasury">${icon("wallet")}<span>${esc(t("nav.treasury"))}</span></button><div class="quick-create-wrap"><button class="button magic" type="button" id="quick-create-btn" aria-haspopup="true" aria-expanded="false">${icon("plus")}<span>Quick Create ▾</span></button><div class="quick-create-menu" id="quick-create-menu" hidden><button type="button" data-qc="finance">${icon("finance")}<span>${esc(t("finance.new"))} / Quick Charge</span></button><button type="button" data-qc="accounting">${icon("receipt")}<span>Add Bill / Purchase Order</span></button><button type="button" data-qc="treasury">${icon("wallet")}<span>Record Payout / Transfer</span></button><button type="button" data-qc="people">${icon("people")}<span>Add Client</span></button><button type="button" data-qc="copilot">${icon("sparkle")}<span>Ask AI Copilot</span></button></div></div>`;
@@ -1284,6 +1335,16 @@ async function homeView() {
   app.querySelector("#cmd-open-copilot")?.addEventListener("click", () => openCopilot());
   app.querySelectorAll("[data-acct-basis]").forEach((btn) => btn.addEventListener("click", () => {
     state.acctBasis = btn.dataset.acctBasis;
+    playSound("tap");
+    render();
+  }));
+  app.querySelectorAll("[data-dept-focus]").forEach((btn) => btn.addEventListener("click", () => {
+    state.deptFocus = btn.dataset.deptFocus;
+    playSound("tap");
+    render();
+  }));
+  app.querySelectorAll("[data-scen]").forEach((btn) => btn.addEventListener("click", () => {
+    state.scenarioKey = btn.dataset.scen;
     playSound("tap");
     render();
   }));
@@ -2885,6 +2946,7 @@ async function accountingView() {
   const fixedAssets = adv.fixed_assets || [];
   const purchaseOrders = adv.purchase_orders || [];
   const automations = adv.automations || [];
+  const autoRuns = adv.automation_runs || [];
   const acctAccess = adv.accountant_access || [];
   const loyaltyBalances = adv.loyalty?.balances || [];
   const lockDateVal = adv.lock_date || "";
@@ -2952,6 +3014,7 @@ async function accountingView() {
     <section class="card table-card">
       <div class="card-head"><h2><span class="card-icon">${icon("bolt")}</span>Smart Automation Centre <span class="count">${automations.length}</span></h2></div>
       <div class="table-wrap"><table class="table"><thead><tr><th>Automation Rule</th><th>Cadence</th><th>Last Run</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${autoRows}</tbody></table></div>
+      ${autoRuns.length ? `<div style="padding:12px 16px;border-top:1px solid var(--v8-line)"><strong class="micro" style="display:block;margin-bottom:6px">Recent Execution History (${autoRuns.length})</strong><div style="display:flex;flex-direction:column;gap:4px">${autoRuns.slice(0, 6).map((x) => `<div class="micro" style="display:flex;justify-content:space-between;gap:8px"><span><strong>${esc(x.rule_title)}</strong> — ${esc(x.summary)}</span><span class="mono">${esc(x.status)} · ${x.duration_ms}ms · ${esc((x.executed_at || "").slice(0, 16).replace("T", " "))}</span></div>`).join("")}</div></div>` : ""}
     </section>
     ${data.can_pay ? `<section class="card table-card">
       <div class="card-head"><div><h2><span class="card-icon">${icon("people")}</span>External Accountant Read-Only Access <span class="count">${acctAccess.length}</span></h2><p class="micro">Invite your accountant with a revocable, read-only financial pack token (zero write access).</p></div><button class="button sm secondary" type="button" id="acct-invite-accountant">${icon("plus")}<span>Invite Accountant</span></button></div>

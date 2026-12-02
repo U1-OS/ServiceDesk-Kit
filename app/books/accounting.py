@@ -1141,17 +1141,26 @@ def toggle_automation(conn, rule_id: int, enabled: bool, actor_id: int) -> dict:
 
 
 def run_automation_now(conn, rule_id: int, today_d: date, actor_id: int) -> dict:
+    import time
+
     ensure_default_automations(conn)
     row = conn.execute("SELECT * FROM automation_rules WHERE id=?", (rule_id,)).fetchone()
     if not row:
         raise PortalError(404, "Automation rule not found.")
     r = dict(row)
     key = r["rule_key"]
+    t0 = time.perf_counter()
     if key == "overdue_invoice_scan":
-        cnt = int(conn.execute(
-            "SELECT COUNT(*) AS c FROM invoices WHERE voided_at IS NULL AND status IN ('open','sent','overdue') AND due_date < ?",
-            (today_d.isoformat(),),
-        ).fetchone()["c"] or 0)
+        open_invs = conn.execute(
+            """SELECT i.amount_cents, i.due_date,
+                      COALESCE((SELECT SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END)
+                                FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0) AS paid_cents
+               FROM invoices i WHERE i.voided_at IS NULL AND i.status IN ('issued','approved')"""
+        ).fetchall()
+        cnt = sum(
+            1 for x in open_invs
+            if int(x["amount_cents"] or 0) > int(x["paid_cents"] or 0) and (x["due_date"] or "") < today_d.isoformat()
+        )
         summary = f"Found {cnt} overdue invoice(s) as of {today_d.isoformat()}."
     elif key == "low_stock_alert":
         cnt = int(conn.execute(
@@ -1162,14 +1171,70 @@ def run_automation_now(conn, rule_id: int, today_d: date, actor_id: int) -> dict
         cnt = int(conn.execute("SELECT COUNT(*) AS c FROM recurring_invoices WHERE active=1").fetchone()["c"] or 0)
         summary = f"Checked {cnt} active recurring invoice schedule(s)."
     else:
-        rev = int(conn.execute("SELECT COALESCE(SUM(amount_cents),0) AS s FROM invoices WHERE voided_at IS NULL AND status='paid'").fetchone()["s"] or 0)
-        summary = f"Reviewed ${rev/100:,.2f} in paid revenue for tax vault allocation."
+        rev = int(conn.execute(
+            "SELECT COALESCE(SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END), 0) AS s "
+            "FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.voided_at IS NULL AND i.voided_at IS NULL"
+        ).fetchone()["s"] or 0)
+        summary = f"Reviewed ${rev/100:,.2f} in collected revenue for tax vault allocation."
+    elapsed_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+    ts = now_iso()
     conn.execute(
         "UPDATE automation_rules SET last_run_at=?, run_count=run_count+1, updated_at=? WHERE id=?",
-        (now_iso(), now_iso(), rule_id),
+        (ts, ts, rule_id),
     )
-    audit(conn, actor_id, "automation_run", "automation_rule", rule_id, summary)
-    return {"rule": dict(conn.execute("SELECT * FROM automation_rules WHERE id=?", (rule_id,)).fetchone()), "summary": summary}
+    conn.execute(
+        "INSERT INTO automation_runs(rule_id, rule_key, status, summary, duration_ms, executed_by, executed_at) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (rule_id, key, "ok", summary, elapsed_ms, actor_id, ts),
+    )
+    audit(conn, actor_id, "automation_run", "automation_rule", rule_id, f"{summary} ({elapsed_ms}ms)")
+    return {
+        "rule": dict(conn.execute("SELECT * FROM automation_rules WHERE id=?", (rule_id,)).fetchone()),
+        "summary": summary,
+        "duration_ms": elapsed_ms,
+    }
+
+
+def list_automation_runs(conn, limit: int = 25) -> list[dict]:
+    rows = conn.execute(
+        "SELECT ar.*, r.title AS rule_title FROM automation_runs ar "
+        "JOIN automation_rules r ON r.id = ar.rule_id "
+        "ORDER BY ar.id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def convert_booking_to_invoice(conn, *, booking_id: int, amount_cents: int, today_d: date, actor_id: int) -> dict:
+    """Connected workflow: convert a confirmed/attended booking directly into a draft invoice (duplicate-safe)."""
+    enforce_lock_date(conn, today_d.isoformat())
+    b = conn.execute(
+        """SELECT b.id, b.family_id, b.occurrence_date, b.status, b.deposit_cents, c.title AS class_title
+           FROM bookings b LEFT JOIN classes c ON c.id = b.class_id WHERE b.id = ?""",
+        (booking_id,),
+    ).fetchone()
+    if not b:
+        raise PortalError(404, "Booking not found.")
+    if not b["family_id"]:
+        raise PortalError(400, "Guest bookings without a linked client account cannot be invoiced directly.")
+    marker = f"[Booking #{booking_id}]"
+    existing = conn.execute(
+        "SELECT id FROM invoices WHERE family_id = ? AND voided_at IS NULL AND description LIKE ?",
+        (b["family_id"], f"%{marker}%"),
+    ).fetchone()
+    if existing:
+        raise PortalError(409, f"Booking #{booking_id} has already been converted to Invoice #{existing['id']}.")
+    final_amt = int(amount_cents) if amount_cents > 0 else max(1000, int(b["deposit_cents"] or 0))
+    desc = f"{b['class_title'] or 'Appointment'} ({b['occurrence_date']}) {marker}"
+    ts = now_iso()
+    cur = conn.execute(
+        "INSERT INTO invoices(family_id, description, amount_cents, status, created_by, created_at) "
+        "VALUES(?,?,?,'draft',?,?)",
+        (b["family_id"], desc, final_amt, actor_id, ts),
+    )
+    inv_id = cur.lastrowid
+    audit(conn, actor_id, "booking_to_invoice", "booking", booking_id, f"invoice#{inv_id} {final_amt}c")
+    return {"booking_id": booking_id, "invoice_id": inv_id, "amount_cents": final_amt, "description": desc, "status": "draft"}
 
 
 

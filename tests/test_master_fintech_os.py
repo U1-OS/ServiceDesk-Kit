@@ -198,3 +198,75 @@ def test_v10_cash_accrual_csv_yearend_accountant_loyalty_and_signature(make_clie
     sig = client.post(f"/api/accounting/quotes/{qid}/sign", json={"signer_name": "Alex Client", "signature_data": fake_png})
     assert sig.status_code == 200, sig.text
     assert sig.json()["status"] == "accepted"
+
+
+def test_v11_copilot_skills_health_scenarios_automation_history_booking_invoice_and_perf(make_client):
+    import time
+
+    client = make_client()
+    world = build_world(client)
+    as_owner(client, world)
+
+    # Seed expenses to exercise Duplicate Detector + Anomaly Detector
+    for amt, sup in [(2500, "Coffee Co"), (2500, "Coffee Co"), (3000, "Office Mart"), (180000, "Server Hardware Inc")]:
+        r = client.post(
+            "/api/expenses",
+            json={"spent_on": "2026-04-10", "supplier": sup, "category": "supplies", "amount_cents": amt, "includes_tax": True},
+        )
+        assert r.status_code in (200, 201), r.text
+
+    # 1. V11 Copilot skills
+    dup = client.post("/api/copilot/ask", json={"question": "Check for duplicate transactions"}).json()
+    assert dup["intent"] == "duplicates" and "Coffee Co" in dup["answer"]
+
+    anom = client.post("/api/copilot/ask", json={"question": "Flag unusual expenses"}).json()
+    assert anom["intent"] == "anomalies" and "Server Hardware Inc" in anom["answer"]
+
+    rec = client.post("/api/copilot/ask", json={"question": "Suggest bank reconciliation matches"}).json()
+    assert rec["intent"] == "reconcile"
+
+    ins = client.post("/api/copilot/ask", json={"question": "Give me cost-saving insights"}).json()
+    assert ins["intent"] == "insights"
+
+    # 2. V11 Analytics: Health Score, Cash-Flow Scenarios, Action Queue, Timestamp
+    ov = client.get("/api/analytics/overview").json()
+    assert "as_of" in ov
+    assert 0 <= ov["health"]["score"] <= 100
+    assert len(ov["health"]["breakdown"]) == 4
+    assert set(ov["scenarios"].keys()) == {"conservative", "base", "growth"}
+    assert isinstance(ov["action_queue"], list)
+
+    # 3. Automation Execution History
+    adv = client.get("/api/accounting/advanced").json()
+    rid = adv["automations"][0]["id"]
+    run_r = client.post(f"/api/accounting/automations/{rid}/run")
+    assert run_r.status_code == 200 and run_r.json()["duration_ms"] >= 1
+    hist = client.get("/api/accounting/automations/history").json()
+    assert len(hist["runs"]) >= 1 and hist["runs"][0]["status"] == "ok"
+
+    # 4. Connected Workflow: Booking -> Draft Invoice (and duplicate prevention 409)
+    assert client.post("/api/bookings/999999/invoice", json={"amount_cents": 5000}).status_code == 404
+    open_times = client.get("/api/open-times").json().get("times", [])
+    if open_times:
+        slot = open_times[0]
+        occ = slot.get("occurrence_date") or slot.get("date")
+        if occ:
+            b_res = client.post(
+                "/api/bookings",
+                json={"class_id": slot["class_id"], "occurrence_date": occ, "participant_id": world.get("participant_id")},
+            )
+            if b_res.status_code in (200, 201):
+                bid = b_res.json().get("id") or b_res.json().get("booking", {}).get("id")
+                if bid:
+                    conv1 = client.post(f"/api/bookings/{bid}/invoice", json={"amount_cents": 8500})
+                    assert conv1.status_code == 201, conv1.text
+                    conv2 = client.post(f"/api/bookings/{bid}/invoice", json={"amount_cents": 8500})
+                    assert conv2.status_code == 409
+
+    # 5. Performance Benchmark: all core endpoints under 300ms
+    for path in ("/api/dashboard", "/api/analytics/overview", "/api/accounting/overview", "/api/accounting/advanced"):
+        t0 = time.perf_counter()
+        resp = client.get(path)
+        ms = (time.perf_counter() - t0) * 1000
+        assert resp.status_code == 200
+        assert ms < 300, f"{path} took {ms:.1f}ms (target <300ms)"

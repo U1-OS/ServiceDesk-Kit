@@ -85,6 +85,10 @@ class QuoteSignIn(Strict):
     signature_data: str = Field(min_length=20, max_length=250_000)
 
 
+class BookingInvoiceIn(Strict):
+    amount_cents: int = Field(default=0, ge=0, le=1_000_000_000)
+
+
 class StageIn(Strict):
     days: int = Field(ge=-30, le=180)
     note: str = Field(default="", max_length=400)
@@ -1638,14 +1642,99 @@ def register(app, *, settings, database, session_user, management, http_call, st
             exp_all = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses").fetchone()["s"] or 0)
         div = 1.0 + (tax_rate / 100.0) if tax_rate > 0 else 1.0
         est_tax = int(round((rev_all - exp_all) - ((rev_all - exp_all) / div))) if tax_rate > 0 else 0
+
+        # V11: Deterministic Financial Health Score (0-100)
+        net_profit = rev_all - exp_all
+        margin_pct = (net_profit / rev_all * 100.0) if rev_all > 0 else (100.0 if exp_all == 0 else 0.0)
+        s_profit = 30 if margin_pct >= 25 else (22 if margin_pct >= 10 else (12 if margin_pct >= 0 else 4))
+        s_cash = 30 if (bank_bal + open_ar) >= open_ap * 2 else (20 if (bank_bal + open_ar) >= open_ap else 8)
+        s_ar = 25 if overdue_cnt == 0 else (16 if overdue_cnt <= 2 else 6)
+        lock_date = accounting.get_lock_date(conn)
+        s_gov = 15 if lock_date else 10
+        health_score = min(100, max(0, s_profit + s_cash + s_ar + s_gov))
+        health_grade = "Excellent" if health_score >= 85 else ("Strong" if health_score >= 70 else ("Watch" if health_score >= 50 else "Action Needed"))
+
+        # V11: Cash-Flow Scenario Planning (clearly labelled estimates)
+        avg_m_rev = int(round(sum(x["revenue_cents"] for x in months) / max(1, len(months))))
+        avg_m_exp = int(round(sum(x["expense_cents"] for x in months) / max(1, len(months))))
+        base_30 = bank_bal + open_ar - open_ap
+        scenarios = {
+            "conservative": {
+                "label": "Conservative (−15% inflow, +10% cost)",
+                "net_30d_cents": bank_bal + int(round(open_ar * 0.85)) - int(round(open_ap * 1.10)),
+                "net_90d_cents": bank_bal + int(round((open_ar + avg_m_rev * 2) * 0.85)) - int(round((open_ap + avg_m_exp * 2) * 1.10)),
+            },
+            "base": {
+                "label": "Base Case (current ledger trend)",
+                "net_30d_cents": base_30,
+                "net_90d_cents": base_30 + (avg_m_rev - avg_m_exp) * 2,
+            },
+            "growth": {
+                "label": "Growth (+15% inflow, −5% cost)",
+                "net_30d_cents": bank_bal + int(round(open_ar * 1.15)) - int(round(open_ap * 0.95)),
+                "net_90d_cents": bank_bal + int(round((open_ar + avg_m_rev * 2) * 1.15)) - int(round((open_ap + avg_m_exp * 2) * 0.95)),
+            },
+        }
+
+        # V11: Prioritised Action & Approval Queue (grounded in real DB records)
+        action_queue = []
+        if overdue_cnt > 0:
+            action_queue.append({
+                "severity": "high",
+                "dept": "risk",
+                "title": f"{overdue_cnt} overdue invoice(s) awaiting collection",
+                "detail": f"Total open receivables: ${open_ar / 100:,.2f}",
+                "view": "finance",
+            })
+        if open_ap > 0:
+            action_queue.append({
+                "severity": "medium",
+                "dept": "expenses",
+                "title": f"Unpaid supplier bills totalling ${open_ap / 100:,.2f}",
+                "detail": "Review or export ABA batch payment file",
+                "view": "accounting",
+            })
+        low_stock_cnt = int(conn.execute(
+            "SELECT COUNT(*) AS c FROM inventory_items WHERE active=1 AND qty_on_hand <= reorder_level"
+        ).fetchone()["c"] or 0)
+        if low_stock_cnt > 0:
+            action_queue.append({
+                "severity": "medium",
+                "dept": "inventory",
+                "title": f"{low_stock_cnt} inventory SKU(s) at or below reorder level",
+                "detail": "Create Purchase Orders in Accounting",
+                "view": "accounting",
+            })
+        if not lock_date:
+            action_queue.append({
+                "severity": "info",
+                "dept": "accounting",
+                "title": "No accounting period lock date set",
+                "detail": "Lock prior periods in Accounting Controls to protect closed books",
+                "view": "accounting",
+            })
+
         return {
             "basis": clean_basis,
+            "as_of": now_iso(),
             "months": months,
             "categories": cats,
+            "health": {
+                "score": health_score,
+                "grade": health_grade,
+                "breakdown": [
+                    {"label": "Profitability", "score": s_profit, "max": 30},
+                    {"label": "Cash Buffer", "score": s_cash, "max": 30},
+                    {"label": "Receivables", "score": s_ar, "max": 25},
+                    {"label": "Governance", "score": s_gov, "max": 15},
+                ],
+            },
+            "scenarios": scenarios,
+            "action_queue": action_queue,
             "kpis": {
                 "revenue_cents": rev_all,
                 "expenses_cents": exp_all,
-                "net_profit_cents": rev_all - exp_all,
+                "net_profit_cents": net_profit,
                 "bank_balance_cents": bank_bal,
                 "open_ar_cents": open_ar,
                 "open_ap_cents": open_ap,
@@ -1653,7 +1742,7 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "est_tax_cents": est_tax,
                 "active_clients": clients_cnt,
                 "upcoming_bookings": bookings_cnt,
-                "forecast_30d_net_cents": bank_bal + open_ar - open_ap,
+                "forecast_30d_net_cents": base_30,
             },
             "tax_name": cfg.get("tax_name") or "GST",
             "currency_symbol": cfg.get("currency_symbol") or "$",
@@ -1692,6 +1781,7 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "fixed_assets": accounting.list_fixed_assets(conn),
                 "purchase_orders": accounting.list_purchase_orders(conn),
                 "automations": accounting.list_automations(conn),
+                "automation_runs": accounting.list_automation_runs(conn, limit=15),
                 "accountant_access": accounting.list_accountant_access(conn) if user["role"] == "owner" else [],
                 "loyalty": accounting.list_loyalty(conn),
             }
@@ -1830,6 +1920,26 @@ def register(app, *, settings, database, session_user, management, http_call, st
                     quote_id=quote_id,
                     signer_name=payload.signer_name,
                     signature_data=payload.signature_data,
+                    actor_id=user["id"],
+                )
+        return http_call(run)
+
+
+    # ---------- V11: Automation Execution History & Connected Booking -> Invoice Workflow ----------
+    @app.get("/api/accounting/automations/history")
+    def accounting_automation_history(user: dict = Depends(management)):
+        with database.session() as conn:
+            return {"runs": accounting.list_automation_runs(conn, limit=30)}
+
+    @app.post("/api/bookings/{booking_id}/invoice", status_code=201)
+    def booking_convert_to_invoice(booking_id: int, payload: BookingInvoiceIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.convert_booking_to_invoice(
+                    conn,
+                    booking_id=booking_id,
+                    amount_cents=payload.amount_cents,
+                    today_d=business_today(conn),
                     actor_id=user["id"],
                 )
         return http_call(run)
