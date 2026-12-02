@@ -4124,7 +4124,18 @@ function appendCopilotMsg(role, text, citations = [], actions = []) {
   if (actions?.length) {
     html += `<div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">${actions.map((a, idx) => `<button type="button" class="button ${a.type === "approve_draft_invoice" ? "primary" : "ghost"} small" data-copilot-act="${idx}">${esc(a.label)}</button>`).join("")}</div>`;
   }
+  if (role === "ai") {
+    html += `<div class="copilot-msg-foot"><button type="button" class="copilot-copy-btn" data-copilot-copy>Copy</button></div>`;
+  }
   div.innerHTML = html;
+  div.querySelector("[data-copilot-copy]")?.addEventListener("click", async (ev) => {
+    const plain = String(text || "").replace(/\*\*/g, "").replace(/_/g, "");
+    try {
+      await navigator.clipboard?.writeText(plain);
+      ev.currentTarget.textContent = "Copied";
+      setTimeout(() => { ev.currentTarget.textContent = "Copy"; }, 1600);
+    } catch (_) { toast("Copy failed.", "bad"); }
+  });
   div.querySelectorAll("[data-copilot-nav]").forEach((b) => b.addEventListener("click", () => {
     go(b.dataset.copilotNav);
   }));
@@ -4183,6 +4194,15 @@ document.querySelector("#copilot-form")?.addEventListener("submit", (e) => {
 document.querySelectorAll("[data-copilot-q]").forEach((btn) => btn.addEventListener("click", () => {
   askCopilotQuestion(btn.dataset.copilotQ);
 }));
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "/" && state.session && isManager()) {
+    e.preventDefault();
+    if (copilotDrawer && !copilotDrawer.hidden) closeCopilot();
+    else openCopilot();
+  } else if (e.key === "Escape" && copilotDrawer && !copilotDrawer.hidden) {
+    closeCopilot();
+  }
+});
 
 
 let config;
