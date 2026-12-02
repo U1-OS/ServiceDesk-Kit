@@ -175,8 +175,166 @@ def ask_copilot(db: Any, question: str, user: dict) -> dict[str, Any]:
             "actions": [{"type": "navigate", "label": "Review Overdue Invoices", "view": "finance"}],
         }
 
+    # 3b. Duplicate Transaction Detector (V11)
+    if any(k in q for k in ("duplicate", "double charge", "double entry", "repeated charge")):
+        dup_exp = _safe_rows(
+            db,
+            """SELECT spent_on, amount_cents, supplier, COUNT(*) AS cnt
+               FROM expenses
+               GROUP BY spent_on, amount_cents, supplier
+               HAVING COUNT(*) > 1
+               ORDER BY spent_on DESC LIMIT 10""",
+        )
+        dup_bills = _safe_rows(
+            db,
+            """SELECT issue_date, amount_cents, supplier_name, COUNT(*) AS cnt
+               FROM supplier_bills
+               WHERE status <> 'void'
+               GROUP BY issue_date, amount_cents, supplier_name
+               HAVING COUNT(*) > 1
+               ORDER BY issue_date DESC LIMIT 10""",
+        )
+        if not dup_exp and not dup_bills:
+            return {
+                "answer": "No duplicate expenses or supplier bills were detected across your recorded ledger.",
+                "intent": "duplicates",
+                "citations": [{"label": "Duplicates: 0 found", "view": "accounting"}],
+                "actions": [{"type": "navigate", "label": "Open Accounting", "view": "accounting"}],
+            }
+        lines = [f"Found **{len(dup_exp) + len(dup_bills)} potential duplicate group(s)** in your ledger:"]
+        cites = []
+        for d in dup_exp:
+            lines.append(f"• **Expense ({d['cnt']}×)** — {d['supplier']}: {_fmt_money(int(d['amount_cents']), sym)} on {d['spent_on']}")
+            cites.append({"label": f"{d['supplier']} ({d['cnt']}×)", "view": "accounting"})
+        for d in dup_bills:
+            lines.append(f"• **Supplier Bill ({d['cnt']}×)** — {d['supplier_name']}: {_fmt_money(int(d['amount_cents']), sym)} on {d['issue_date']}")
+            cites.append({"label": f"{d['supplier_name']} ({d['cnt']}×)", "view": "accounting"})
+        return {
+            "answer": "\n".join(lines),
+            "intent": "duplicates",
+            "citations": cites[:5],
+            "actions": [{"type": "navigate", "label": "Review Bills & Expenses", "view": "accounting"}],
+        }
+
+    # 3c. Unusual Expense / Anomaly Detector (V11)
+    if any(k in q for k in ("unusual", "anomal", "spike", "outlier")):
+        all_exp = _safe_rows(
+            db,
+            "SELECT id, spent_on, supplier, COALESCE(category,'General') AS category, amount_cents FROM expenses ORDER BY amount_cents DESC LIMIT 200",
+        )
+        if not all_exp:
+            return {
+                "answer": "No expenses have been recorded yet, so there are no unusual spending spikes to flag.",
+                "intent": "anomalies",
+                "citations": [{"label": "Expenses: 0 records", "view": "accounting"}],
+                "actions": [{"type": "navigate", "label": "Open Accounting", "view": "accounting"}],
+            }
+        avg_cents = sum(int(e["amount_cents"]) for e in all_exp) / len(all_exp)
+        threshold = max(5000, int(round(avg_cents * 1.8)))
+        flagged = [e for e in all_exp if int(e["amount_cents"]) >= threshold][:5]
+        if not flagged:
+            return {
+                "answer": f"Spending looks consistent — across **{len(all_exp)} expense(s)** (avg **{_fmt_money(int(avg_cents), sym)}**), none exceeded the 1.8× anomaly threshold ({_fmt_money(threshold, sym)}).",
+                "intent": "anomalies",
+                "citations": [{"label": f"Avg expense: {_fmt_money(int(avg_cents), sym)}", "view": "accounting"}],
+                "actions": [{"type": "navigate", "label": "View Expenses", "view": "accounting"}],
+            }
+        lines = [
+            f"Flagged **{len(flagged)} unusual expense(s)** above 1.8× your average ({_fmt_money(int(avg_cents), sym)}):"
+        ]
+        for e in flagged:
+            lines.append(f"• **{e['supplier']}** ({e['category']}): **{_fmt_money(int(e['amount_cents']), sym)}** on {e['spent_on']}")
+        return {
+            "answer": "\n".join(lines),
+            "intent": "anomalies",
+            "citations": [{"label": f"Exp #{e['id']}: {_fmt_money(int(e['amount_cents']), sym)}", "view": "accounting"} for e in flagged],
+            "actions": [{"type": "navigate", "label": "Audit Expenses", "view": "accounting"}],
+        }
+
+    # 3d. Bank Reconciliation Match Suggestions (V11)
+    if any(k in q for k in ("reconcil", "match bank", "unmatched", "bank match")):
+        unmatched = _safe_rows(
+            db,
+            "SELECT id, posted_on, description, amount_cents FROM bank_lines WHERE match_kind IS NULL OR match_kind = '' ORDER BY posted_on DESC LIMIT 30",
+        )
+        open_bills = _safe_rows(
+            db, "SELECT id, supplier_name, bill_number, amount_cents FROM supplier_bills WHERE status = 'unpaid'"
+        )
+        open_invs = _safe_rows(
+            db, "SELECT id, COALESCE(number, 'INV-' || id) AS number, amount_cents FROM invoices WHERE voided_at IS NULL AND status IN ('issued','approved')"
+        )
+        suggestions = []
+        for bl in unmatched:
+            amt = int(bl["amount_cents"] or 0)
+            if amt > 0:
+                m_inv = next((i for i in open_invs if int(i["amount_cents"] or 0) == amt), None)
+                if m_inv:
+                    suggestions.append((bl, f"Invoice {m_inv['number']}", "finance"))
+            elif amt < 0:
+                m_bill = next((b for b in open_bills if int(b["amount_cents"] or 0) == abs(amt)), None)
+                if m_bill:
+                    suggestions.append((bl, f"Bill {m_bill['bill_number'] or m_bill['id']} ({m_bill['supplier_name']})", "accounting"))
+        if not unmatched:
+            return {
+                "answer": "All imported bank statement lines are reconciled! Import a CSV/OFX feed in Banking or Accounting to match new lines.",
+                "intent": "reconcile",
+                "citations": [{"label": "Unmatched bank lines: 0", "view": "accounting"}],
+                "actions": [{"type": "navigate", "label": "Open Accounting", "view": "accounting"}],
+            }
+        lines = [
+            f"You have **{len(unmatched)} unmatched bank line(s)** and **{len(suggestions)} exact-amount match suggestion(s)**:"
+        ]
+        for bl, target, _ in suggestions[:5]:
+            lines.append(f"• Bank line #{bl['id']} ({bl['posted_on']}, **{_fmt_money(int(bl['amount_cents']), sym)}**) → **{target}**")
+        if not suggestions:
+            lines.append("No exact-amount invoice/bill matches were found automatically. You can apply Smart Bank Rules to categorise them.")
+        return {
+            "answer": "\n".join(lines),
+            "intent": "reconcile",
+            "citations": [{"label": f"Bank #{bl['id']}: {_fmt_money(int(bl['amount_cents']), sym)}", "view": v} for bl, _, v in suggestions[:4]] or [{"label": f"{len(unmatched)} unmatched", "view": "accounting"}],
+            "actions": [{"type": "navigate", "label": "Open Bank Rules & Reconciliation", "view": "accounting"}],
+        }
+
+    # 3e. Cost-Saving & Actionable Business Insights (V11)
+    if any(k in q for k in ("save money", "cost saving", "improve", "recommend", "insight", "advice")):
+        open_ar = _safe_scalar(
+            db,
+            """SELECT COALESCE(SUM(MAX(0, i.amount_cents - COALESCE(
+                 (SELECT SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END)
+                  FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0))), 0)
+               FROM invoices i WHERE i.voided_at IS NULL AND i.status IN ('issued','approved')""",
+        )
+        unpaid_bills = _safe_scalar(db, "SELECT COALESCE(SUM(amount_cents), 0) FROM supplier_bills WHERE status = 'unpaid'")
+        low_stock = _safe_scalar(db, "SELECT COUNT(*) FROM inventory_items WHERE active = 1 AND qty_on_hand <= reorder_level")
+        top_cat = _safe_rows(
+            db, "SELECT COALESCE(category,'General') AS category, COALESCE(SUM(amount_cents),0) AS tot FROM expenses GROUP BY category ORDER BY tot DESC LIMIT 1"
+        )
+        recs = ["**Grounded Business Recommendations (from your live ledger):**"]
+        if open_ar > 0:
+            recs.append(f"• **Accelerate cash collection:** You have **{_fmt_money(open_ar, sym)}** in open receivables — run Batch Overdue Reminders to improve cash flow.")
+        if top_cat:
+            recs.append(f"• **Review top cost driver:** **{top_cat[0]['category']}** is your largest expense category at **{_fmt_money(int(top_cat[0]['tot']), sym)}**.")
+        if unpaid_bills > 0:
+            recs.append(f"• **Batch supplier payments:** You have **{_fmt_money(unpaid_bills, sym)}** in unpaid bills — export an ABA batch file to settle cleanly.")
+        if low_stock > 0:
+            recs.append(f"• **Restock inventory:** **{low_stock} SKU(s)** are at or below reorder threshold — convert to Purchase Orders.")
+        if len(recs) == 1:
+            recs.append("• Your ledger is clean with zero overdue AR, unpaid bills, or low-stock alerts. Consider locking prior financial periods via Accounting Controls.")
+        return {
+            "answer": "\n".join(recs),
+            "intent": "insights",
+            "citations": [
+                {"label": f"Open AR: {_fmt_money(open_ar, sym)}", "view": "finance"},
+                {"label": f"Unpaid AP: {_fmt_money(unpaid_bills, sym)}", "view": "accounting"},
+            ],
+            "actions": [
+                {"type": "navigate", "label": "Open Accounting", "view": "accounting"},
+                {"type": "navigate", "label": "Open Invoices", "view": "finance"},
+            ],
+        }
+
     # 4. Expense comparison / "where am I losing money"
-    if any(k in q for k in ("losing money", "expense", "spending", "compare", "unusual", "cost", "bills")):
+    if any(k in q for k in ("losing money", "expense", "spending", "compare", "cost", "bills")):
         exp_this = _safe_scalar(
             db, "SELECT COALESCE(SUM(amount_cents), 0) FROM expenses WHERE spent_on >= ? AND spent_on < ?", (this_start, next_start)
         )

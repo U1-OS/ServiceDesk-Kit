@@ -349,6 +349,22 @@ CREATE TABLE IF NOT EXISTS quote_signatures (
   signed_at TEXT NOT NULL,
   created_by INTEGER REFERENCES users(id)
 );
+CREATE TABLE IF NOT EXISTS automation_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule_id INTEGER NOT NULL REFERENCES automation_rules(id) ON DELETE CASCADE,
+  rule_key TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok','error')),
+  summary TEXT NOT NULL DEFAULT '',
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  executed_by INTEGER REFERENCES users(id),
+  executed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_books_expenses_spent ON expenses(spent_on, category);
+CREATE INDEX IF NOT EXISTS idx_books_bills_status_due ON supplier_bills(status, due_date);
+CREATE INDEX IF NOT EXISTS idx_books_bank_posted ON bank_lines(posted_on, match_kind);
+CREATE INDEX IF NOT EXISTS idx_books_journals_date ON journal_entries(entry_date);
+CREATE INDEX IF NOT EXISTS idx_books_loyalty_family ON loyalty_ledger(family_id, id);
+CREATE INDEX IF NOT EXISTS idx_books_auto_runs_rule ON automation_runs(rule_id, id);
 """
 
 

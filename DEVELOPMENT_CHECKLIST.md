@@ -9,14 +9,15 @@ This checklist tracks live implementation status against the Business Operating 
 - [x] Reduced-motion accessibility (`prefers-reduced-motion: reduce`)
 
 ## 2. Business Command Centre & Financial Visualisations
-- [x] Personalised welcome header with business logo, name, greeting, global search (`⌘K`), notifications, and entity/branch awareness
-- [x] Command Centre upgrades: Quick-Create (`+`) action menu, Financial Year selector, AI Copilot quick-launch button, and real-time KPI header
+- [x] Personalised welcome header with business logo, name, greeting, timestamped `as_of` indicator, global search (`⌘K`), notifications, and entity/branch awareness
+- [x] Command Centre upgrades: Quick-Create (`+`) action menu, Financial Year selector, Cash/Accrual basis toggle, Department Dashboard Focus switcher (`All`, `Finance`, `Sales & CRM`, `Operations`), and AI Copilot quick-launch button
+- [x] Deterministic **Financial Health Score (0–100)** with 4 breakdown bars, **Cash-Flow Scenario Planner** (`Conservative` / `Base Case` / `Growth` 30d & 90d projections), and **Prioritised Action & Approval Queue**
 - [x] Real-data clickable KPI overview cards (Total Revenue, Net Profit, Bank Balance & 30d Estimate, Receivables/Overdue, Est. Tax & Unpaid Bills, Active Clients & Bookings) — zero fabricated sparklines
-- [x] Real interactive visualisations: 6-Month Historical Revenue vs Expenses SVG bar chart with hover tooltips & Expense Category Breakdown donut chart (`GET /api/analytics/overview`)
+- [x] Real interactive visualisations: 6-Month Historical Revenue vs Expenses SVG bar chart with hover tooltips, 1-click CSV export (`GET /api/analytics/export.csv`), and Expense Category Breakdown donut chart (`GET /api/analytics/overview`)
 
 ## 3. Interactive AI Business Copilot
 - [x] Dedicated backend engine (`app/books/copilot.py` + `POST /api/copilot/ask`) strictly grounded in authorised database records (never invents figures; cites invoice numbers, bills, balances, and dates)
-- [x] Natural-language financial queries: monthly profit & revenue, overdue invoices, expense comparison (this month vs last month), top cost drains, 30-day cash flow forecast, tax/GST estimate, payroll summary, and direct navigation commands
+- [x] Natural-language financial queries: monthly profit & revenue, overdue invoices, expense comparison, duplicate transaction detection, unusual expense anomaly detection (>1.8× average), bank reconciliation match suggestions, cost-saving & actionable insights, 30-day cash flow forecast, tax/GST estimate, payroll summary, and direct navigation commands
 - [x] Human-in-the-loop approval flow for draft creation (e.g. preparing a draft invoice returns a reviewable `Approve & Create Draft` card without auto-posting)
 - [x] Floating violet/electric-blue animated Copilot Orb (`#copilot-fab`) & slide-over chat drawer (`#copilot-drawer`) accessible from every page
 
