@@ -1398,3 +1398,135 @@ main#app.shell.portal {
   gap: 6px;
   margin-top: 10px;
 }
+
+
+/* ==========================================================================
+   V11.1 FINAL POLISH — MOBILE/TABLET RESPONSIVE, A11Y FOCUS & MICRO-POLISH
+   ========================================================================== */
+.kpi-val,
+.exec-hero-stat strong,
+.scenario-box strong,
+.viz-donut-hole strong,
+.health-ring-inner strong,
+td.num {
+  font-variant-numeric: tabular-nums !important;
+}
+.viz-card {
+  transition: transform 220ms cubic-bezier(.22, 1, .36, 1), border-color 180ms ease, box-shadow 240ms ease;
+}
+.viz-card:hover {
+  border-color: var(--v8-line-strong);
+}
+.action-q-item {
+  transition: transform 160ms ease, border-color 160ms ease, background 160ms ease;
+}
+.action-q-item:hover {
+  transform: translateX(2px);
+  background: var(--v8-surface-3);
+}
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input:focus-visible,
+.action-q-item:focus-visible {
+  outline: 2px solid var(--v8-accent) !important;
+  outline-offset: 2px !important;
+}
+.copilot-msg-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+.copilot-copy-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--v8-line);
+  background: transparent;
+  color: var(--v8-muted);
+  font: 600 10.5px/1.2 var(--font);
+  cursor: pointer;
+}
+.copilot-copy-btn:hover {
+  color: var(--v8-ink);
+  border-color: var(--v8-line-strong);
+}
+
+@media (max-width: 860px) {
+  .topbar .shell.nav {
+    padding: 0 14px !important;
+    gap: 10px !important;
+  }
+  .topbar .search-trigger {
+    min-width: 0 !important;
+    padding: 0 10px !important;
+  }
+  .topbar .search-trigger .label-text,
+  .topbar .search-trigger kbd {
+    display: none !important;
+  }
+  main#app.shell.portal {
+    padding: 16px 14px 96px !important;
+  }
+  .exec-hero {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 16px !important;
+  }
+  .exec-hero-stats {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .viz-head,
+  .card-head {
+    flex-wrap: wrap !important;
+    gap: 10px !important;
+  }
+}
+
+@media (max-width: 560px) {
+  .topbar .shell.nav {
+    gap: 6px !important;
+    padding: 0 10px !important;
+  }
+  .topbar .brand {
+    font-size: 0.92rem !important;
+    gap: 7px !important;
+  }
+  #sound-toggle,
+  #nav-layout-toggle,
+  .locale-picker {
+    display: none !important;
+  }
+  .exec-hero-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+  .exec-hero-stat {
+    min-width: 0 !important;
+    padding: 10px 10px !important;
+  }
+  .exec-hero-stat strong {
+    font-size: 1.08rem !important;
+    overflow-wrap: anywhere;
+  }
+  .kpi-strip {
+    grid-template-columns: 1fr !important;
+  }
+  .scenario-nums {
+    grid-template-columns: 1fr !important;
+  }
+  .copilot-fab {
+    right: 12px;
+    bottom: 92px;
+    padding: 8px 12px 8px 9px;
+    font-size: 12px;
+  }
+  .copilot-drawer {
+    top: 56px;
+    width: 100vw;
+  }
+}
