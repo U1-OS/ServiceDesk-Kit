@@ -293,3 +293,11 @@ The portal is a Progressive Web App. On a phone, **Add to Home Screen** (iPhone)
   <a href="../launch/README.md">Launch pack</a> ·
   <a href="../LICENSE">Licence</a>
 </p>
+
+### Validate a production Docker configuration
+
+With the production .env in place, run `./scripts/preflight-check.sh book.example.com`.
+The check reads the resolved Compose settings for both portal and backup, including the
+session secret, encryption key, demo flag and secure-cookie setting. It also checks Docker
+Compose availability, disk space and write access. The go-live command runs this check
+before starting containers. A standalone preflight does not start services.
