@@ -286,6 +286,11 @@ def test_linked_bank_payouts_and_auto_payslip_cycles(make_client):
     assert srch.status_code == 200
     assert any(r["kind"] == "inventory" for r in srch.json()["results"])
 
+    amount_hits = client.get("/api/accounting/search", params={"q": "$50.00"}).json()["results"]
+    assert any(r["kind"] == "inventory" and r["id"] == inv_it.json()["id"] for r in amount_hits)
+    for query in ("1e999", "Infinity"):
+        assert client.get("/api/accounting/search", params={"q": query}).status_code == 200
+
     # 7. Bank Rules, Stripe/Square Fee Split, Receipt Scan, Quotes -> Invoice, Multi-Entity, ABA Export
     br = client.post("/api/accounting/bank-rules", json={"match_text": "OPENAI", "account_code": "6200", "category": "software"})
     assert br.status_code == 201, br.text
