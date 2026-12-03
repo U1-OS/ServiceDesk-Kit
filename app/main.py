@@ -2321,7 +2321,7 @@ def create_app():
             backups_ok = False
             if user["role"] == "owner":
                 try:
-                    backups_ok = len(backup.list_backups(settings)) > 0
+                    backups_ok = len(backup_service.list_backups(settings)) > 0
                 except Exception:
                     backups_ok = False
             no_mfa_users = conn.execute(
