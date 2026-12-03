@@ -261,7 +261,7 @@ KIT_TEST_POSTGRES_URL=postgresql://kit:password@127.0.0.1:5432/kit python -m pyt
 
 With the URL set, `tests/test_brand_kit.py` runs every brand, photo and books test on both SQLite and PostgreSQL.
 
-The product workflow is described in [docs/ci/quality.yml](docs/ci/quality.yml). Copy it to `.github/workflows/quality.yml` if you split this folder into its own repository.
+The automated quality workflow runs on pushes to `main` and on pull requests. It runs the branding and translation checks, SQLite and PostgreSQL test suites, and a dependency audit.
 
 ## Deploy and upgrades
 
