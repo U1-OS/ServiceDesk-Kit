@@ -96,11 +96,25 @@ def restore(settings, file: Path) -> None:
         keep = current.with_name(current.name + f".before-restore-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
         shutil.copy2(current, keep)
         print(f"Kept the current database as {keep}")
-    with gzip.open(file, "rb") as src, open(current, "wb") as out:
-        shutil.copyfileobj(src, out)
-    check = sqlite3.connect(current).execute("PRAGMA integrity_check").fetchone()[0]
-    if check != "ok":
-        raise SystemExit(f"Restored file failed the integrity check: {check}")
+    handle, name = tempfile.mkstemp(prefix=".restore-", dir=current.parent)
+    staged = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as out, gzip.open(file, "rb") as src:
+            shutil.copyfileobj(src, out)
+            out.flush()
+            os.fsync(out.fileno())
+        with staged.open("rb") as raw:
+            if raw.read(16) != b"SQLite format 3\x00":
+                raise SystemExit("Backup does not contain a SQLite database.")
+        conn = sqlite3.connect(staged.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise SystemExit("Backup failed its integrity check.")
+        finally:
+            conn.close()
+        os.replace(staged, current)
+    finally:
+        staged.unlink(missing_ok=True)
     print(f"Restored {file.name}. Start the portal again.")
 
 
