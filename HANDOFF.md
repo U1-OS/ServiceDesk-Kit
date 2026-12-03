@@ -2,7 +2,24 @@
 
 Living status for the next agent (Codex, Antigravity, or anyone else). Read [AGENTS.md](AGENTS.md) first. **Update this file at the end of every session**, including a new row in the [session log](#session-log).
 
-## Latest handoff: V11.1 (3 December 2026 AEDT)
+## Rebuild verification, 4 December 2026 AEDT
+
+**Review #42 first.** Main is `7c66534`. PRs #37, #38 and #39 have merged. The [main CI run](https://github.com/U1-OS/ServiceDesk-Kit/actions/runs/47094442844) passed SQLite. PostgreSQL passed 144 tests and failed on an untyped search parameter. The #38 staff schema fix passed its payroll and roster paths. The owner backup indicator regression covers an empty directory, a listed archive and archive removal. The #37 restore regression checks that rejecting a bad archive preserves the current database.
+
+| PR | Tested change |
+| --- | --- |
+| [#42](https://github.com/U1-OS/ServiceDesk-Kit/pull/42) | Isolated financial search and fixed amount matching. The individual PR passed both hosted jobs. |
+| [#40](https://github.com/U1-OS/ServiceDesk-Kit/pull/40) | Publish completed snapshots atomically and verify compressed SQLite archives. A PostgreSQL 16.2 dump restored two synthetic rows totalling 4,600 cents into a second database. |
+| [#41](https://github.com/U1-OS/ServiceDesk-Kit/pull/41) | Preflight validates resolved settings for both services. Compose 2.39.4 accepted the synthetic configuration and the checker rejected a missing encryption key. |
+| [#43](https://github.com/U1-OS/ServiceDesk-Kit/pull/43) | A signed 20,000-cent quote produced one invoice. One bank payment settled it. Reusing that receipt on a second statement line returned 409. Undo and rematch preserved a zero balance and one receipt. |
+| [#44](https://github.com/U1-OS/ServiceDesk-Kit/pull/44) | Chromium checked the accessible dialog name, Escape, focus return, duplicate submission, error feedback and retry. Two Node clipboard tests also passed. |
+| [#45](https://github.com/U1-OS/ServiceDesk-Kit/pull/45) | Verified an offsite copy with rclone's local backend, including identical retries and refusal to replace different contents. |
+
+The feature PRs were based independently on the same main commit. The PostgreSQL failure on #40, #41 and #43–45 is the same search failure fixed in #42. After #42 lands, refresh the remaining branches against main and rerun both hosted jobs. The combined changes passed 140 SQLite tests with one PostgreSQL-only skip. The final combined PostgreSQL 16.2 suite passed all 150 tests, including offsite copy and the owner backup indicator. Branding and 1,955 translation keys across six languages passed.
+
+**Release gates for Andrew.** Merge the reviewed PRs. Run the VPS deployment and HTTPS check on the intended host. Configure the backup destination, credentials and retention, retrieve an archive from that provider, and practise an offline restore using a separately held encryption key. The hosted staging financial drill, licence approval, external provisioning and any live transaction remain open.
+
+## Historical V11.1 handoff (3 December 2026 AEDT)
 
 - The verified baseline is `main` at `12286f6` ([PR #34](https://github.com/U1-OS/ServiceDesk-Kit/pull/34)); [PR #33](https://github.com/U1-OS/ServiceDesk-Kit/pull/33) shipped the V11 Command Centre, Copilot skills, automation history and booking-to-draft-invoice workflow. PR #34 added mobile and keyboard polish. Do not rebuild either milestone.
 - Antigravity's checkout matched GitHub. A separate Documents checkout was on an older feature branch and was left untouched. If continuing locally, confirm the checkout's SHA before running or editing it.
@@ -140,3 +157,4 @@ Append a row at the end of every session. Times are Australia/Melbourne (AEDT, U
 | 30 Nov 2026, 13:30 | Antigravity | `clients-schedule-bookings-templates` / PR #28 | Rebuilt V8 Architectural Fintech UI (`static/v8-rebuild.css`: Warm Alabaster light & Matte Carbon dark modes, 1-click Left Sidebar default ↔ Top Menu Bar switcher, balanced 11-item left sidebar, 60fps spring animations & interactive cursor spotlight, decluttered 5-tab Accounting workspace), added Smart Receipt/Bill Auto-Scan, Bank Auto-Reconciliation Rules + Stripe/Square Payout Fee Splitter, Quotes-to-Invoice conversion, Multi-Location/Multi-Entity Switcher, AU ABA 120-char Batch Payment File Export, and refreshed GitHub & product site WebP screenshots (0 scannable QR codes). Verified `check_unbranded`, `check_i18n` (1,948 keys across 6 languages), live browser check across all 5 views, and `pytest`. Opened PR #28 into `main`; did not merge. |
 | 3 Dec 2026 | Dot, continuing Antigravity | `v11-1-release-handoff` | Confirmed the merged V11.1 baseline, restored the local demo, reran the SQLite suite in the cloud after the Mac disconnected, fixed misleading Copilot Copy feedback with two Node regressions, and documented open release checks. No payment or deployment changes. |
 | 3 Dec 2026 | Codex | `codex/recovery-and-deploy-defaults` | Staged SQLite restore before replacement, restricted the local demo port, aligned host templates with key requirements, and labelled Copilot controls. |
+| 4 Dec 2026 | Codex | Rebuild verification | Recorded merged baseline, hosted CI failure and fix, synthetic recovery and ledger drills, six feature PRs, and outstanding release gates. |
