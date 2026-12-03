@@ -2256,13 +2256,35 @@ function openDialog(html, onSubmit) {
   const dialog = document.createElement("dialog");
   dialog.className = "sheet-dialog";
   dialog.innerHTML = `<form method="dialog" class="stack">${html}<p class="error" role="alert" data-dialog-error></p><div class="row-actions"><button class="button" type="submit" value="ok">${esc(t("common.save"))}</button><button class="button secondary" type="button" data-dialog-cancel>${esc(t("common.cancel"))}</button></div></form>`;
+  const heading = dialog.querySelector("h2");
+  if (heading) dialog.setAttribute("aria-label", heading.textContent);
   document.body.appendChild(dialog);
-  const close = () => { dialog.close(); dialog.remove(); };
-  dialog.querySelector("[data-dialog-cancel]").addEventListener("click", close);
-  dialog.querySelector("form").addEventListener("submit", async (event) => {
+  const form = dialog.querySelector("form");
+  const save = form.querySelector('[type="submit"]');
+  const cancel = form.querySelector("[data-dialog-cancel]");
+  dialog.addEventListener("close", () => dialog.remove(), {once: true});
+  dialog.addEventListener("cancel", (event) => {
+    if (save.disabled) event.preventDefault();
+  });
+  cancel.addEventListener("click", () => dialog.close());
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    try { await onSubmit(new FormData(event.target)); close(); render(); }
-    catch (err) { dialog.querySelector("[data-dialog-error]").textContent = err.message; }
+    if (save.disabled) return;
+    save.disabled = cancel.disabled = true;
+    form.setAttribute("aria-busy", "true");
+    const error = form.querySelector("[data-dialog-error]");
+    error.textContent = "";
+    try {
+      await onSubmit(new FormData(form));
+    } catch (err) {
+      error.textContent = err.message;
+      save.disabled = cancel.disabled = false;
+      form.removeAttribute("aria-busy");
+      save.focus();
+      return;
+    }
+    dialog.close();
+    render();
   });
   dialog.showModal();
 }
