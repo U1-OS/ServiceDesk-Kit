@@ -768,7 +768,8 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "last_import": last, "categories": expenses.category_labels()}
 
     def line_or_404(conn, line_id: int) -> dict:
-        line = conn.execute("SELECT * FROM bank_lines WHERE id=?", (line_id,)).fetchone()
+        # Claim the row before inspecting its status on either backend.
+        line = conn.execute("UPDATE bank_lines SET status=status WHERE id=? RETURNING *", (line_id,)).fetchone()
         if not line:
             raise PortalError(404, t("error.notFound"))
         return line
@@ -788,14 +789,22 @@ def register(app, *, settings, database, session_user, management, http_call, st
             match_id, created = result["id"], 1
             kind = "payment"
         elif kind == "payment":
-            row = conn.execute("SELECT amount_cents FROM payments WHERE id=? AND voided_at IS NULL AND kind='payment'", (target,)).fetchone()
+            row = conn.execute(
+                "UPDATE payments SET amount_cents=amount_cents WHERE id=? AND voided_at IS NULL AND kind='payment' RETURNING amount_cents",
+                (target,),
+            ).fetchone()
+            existing = conn.execute(
+                "SELECT id FROM bank_lines WHERE match_kind='payment' AND match_id=? AND status='matched'", (target,),
+            ).fetchone()
+            if existing:
+                raise PortalError(409, t("books.err.lineDone"))
             if not row or int(row["amount_cents"]) != amount:
                 raise PortalError(409, t("books.err.mismatch"))
         else:
-            row = conn.execute("SELECT amount_cents, bank_line_id FROM expenses WHERE id=? AND voided_at IS NULL", (target,)).fetchone()
-            if not row or int(row["amount_cents"]) != -amount or row["bank_line_id"]:
+            row = conn.execute("UPDATE expenses SET bank_line_id=? WHERE id=? AND voided_at IS NULL AND bank_line_id IS NULL "
+                               "RETURNING amount_cents", (line["id"], target)).fetchone()
+            if not row or int(row["amount_cents"]) != -amount:
                 raise PortalError(409, t("books.err.mismatch"))
-            conn.execute("UPDATE expenses SET bank_line_id=? WHERE id=?", (line["id"], target))
         conn.execute(
             "UPDATE bank_lines SET status='matched', match_kind=?, match_id=?, created_payment=?, matched_by=?, matched_at=? WHERE id=?",
             (kind, match_id, created, actor["id"], now_iso(), line["id"]),
@@ -864,6 +873,9 @@ def register(app, *, settings, database, session_user, management, http_call, st
             with database.session() as conn:
                 matched = 0
                 for line in conn.execute("SELECT * FROM bank_lines WHERE status='open' ORDER BY posted_on, id").fetchall():
+                    line = line_or_404(conn, line["id"])
+                    if line["status"] != "open":
+                        continue
                     best = bank.suggestions(conn, line, open_invoices(conn))
                     if not best:
                         continue

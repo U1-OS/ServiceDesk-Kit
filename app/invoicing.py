@@ -217,7 +217,8 @@ def record_payment(conn, invoice_id: int, *, amount_cents: int, method: str, kin
     if method not in METHODS or kind not in {"payment", "refund"}:
         raise PortalError(400, t("error.paymentMethod"))
     reject_card_material(reference)
-    invoice = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
+    # Serialize balance checks and receipt creation for this invoice.
+    invoice = conn.execute("UPDATE invoices SET status=status WHERE id=? RETURNING *", (invoice_id,)).fetchone()
     if not invoice:
         raise PortalError(404, t("error.invoiceMissing"))
     if invoice["status"] == "draft" or invoice.get("voided_at"):

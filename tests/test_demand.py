@@ -258,6 +258,24 @@ def test_quote_with_optional_extras_is_signed_and_becomes_an_invoice(make_client
     printed = client.get(f"/quotes/{quote['id']}/print")
     assert printed.status_code == 200 and quote["number"] in printed.text and "Farah Example" in printed.text
 
+    invoice_id = invoice["id"]
+    assert client.post(f"/api/invoices/{invoice_id}/approve", json={}).status_code == 200
+    payment = client.post(f"/api/invoices/{invoice_id}/payments", json={"amount_cents": 20000, "method": "bank"})
+    assert payment.status_code == 200, payment.text
+    day = date.today().isoformat()
+    statement = f"Date,Amount,Description,Reference\n{day},200.00,Fixture A,A\n{day},200.00,Fixture B,B\n"
+    imported = client.post("/api/bank/import", content=statement, headers={"Content-Type": "text/csv"})
+    assert imported.json()["added"] == 2
+    first, second = client.get("/api/bank/lines").json()["lines"]
+    match = {"kind": "payment", "id": payment.json()["id"]}
+    assert client.post(f"/api/bank/lines/{first['id']}/match", json=match).status_code == 200
+    assert client.post(f"/api/bank/lines/{second['id']}/match", json=match).status_code == 409
+    assert client.post(f"/api/bank/lines/{first['id']}/undo", json={}).status_code == 200
+    assert client.post(f"/api/bank/lines/{second['id']}/match", json=match).status_code == 200
+    settled = client.get(f"/api/invoices/{invoice_id}").json()
+    assert settled["paid_cents"] == 20000 and settled["balance_cents"] == 0
+    assert len(settled["payments"]) == 1
+
 
 # ---------- vouchers ----------
 
