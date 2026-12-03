@@ -4129,11 +4129,12 @@ function appendCopilotMsg(role, text, citations = [], actions = []) {
   }
   div.innerHTML = html;
   div.querySelector("[data-copilot-copy]")?.addEventListener("click", async (ev) => {
+    const button = ev.currentTarget;
     const plain = String(text || "").replace(/\*\*/g, "").replace(/_/g, "");
     try {
-      await navigator.clipboard?.writeText(plain);
-      ev.currentTarget.textContent = "Copied";
-      setTimeout(() => { ev.currentTarget.textContent = "Copy"; }, 1600);
+      await navigator.clipboard.writeText(plain);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy"; }, 1600);
     } catch (_) { toast("Copy failed.", "bad"); }
   });
   div.querySelectorAll("[data-copilot-nav]").forEach((b) => b.addEventListener("click", () => {

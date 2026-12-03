@@ -1,4 +1,4 @@
-# Product Roadmap — ServiceDesk Kit (V11 Intelligent Business OS)
+# Product Roadmap — ServiceDesk Kit (V11.1 Intelligent Business OS)
 
 This roadmap tracks completed milestones with commit references, verified test evidence, and remaining external/commercial items.
 
@@ -23,13 +23,22 @@ This roadmap tracks completed milestones with commit references, verified test e
 - External Accountant Read-Only Access (`accountant_access` + revocable token-verified Accountant Pack).
 - Customer Loyalty & Points Program + HTML5 Digital Signature Pad on Quotes.
 
-### V11 — Intelligent Business OS, Performance & Connected Workflows (`v11-intelligent-business-os`)
+### V11 — Intelligent Business OS, Performance & Connected Workflows ([PR #33](https://github.com/U1-OS/ServiceDesk-Kit/pull/33), `756b6fb`)
 - **Database Performance Indexes:** Added composite indexes across `expenses`, `supplier_bills`, `bank_lines`, `journal_entries`, `loyalty_ledger`, and `automation_runs` (PostgreSQL-compatible SQL; zero SQLite-only `INSERT OR`).
 - **Command Centre Intelligence:** Timestamped `as_of` header, deterministic **Financial Health Score (0–100)** with 4 sub-score bars, **Cash-Flow Scenario Planner** (`Conservative` / `Base Case` / `Growth` 30d & 90d projections), **Prioritised Action & Approval Queue**, and **Department Dashboard Focus Switcher** (`All`, `Finance`, `Sales & CRM`, `Operations`).
 - **AI Business Copilot V11:** Added 4 new deterministic local SQL skills — Duplicate Transaction Detector, Unusual Expense / Anomaly Detector (>1.8× average), Bank Reconciliation Match Suggestions, and Cost-Saving & Actionable Insights.
 - **Automation Execution History:** `automation_runs` audit table recording timestamp, status, duration (ms), and summary for every rule run (`GET /api/accounting/automations/history`).
 - **Connected Cross-Department Workflow:** `POST /api/bookings/{booking_id}/invoice` converts confirmed/attended bookings directly into draft invoices with duplicate prevention (`HTTP 409`).
 - **Measured Performance:** All core API endpoints (`/api/dashboard`, `/api/analytics/overview`, `/api/accounting/overview`, `/api/accounting/advanced`) verified under the **300ms** benchmark target in automated pytest runs.
+
+### V11.1 — Mobile and Copilot Polish ([PR #34](https://github.com/U1-OS/ServiceDesk-Kit/pull/34), `12286f6`)
+- Improved 390px mobile layout, keyboard focus indicators, table numerals and Copilot copy and keyboard shortcuts. Refreshed the marketing screenshots.
+- Verified baseline: SQLite suite in a clean cloud workspace 128 passed, 1 skipped (no PostgreSQL test URL); branding and six-language catalogue checks passed. The restarted demo served available public booking slots in Antigravity. This does not verify production, PostgreSQL or live payment providers.
+
+## Release checks still open
+1. **PostgreSQL parity:** Run the full suite against a disposable PostgreSQL 16 database using `KIT_TEST_POSTGRES_URL`. The GitHub Actions sample in `docs/ci/quality.yml` is not active.
+2. **Staging workflow:** Verify quote → invoice → partial/full payment → reconciliation → ledger and ageing totals. Include reversals and period locks. Use test-provider credentials only.
+3. **Deployment rehearsal:** Verify backup and restore on staging and write down rollback steps before requesting approval for a live deployment.
 
 ## Outstanding Launch & External Priorities
 1. **Commercial Licence & Store Listing (Owner Action):** Approve final `LICENSE`, replace placeholder Buy URL in `site/index.html` with Gumroad/Lemon Squeezy link, and package buyer `.zip`.
