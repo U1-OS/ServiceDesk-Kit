@@ -60,16 +60,15 @@ def _tenure_info(start_str: str) -> tuple[int, str]:
 
 def ensure_employee_codes(conn) -> None:
     """Auto-assign a unique EMP-XXXX code and start_date to every active owner/manager/staff user."""
+    columns = conn.columns("staff_profiles")
     for col, coldef in (
         ("start_date", "TEXT NOT NULL DEFAULT ''"),
         ("resume_key", "TEXT NOT NULL DEFAULT ''"),
         ("resume_name", "TEXT NOT NULL DEFAULT ''"),
         ("resume_mime", "TEXT NOT NULL DEFAULT ''"),
     ):
-        try:
+        if col not in columns:
             conn.execute(f"ALTER TABLE staff_profiles ADD COLUMN {col} {coldef}")
-        except Exception:
-            pass
     users = conn.execute(
         "SELECT id, phone, created_at FROM users WHERE active=1 AND role IN ('owner','manager','staff') ORDER BY id"
     ).fetchall()
