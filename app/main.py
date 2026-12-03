@@ -710,6 +710,21 @@ def create_app():
                 "mailer_configured": bool(settings.smtp_host and settings.smtp_from),
                 "sms_configured": app.state.sms_transport is not None, "time": now_iso()}
 
+    @app.get("/api/ready")
+    def ready():
+        """Dependency readiness probe: verifies DB connectivity and core financial schema tables."""
+        checks = {"database": "error", "schema": "error"}
+        try:
+            with database.session() as conn:
+                conn.execute("SELECT 1 AS ok").fetchone()
+                checks["database"] = "ok"
+                for tbl in ("users", "invoices", "journal_entries", "audit_log"):
+                    conn.execute(f"SELECT 1 FROM {tbl} LIMIT 1").fetchone()
+                checks["schema"] = "ok"
+        except Exception:
+            raise HTTPException(503, detail={"status": "not_ready", "checks": checks, "time": now_iso()})
+        return {"status": "ready", "database": database.backend, "checks": checks, "time": now_iso()}
+
     @app.get("/api/public-config")
     def public_config(request: Request):
         payload = settings.public_config()

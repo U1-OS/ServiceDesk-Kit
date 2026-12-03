@@ -878,7 +878,13 @@ function shell(title, inner, actions = "") {
   const collapseText = navCollapsed() ? t("nav.expand") : t("nav.collapse");
   const rightHead = actions ? `<div class="head-actions">${actions}</div>` : `<p class="today">${icon("schedule")}<span>${esc(today)}</span></p>`;
   const dateSub = actions ? `<p class="portal-date">${icon("schedule")}<span>${esc(today)}</span></p>` : "";
-  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}"><div class="menu-scroll">${groups}</div>${more}<button type="button" class="menu-collapse" data-collapse data-tip="${esc(collapseText)}" aria-label="${esc(collapseText)}" aria-expanded="${!navCollapsed()}">${icon("panel")}<span class="menu-label">${esc(collapseText)}</span></button></nav><section aria-labelledby="view-title"><div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1>${dateSub}</div>${rightHead}</div>${hubBar}<div class="view-body">${inner}</div></section></div>`;
+  const crumb = state.view !== "home" ? `<nav class="v11-crumb" aria-label="Breadcrumb"><button type="button" data-view="home">← ${esc(t("nav.home"))}</button><span aria-hidden="true">/</span><span>${esc(title)}</span></nav>` : "";
+  try {
+    const rec = JSON.parse(localStorage.getItem("kit-recent-views") || "[]").filter((v) => v && v !== state.view);
+    rec.unshift(state.view);
+    localStorage.setItem("kit-recent-views", JSON.stringify(rec.slice(0, 6)));
+  } catch (_) {}
+  return `<div class="workspace"><nav class="menu" aria-label="${esc(t("nav.label"))}"><div class="menu-scroll">${groups}</div>${more}<button type="button" class="menu-collapse" data-collapse data-tip="${esc(collapseText)}" aria-label="${esc(collapseText)}" aria-expanded="${!navCollapsed()}">${icon("panel")}<span class="menu-label">${esc(collapseText)}</span></button></nav><section aria-labelledby="view-title">${crumb}<div class="portal-head"><div><p class="eyebrow">${esc(label(role === "family" ? "family" : role))}</p><h1 id="view-title">${esc(title)}</h1>${dateSub}</div>${rightHead}</div>${hubBar}<div class="view-body">${inner}</div></section></div>`;
 }
 
 
@@ -3026,8 +3032,9 @@ async function accountingView() {
     </section>`;
 
   const activePane = ({overview: tabOverview, bills: tabBills, automation: tabAuto, ops: tabOps, ledger: tabLedger, controls: tabControls})[acctTab] || tabOverview;
+  const acctDisclaimer = `<p class="acct-disclaimer" role="note"><strong>Bookkeeping &amp; tax-helper workspace:</strong> Figures are computed from your recorded ledger. Always verify final BAS, GST/VAT, and year-end lodgements with a qualified accountant or registered tax agent.</p>`;
 
-  app.innerHTML = shell(t("nav.accounting"), `${entityBar}${kpis}${universalSearchBar}${acctTabsBar}${activePane}`, headActions);
+  app.innerHTML = shell(t("nav.accounting"), `${acctDisclaimer}${entityBar}${kpis}${universalSearchBar}${acctTabsBar}${activePane}`, headActions);
 
   app.querySelectorAll("[data-acct-tab]").forEach((btn) => btn.addEventListener("click", () => {
     playSound("tap");
@@ -3136,10 +3143,17 @@ async function accountingView() {
     } catch (err) { toast(err.message, "bad"); }
   }));
 
-  // V10: Year-End Closing Wizard
+  // V10: Year-End Closing Wizard (with explicit financial safeguard summary)
   app.querySelector("#acct-ye-close")?.addEventListener("click", () => {
     openDialog(`<h2>Financial Year-End Closing Wizard</h2>
-      <p class="micro">Computes net profit up to the closing date, posts a balanced closing journal to Retained Earnings (3100), and locks the accounting period.</p>
+      <div class="fin-safeguard">
+        <strong>Review before closing:</strong>
+        <ul>
+          <li>Calculates net profit up to the closing date and posts a balanced closing journal to <strong>Retained Earnings (3100)</strong>.</li>
+          <li>Automatically locks the accounting period through the closing date so historical entries cannot be altered accidentally.</li>
+          <li>Records your user ID and timestamp in the immutable audit log.</li>
+        </ul>
+      </div>
       <div class="grid-2">
         <label class="field">Financial Year Label<input class="input" name="fy_label" value="FY 2025-26" maxlength="40" required></label>
         <label class="field">Closing Date<input class="input" name="close_date" type="date" value="${todayIso}" required></label>

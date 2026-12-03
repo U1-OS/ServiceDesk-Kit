@@ -1530,3 +1530,63 @@ input:focus-visible,
     width: 100vw;
   }
 }
+
+
+/* Breadcrumbs, Accounting Disclaimer, Financial Safeguard Box & Table Scroll Cue */
+.v11-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font: 600 12px/1 var(--font);
+  color: var(--v8-muted);
+}
+.v11-crumb button {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--v8-line);
+  background: var(--v8-surface-2);
+  color: var(--v8-ink);
+  font: 600 12px/1 var(--font);
+  cursor: pointer;
+}
+.v11-crumb button:hover {
+  border-color: var(--v8-line-strong);
+}
+.acct-disclaimer {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--v8-line);
+  border-left: 3px solid var(--dept-accounting);
+  background: var(--v8-surface-2);
+  color: var(--v8-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.fin-safeguard {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--dept-expenses) 45%, var(--v8-line));
+  background: color-mix(in srgb, var(--dept-expenses) 10%, var(--v8-surface));
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.fin-safeguard ul {
+  margin: 6px 0 0 18px;
+  padding: 0;
+}
+@media (max-width: 860px) {
+  .table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    background: linear-gradient(90deg, var(--v8-surface) 30%, transparent),
+                linear-gradient(90deg, transparent, var(--v8-surface) 70%) 100% 0,
+                radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, .14), transparent),
+                radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, .14), transparent) 100% 0;
+    background-repeat: no-repeat;
+    background-size: 36px 100%, 36px 100%, 12px 100%, 12px 100%;
+    background-attachment: local, local, scroll, scroll;
+  }
+}
