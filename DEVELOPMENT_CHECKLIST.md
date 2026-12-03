@@ -55,5 +55,9 @@ This checklist tracks live implementation status against the Business Operating 
 ## 7. Verification Status
 - [x] `scripts/check_unbranded.py` — PASSED (0 niche/forbidden identifiers)
 - [x] `scripts/check_i18n.py` — PASSED (1,955 keys matched across all 6 locales: `en`, `es`, `fr`, `de`, `pt`, `zh-Hans`)
-- [x] `pytest tests -q` — PASSED (`126 passed, 1 skipped`, including `tests/test_master_fintech_os.py`)
+- [x] Cloud rerun of the SQLite suite on V11.1 (`12286f6`): 128 passed, 1 skipped (no PostgreSQL test URL); one upstream Starlette TestClient deprecation warning.
 - [x] Live headless browser verification at `1280×800` across Premium Light, Futuristic Midnight, Department-Coloured Left Sidebar, Business Command Centre charts, AI Copilot (`Monthly profit` + `Draft invoice` approval gate), and Accounting → Assets, POs & Automations — PASSED (0 console errors, 0 failed network requests)
+- [x] Local V11.1 demo restarted with a fresh fictional database; Antigravity loaded the public booking screen and displayed available times.
+- [x] Copilot Copy success feedback and unavailable clipboard handling: `node --test tests/copilot_copy.test.cjs` (2 passed).
+- [ ] Run the full suite against disposable PostgreSQL 16; the GitHub Actions workflow is not active.
+- [ ] Verify invoice-to-reconciliation and backup/restore on staging. Local checks do not certify a production deployment or live integrations.
