@@ -3153,11 +3153,21 @@ def create_app():
     ))
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+    xero_dist = ROOT / "frontend" / "dist"
+    if xero_dist.is_dir():
+        app.mount("/app-assets", StaticFiles(directory=xero_dist), name="app-assets")
 
     hardening.install(app, settings=settings, document_script=documents.SCRIPT, database=database, stored_settings=stored_settings,
                       brand={**brand_hooks, "resolve": brand})
 
     @app.api_route("/", methods=["GET", "HEAD"])
+    def home_xero(request: Request):
+        idx = xero_dist / "index.html"
+        if idx.is_file():
+            return HTMLResponse(idx.read_text(encoding="utf-8"), headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(app.state.render_index(str(request.base_url)), headers={"Cache-Control": "no-cache"})
+
+    @app.api_route("/classic", methods=["GET", "HEAD"])
     @app.api_route("/manage", methods=["GET", "HEAD"])
     @app.api_route("/claim", methods=["GET", "HEAD"])
     def home(request: Request):

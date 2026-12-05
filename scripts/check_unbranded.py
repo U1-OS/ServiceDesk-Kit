@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_PARTS = {"__pycache__", ".pytest_cache", ".git", "data"}
+SKIP_PARTS = {"__pycache__", ".pytest_cache", ".git", "data", "node_modules", "dist"}
 
 
 def joined(*bits: str) -> str:

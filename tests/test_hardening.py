@@ -25,7 +25,7 @@ def test_pages_carry_security_headers_and_a_strict_csp(make_client):
     assert "camera=()" in page.headers["permissions-policy"]
     assert "strict-transport-security" not in page.headers, "no HSTS on plain http development"
     assert '<link rel="manifest" href="/manifest.webmanifest">' in page.text
-    assert "/static/app.js?v=" in page.text
+    assert "/static/app.js?v=" in page.text or "/app-assets/assets/index-" in page.text
     assert client.head("/").status_code == 200
     assert client.get("/manage").headers["content-security-policy"] == csp
 
