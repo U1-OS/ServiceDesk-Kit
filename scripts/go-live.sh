@@ -30,6 +30,7 @@ if [ ! -f .env ]; then
 else
   echo "Keeping your existing .env."
 fi
+./scripts/preflight-check.sh "$domain"
 docker compose -f docker-compose.prod.yml up -d --build
 echo
 echo "Starting. In a minute or two open https://$domain"

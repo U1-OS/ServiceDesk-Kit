@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PLACEHOLDER_SECRETS = {
     "",
+    "replace-with-another-unique-secret-at-least-32-chars",
     "replace-me",
     "changeme",
     "replace-with-a-unique-secret-at-least-32-chars",
