@@ -130,6 +130,8 @@ python -m app.backup restore /backups/portal-YYYYMMDD-HHMMSS.db.gz --yes
 
 The current database is kept beside it as `portal.db.before-restore-...`, and the restored file is integrity-checked. For Postgres, restore into an empty database with `gunzip -c FILE | psql "$KIT_DATABASE_URL"`.
 
+Before an offline SQLite restore, run `./scripts/verify-backup.sh /path/to/snapshot.db.gz` on the compressed archive. The verifier checks a temporary copy. For PostgreSQL, restore the SQL dump into an empty disposable database with `psql -X -v ON_ERROR_STOP=1` and compare expected row counts and totals before using it for recovery.
+
 **Keep `KIT_DATA_KEY` safe and separate** (a password manager, not next to the backups). Without it, encrypted notes in a backup cannot be read. Copy the backup folder off the server now and then (for example `docker cp` or `rsync` to your laptop or cloud storage).
 
 ## 📊 7. Xero (optional)
