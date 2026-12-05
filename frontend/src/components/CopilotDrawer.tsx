@@ -1,0 +1,201 @@
+import React, { useState } from "react";
+import { api } from "../api";
+import { IconClose, IconSparkle } from "./Icons";
+
+type Msg = {
+  role: "user" | "ai";
+  text: string;
+  citations?: { label: string; view: string }[];
+  actions?: { type: string; label: string; view?: string; payload?: any }[];
+};
+
+const VIEW_MAP: Record<string, string> = {
+  home: "dashboard",
+  finance: "business",
+  accounting: "accounting",
+  treasury: "accounting",
+  roster: "payroll",
+  timesheets: "payroll",
+  clients: "contacts",
+  people: "contacts",
+  schedule: "contacts",
+};
+
+const QUICK_PROMPTS = [
+  "How much profit did I make this month?",
+  "Find all overdue invoices",
+  "Check for duplicate transactions",
+  "Flag unusual expenses",
+  "Forecast my 30-day cash flow",
+  "Prepare an invoice for $250",
+];
+
+export function CopilotDrawer({
+  open,
+  onClose,
+  onNavigate,
+  onToast,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onNavigate: (tab: string) => void;
+  onToast: (msg: string, bad?: boolean) => void;
+}) {
+  const [msgs, setMsgs] = useState<Msg[]>([
+    {
+      role: "ai",
+      text: "Ask me about monthly profit, overdue invoices, duplicate expenses, cash flow forecasts, GST estimates, or draft an invoice for your approval. Every figure is queried live from your ledger.",
+    },
+  ]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  if (!open) return null;
+
+  async function ask(q: string) {
+    const clean = q.trim();
+    if (!clean || busy) return;
+    setInput("");
+    setMsgs((m) => [...m, { role: "user", text: clean }]);
+    setBusy(true);
+    try {
+      const res = await api("/api/copilot/ask", {
+        method: "POST",
+        body: JSON.stringify({ question: clean }),
+      });
+      setMsgs((m) => [
+        ...m,
+        {
+          role: "ai",
+          text: res.answer || "Done.",
+          citations: res.citations || [],
+          actions: res.actions || [],
+        },
+      ]);
+      if (res.auto_navigate) {
+        onNavigate(VIEW_MAP[res.auto_navigate] || "dashboard");
+      }
+    } catch (err: any) {
+      setMsgs((m) => [...m, { role: "ai", text: err?.message || "Unable to query ledger." }]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAction(act: NonNullable<Msg["actions"]>[number]) {
+    if (act.type === "navigate" && act.view) {
+      onNavigate(VIEW_MAP[act.view] || "dashboard");
+      return;
+    }
+    if (act.type === "approve_draft_invoice" && act.payload) {
+      try {
+        const created = await api("/api/invoices", {
+          method: "POST",
+          body: JSON.stringify({
+            family_id: act.payload.family_id,
+            amount_cents: act.payload.amount_cents,
+            due_date: act.payload.due_date,
+            notes: act.payload.description,
+            issue: false,
+          }),
+        });
+        onToast(`Draft invoice ${created?.number || ""} saved for ${act.payload.client_name}.`);
+        setMsgs((m) => [
+          ...m,
+          {
+            role: "ai",
+            text: `Approved and saved draft invoice ${created?.number || ""} for ${act.payload.client_name}.`,
+            actions: [{ type: "navigate", label: "Open Invoices", view: "finance" }],
+          },
+        ]);
+      } catch (err: any) {
+        onToast(err?.message || "Could not create draft invoice.", true);
+      }
+    }
+  }
+
+  return (
+    <aside className="x-drawer" aria-label="AI Accounting Assistant">
+      <div className="x-card-head">
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ color: "var(--brand)", display: "inline-flex" }}><IconSparkle size={18} /></span>
+          <div>
+            <strong style={{ display: "block", fontSize: 14 }}>AI Business Assistant</strong>
+            <span className="x-label">Live SQL ledger · Approval required to post</span>
+          </div>
+        </div>
+        <button type="button" className="x-btn sm" onClick={onClose} aria-label="Close assistant">
+          <IconClose size={14} />
+        </button>
+      </div>
+
+      <div className="x-drawer-msgs">
+        {msgs.map((m, idx) => (
+          <div key={idx} className={`x-msg ${m.role}`}>
+            <div style={{ whiteSpace: "pre-line" }}>{m.text.replace(/\*\*/g, "")}</div>
+            {m.citations && m.citations.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 8 }}>
+                {m.citations.map((c, ci) => (
+                  <button
+                    key={ci}
+                    type="button"
+                    className="x-chip"
+                    onClick={() => onNavigate(VIEW_MAP[c.view] || "dashboard")}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {m.actions && m.actions.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                {m.actions.map((a, ai) => (
+                  <button
+                    key={ai}
+                    type="button"
+                    className={`x-btn sm ${a.type === "approve_draft_invoice" ? "primary" : ""}`}
+                    onClick={() => handleAction(a)}
+                  >
+                    {a.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="x-chips">
+        {QUICK_PROMPTS.map((q) => (
+          <button key={q} type="button" className="x-chip" onClick={() => ask(q)}>
+            {q.replace("How much profit did I make this month?", "Monthly profit")
+              .replace("Find all overdue invoices", "Overdue invoices")
+              .replace("Check for duplicate transactions", "Duplicates")
+              .replace("Flag unusual expenses", "Unusual spend")
+              .replace("Forecast my 30-day cash flow", "Cash flow")
+              .replace("Prepare an invoice for $250", "Draft invoice")}
+          </button>
+        ))}
+      </div>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          ask(input);
+        }}
+        style={{ display: "flex", gap: 8, padding: 12, borderTop: "1px solid var(--line)" }}
+      >
+        <input
+          className="x-input"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder="Ask about profit, overdue invoices, cash flow..."
+          disabled={busy}
+        />
+        <button type="submit" className="x-btn primary" disabled={busy}>
+          {busy ? "..." : "Ask"}
+        </button>
+      </form>
+    </aside>
+  );
+}
