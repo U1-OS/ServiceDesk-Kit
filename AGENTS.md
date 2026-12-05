@@ -25,7 +25,7 @@ The private GitHub repository is [U1-OS/ServiceDesk-Kit](https://github.com/U1-O
 | `tests/` | pytest suite (SQLite by default; PostgreSQL when configured) |
 | `scripts/` | Local run, seed, go-live, deploy, and the two required checkers |
 | `docs/` | `SETUP.md`, schema notes, screenshots, sample CI, and starter prompts |
-| `docs/ci/quality.yml` | Sample GitHub Actions workflow (copy to `.github/workflows/` to enable) |
+| `.github/workflows/quality.yml` | Active SQLite, PostgreSQL 16 and dependency checks on pull requests and main |
 | `config.example.json`, `.env.example` | Buyer configuration. Never commit real secrets. |
 | `HANDOFF.md` | Living project state. Update it every session. |
 
@@ -65,7 +65,7 @@ PostgreSQL (the same suite, each test client gets a throwaway schema via `tests/
 KIT_TEST_POSTGRES_URL=postgresql://kit:password@127.0.0.1:5432/kit python -m pytest tests -q
 ```
 
-The sample workflow in `docs/ci/quality.yml` runs the checkers, the SQLite suite, `pip-audit` on `requirements.txt`, and the full suite on PostgreSQL 16. New features need tests. If a change touches SQL, run the PostgreSQL suite as well.
+The active workflow in `.github/workflows/quality.yml` runs the checkers, the SQLite suite, `pip-audit` on `requirements.txt`, and the full suite on PostgreSQL 16. New features need tests. If a change touches SQL, run the PostgreSQL suite as well.
 
 ## Languages (i18n)
 

@@ -59,5 +59,6 @@ This checklist tracks live implementation status against the Business Operating 
 - [x] Live headless browser verification at `1280×800` across Premium Light, Futuristic Midnight, Department-Coloured Left Sidebar, Business Command Centre charts, AI Copilot (`Monthly profit` + `Draft invoice` approval gate), and Accounting → Assets, POs & Automations — PASSED (0 console errors, 0 failed network requests)
 - [x] Local V11.1 demo restarted with a fresh fictional database; Antigravity loaded the public booking screen and displayed available times.
 - [x] Copilot Copy success feedback and unavailable clipboard handling: `node --test tests/copilot_copy.test.cjs` (2 passed).
-- [ ] Run the full suite against disposable PostgreSQL 16; the GitHub Actions workflow is not active.
-- [ ] Verify invoice-to-reconciliation and backup/restore on staging. Local checks do not certify a production deployment or live integrations.
+- [x] PostgreSQL 16 is active in CI. Main at `7c66534` has one accounting-search failure. [PR #42 passed both hosted jobs](https://github.com/U1-OS/ServiceDesk-Kit/actions/runs/47102931527).
+- [x] Synthetic quote, invoice, payment, reconciliation and undo drill on the proposed changes. One 20,000-cent payment settled the 20,000-cent invoice. See [the release handoff](HANDOFF.md).
+- [ ] Andrew to merge the reviewed changes, then run the staging deployment and offsite recovery drills using the intended host and provider.
