@@ -15,6 +15,7 @@ from ..db import audit
 from ..errors import PortalError
 from ..security import now_iso
 from . import treasury
+from .search import universal_search
 
 DEFAULT_COA = (
     ("1000", "Business Bank Account", "asset", "Exempt"),
@@ -563,75 +564,6 @@ def auto_tax_vault(conn, *, tax_cfg: dict, actor_id: int) -> dict:
         actor_id=actor_id,
     )
     return {"transferred_cents": unreserved, "transaction_id": tx["id"]}
-
-
-# ---------- Universal Global Financial Search (Fixes Xero's #1 Complaint) ----------
-def universal_search(conn, query: str) -> dict:
-    q = (query or "").strip()
-    if not q:
-        return {"query": "", "results": []}
-    like = f"%{q.lower()}%"
-    cents_match = None
-    cleaned_num = q.replace("$", "").replace(",", "").strip()
-    try:
-        cents_match = round(float(cleaned_num) * 100)
-    except ValueError:
-        cents_match = None
-    results = []
-    # Invoices
-    inv_rows = conn.execute(
-        "SELECT i.id, i.number, i.description, i.amount_cents, i.status, u.first_name, u.last_name "
-        "FROM invoices i LEFT JOIN users u ON u.id=i.family_id "
-        "WHERE LOWER(COALESCE(i.number,'') || ' ' || COALESCE(i.description,'') || ' ' || COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) LIKE ? "
-        "OR (? IS NOT NULL AND i.amount_cents = ?) ORDER BY i.id DESC LIMIT 12",
-        (like, cents_match, cents_match),
-    ).fetchall()
-    for r in inv_rows:
-        inv_lbl = r["number"] or f"INV-{r['id']}"
-        results.append({
-            "kind": "invoice", "id": r["id"],
-            "title": f"{inv_lbl} — {r['first_name'] or ''} {r['last_name'] or ''}".strip(),
-            "sub": r["description"], "amount_cents": r["amount_cents"], "view": "finance",
-        })
-    # Bills
-    bill_rows = conn.execute(
-        "SELECT id, supplier_name, bill_number, amount_cents, status FROM supplier_bills "
-        "WHERE LOWER(supplier_name || ' ' || bill_number || ' ' || note) LIKE ? OR (? IS NOT NULL AND amount_cents = ?) "
-        "ORDER BY id DESC LIMIT 10",
-        (like, cents_match, cents_match),
-    ).fetchall()
-    for r in bill_rows:
-        bill_lbl = r["bill_number"] or f"BILL-{r['id']}"
-        results.append({
-            "kind": "bill", "id": r["id"],
-            "title": f"{r['supplier_name']} ({bill_lbl})",
-            "sub": r["status"], "amount_cents": r["amount_cents"], "view": "accounting",
-        })
-    # Clients
-    cli_rows = conn.execute(
-        "SELECT id, first_name, last_name, email FROM users WHERE role='family' AND active=1 "
-        "AND LOWER(first_name || ' ' || last_name || ' ' || email) LIKE ? LIMIT 10",
-        (like,),
-    ).fetchall()
-    for r in cli_rows:
-        results.append({
-            "kind": "client", "id": r["id"],
-            "title": f"{r['first_name']} {r['last_name']}".strip(),
-            "sub": r["email"], "amount_cents": None, "view": "people",
-        })
-    # Inventory
-    inv_items = conn.execute(
-        "SELECT id, sku, name, sell_cents, qty_on_hand FROM inventory_items WHERE active=1 "
-        "AND (LOWER(sku || ' ' || name || ' ' || supplier_name) LIKE ? OR (? IS NOT NULL AND sell_cents = ?)) LIMIT 8",
-        (like, cents_match, cents_match),
-    ).fetchall()
-    for r in inv_items:
-        results.append({
-            "kind": "inventory", "id": r["id"],
-            "title": f"{r['sku']} — {r['name']}",
-            "sub": f"Qty: {r['qty_on_hand']}", "amount_cents": r["sell_cents"], "view": "accounting",
-        })
-    return {"query": q, "results": results[:25]}
 
 
 # ---------- Smart Bank Auto-Reconciliation Rules & Payout Fee Splitter ----------
