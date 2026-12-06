@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # Backup Integrity & Restore Verification Script for ServiceDesk Kit
-# Usage: ./scripts/verify-backup.sh /path/to/backup.db
+# Usage: ./scripts/verify-backup.sh /path/to/portal-SNAPSHOT.db.gz
 set -euo pipefail
 
 BACKUP_FILE="${1:-}"
 if [ -z "$BACKUP_FILE" ] || [ ! -f "$BACKUP_FILE" ]; then
-  echo "Usage: $0 /path/to/backup.db" >&2
+  echo "Usage: $0 /path/to/portal-SNAPSHOT.db.gz" >&2
   exit 1
 fi
 
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 RESTORE_COPY="$TMP_DIR/restore-test.db"
-cp "$BACKUP_FILE" "$RESTORE_COPY"
+case "$BACKUP_FILE" in
+  *.db.gz) gzip -dc < "$BACKUP_FILE" > "$RESTORE_COPY" ;;
+  *.sql.gz) echo "PostgreSQL dumps need a disposable PostgreSQL restore." >&2; exit 1 ;;
+  *) cp -- "$BACKUP_FILE" "$RESTORE_COPY" ;;
+esac
 
 SIZE_BYTES=$(wc -c < "$BACKUP_FILE" | tr -d ' ')
 echo "Verifying backup: $BACKUP_FILE (${SIZE_BYTES} bytes)"

@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -57,31 +58,30 @@ def run(settings) -> Path:
     folder = backup_dir(settings)
     folder.mkdir(parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    if settings.database_url:
-        if not shutil.which("pg_dump"):
-            raise SystemExit("pg_dump is not installed here. Run backups from the Postgres container (see SETUP.md).")
-        target = folder / f"{PREFIX}{stamp}.sql.gz"
-        with gzip.open(target, "wb") as out:
-            dump = subprocess.run(["pg_dump", "--no-owner", "--no-privileges", settings.database_url],
-                                  check=True, capture_output=True)
-            out.write(dump.stdout)
-    else:
-        target = folder / f"{PREFIX}{stamp}.db.gz"
-        handle, temp = tempfile.mkstemp(prefix="portal-backup-", suffix=".db", dir=folder)
-        os.close(handle)
-        try:
-            source = sqlite3.connect(settings.sqlite_path)
-            dest = sqlite3.connect(temp)
-            with dest:
-                source.backup(dest)
-            dest.close()
-            source.close()
-            with open(temp, "rb") as raw, gzip.open(target, "wb", compresslevel=6) as out:
-                shutil.copyfileobj(raw, out)
-        finally:
-            Path(temp).unlink(missing_ok=True)
-    os.chmod(target, 0o600)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    suffix = ".sql.gz" if settings.database_url else ".db.gz"
+    with tempfile.TemporaryDirectory(dir=folder) as work:
+        staged = Path(work) / "snapshot.gz"
+        with gzip.open(staged, "wb", compresslevel=6) as out:
+            if settings.database_url:
+                if not shutil.which("pg_dump"):
+                    raise SystemExit("pg_dump is required for PostgreSQL backups.")
+                # Stream the dump so backup size does not determine worker memory usage.
+                with subprocess.Popen(["pg_dump", "--no-owner", "--no-privileges",
+                                       "--dbname", settings.database_url], stdout=subprocess.PIPE) as dump:
+                    shutil.copyfileobj(dump.stdout, out)
+                    if dump.wait():
+                        raise SystemExit("PostgreSQL backup failed.")
+            else:
+                snapshot = Path(work) / "snapshot.db"
+                with closing(sqlite3.connect(settings.sqlite_path.resolve().as_uri() + "?mode=ro", uri=True)) as source:
+                    with closing(sqlite3.connect(snapshot)) as dest:
+                        source.backup(dest)
+                with snapshot.open("rb") as raw:
+                    shutil.copyfileobj(raw, out)
+        target = folder / f"{PREFIX}{stamp}{suffix}"
+        os.chmod(staged, 0o600)
+        os.replace(staged, target)
     _prune(folder, keep_count())
     return target
 
