@@ -31,7 +31,7 @@ SESSION_COOKIE = "portal_session"
 PENDING_MINUTES = 30
 FULL_DAYS = 14
 MFA_OPEN = {
-    "/api/me", "/api/logout", "/api/me/details", "/api/me/preferences", "/api/auth/claim",
+    "/api/me", "/api/session", "/api/logout", "/api/me/details", "/api/me/preferences", "/api/auth/claim",
     "/api/mfa/setup", "/api/mfa/confirm", "/api/mfa/verify", "/api/mfa/email-code",
     "/api/mfa/passkey/register-options", "/api/mfa/passkey/register",
     "/api/mfa/passkey/options", "/api/mfa/passkey/verify",

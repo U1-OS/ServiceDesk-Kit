@@ -1,3 +1,4 @@
+import { EntryDialog, type Entry } from "../components/EntryDialog";
 import React, { useEffect, useState } from "react";
 import { api, fmtMoney } from "../api";
 import { IconPlus } from "../components/Icons";
@@ -15,11 +16,13 @@ export function BusinessPage({
   onToast: (msg: string, bad?: boolean) => void;
   refreshKey: number;
 }) {
+  const [entry, setEntry] = useState<Entry | null>(null);
   const [sub, setSub] = useState(initialSub);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [acct, setAcct] = useState<any>(null);
   const [adv, setAdv] = useState<any>(null);
   const [query, setQuery] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -27,16 +30,19 @@ export function BusinessPage({
   }, [initialSub]);
 
   async function load() {
+    setLoadError("");
     setLoading(true);
     try {
       const [invRes, acRes, adRes] = await Promise.all([
-        api("/api/invoices").catch(() => ({ invoices: [] })),
-        api("/api/accounting/overview").catch(() => null),
-        api("/api/accounting/advanced").catch(() => null),
+        api("/api/invoices"),
+        api("/api/accounting/overview"),
+        api("/api/accounting/advanced"),
       ]);
       setInvoices(invRes?.invoices || []);
       setAcct(acRes);
       setAdv(adRes);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Request failed.");
     } finally {
       setLoading(false);
     }
@@ -72,14 +78,17 @@ export function BusinessPage({
       !q ||
       String(i.number || "").toLowerCase().includes(q) ||
       String(i.description || "").toLowerCase().includes(q) ||
-      String(i.family_name || i.email || "").toLowerCase().includes(q)
+      String([i.client_first_name, i.client_last_name, i.family_name, i.email].filter(Boolean).join(" ")).toLowerCase().includes(q)
   );
   const bills: any[] = acct?.bills || [];
   const quotes: any[] = acct?.quotes || [];
   const pos: any[] = adv?.purchase_orders || [];
 
+  if (loadError) return <div className="x-notice" role="alert"><strong>Unable to load business.</strong> {loadError} <button className="x-btn sm" onClick={() => window.location.reload()}>Retry</button></div>;
+
   return (
     <div>
+      {entry && <EntryDialog entry={entry} close={() => setEntry(null)} saved={() => { setEntry(null); load(); }} />}
       <div className="x-page-head">
         <div>
           <h1>Business</h1>
@@ -146,7 +155,7 @@ export function BusinessPage({
                     <tr key={inv.id}>
                       <td style={{ fontFamily: "var(--mono)", fontWeight: 600 }}>{inv.number || `INV-${inv.id}`}</td>
                       <td>
-                        <strong>{inv.family_name || "Client"}</strong>
+                        <strong>{[inv.client_first_name, inv.client_last_name].filter(Boolean).join(" ") || inv.family_name || "Client"}</strong>
                         <div className="x-label">{inv.description}</div>
                       </td>
                       <td>{inv.due_date || "—"}</td>
@@ -154,6 +163,8 @@ export function BusinessPage({
                         <span className={`x-pill ${inv.status === "paid" ? "good" : inv.status === "overdue" ? "bad" : "blue"}`}>
                           {inv.status}
                         </span>
+                        {["approved", "issued"].includes(inv.status) && inv.balance_cents > 0 && <button className="x-btn sm" onClick={() => setEntry({kind: "payment", invoice: inv})}>Record payment</button>}
+                        {["approved", "issued"].includes(inv.status) && inv.paid_cents > 0 && <button className="x-btn sm" onClick={() => setEntry({kind: "refund", invoice: inv})}>Record refund</button>}
                       </td>
                       <td className="num"><strong>{fmtMoney(inv.amount_cents)}</strong></td>
                     </tr>
@@ -165,7 +176,7 @@ export function BusinessPage({
         </section>
       ) : sub === "quotes" ? (
         <section className="x-card">
-          <div className="x-card-head"><h2 className="x-card-title plain">Quotes &amp; Estimates</h2></div>
+          <div className="x-card-head"><h2 className="x-card-title plain">Quotes &amp; Estimates</h2><button className="x-btn" onClick={() => setEntry({kind: "quote", clients: acct.clients})}>New quote</button></div>
           <div className="x-table-wrap">
             <table className="x-table">
               <thead>

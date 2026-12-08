@@ -9,9 +9,13 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PayrollPage } from "./pages/PayrollPage";
 
+import { BankPage } from "./pages/BankPage";
+import { SettingsPage } from "./pages/SettingsPage";
+
 export function App() {
   const [config, setConfig] = useState<any>(null);
   const [session, setSession] = useState<any>(null);
+  const [bootError, setBootError] = useState("");
   const [booting, setBooting] = useState(true);
   const [tab, setTab] = useState("dashboard");
   const [subTab, setSubTab] = useState<string | undefined>(undefined);
@@ -34,7 +38,7 @@ export function App() {
   const [invClientId, setInvClientId] = useState("");
   const [invDesc, setInvDesc] = useState("");
   const [invAmt, setInvAmt] = useState("");
-  const [invDue, setInvDue] = useState(todayIso);
+
   const [billSup, setBillSup] = useState("");
   const [billNum, setBillNum] = useState("");
   const [billAmt, setBillAmt] = useState("");
@@ -54,19 +58,26 @@ export function App() {
   }
 
   async function boot() {
+    setBootError("");
     setBooting(true);
     try {
       const [cfg, me] = await Promise.all([
-        api("/api/public-config").catch(() => ({ business_name: "ServiceDesk Kit" })),
-        api("/api/me").catch(() => null),
+        api("/api/public-config"),
+        api("/api/session"),
       ]);
+      if (me?.user && (me.next !== "ready" || !["owner", "manager"].includes(me.user.role))) {
+        window.location.replace("/classic");
+        return;
+      }
       setConfig(cfg);
       setSession(me?.user ? me : null);
       setCsrfToken(me?.csrf_token || "");
       if (me?.user && (me.user.role === "owner" || me.user.role === "manager")) {
-        const ac = await api("/api/accounting/overview").catch(() => null);
+        const ac = await api("/api/accounting/overview");
         if (ac?.clients) setClients(ac.clients);
       }
+    } catch (error) {
+      setBootError(error instanceof Error ? error.message : "Workspace unavailable.");
     } finally {
       setBooting(false);
     }
@@ -83,8 +94,14 @@ export function App() {
   }
 
   async function signOut() {
-    await api("/api/logout", { method: "POST" }).catch(() => {});
+    try {
+      await api("/api/logout", { method: "POST" });
+    } catch {
+      showToast("Sign-out failed. Please try again.", true);
+      return;
+    }
     setCsrfToken("");
+    window.location.replace("/");
     setSession(null);
     setCopilotOpen(false);
   }
@@ -100,11 +117,10 @@ export function App() {
           family_id: fid,
           description: invDesc || "Services rendered",
           amount_cents: toCents(invAmt),
-          due_date: invDue,
-          issue: true,
+
         }),
       });
-      showToast("Invoice created and issued.");
+      showToast("Invoice draft saved.");
       setModal(null);
       setInvDesc("");
       setInvAmt("");
@@ -147,10 +163,12 @@ export function App() {
 
   const businessName = config?.business_name || "ServiceDesk Kit";
 
+  if (bootError) return <div className="x-login-wrap"><div className="x-login-card" role="alert"><h1>Workspace unavailable</h1><p>{bootError}</p><button className="x-btn" onClick={boot}>Retry</button></div></div>;
+
   if (booting) {
     return (
       <div className="x-login-wrap">
-        <div className="x-label">Loading {businessName}...</div>
+        <div className="x-label" role="status">Loading {businessName}...</div>
       </div>
     );
   }
@@ -169,26 +187,9 @@ export function App() {
           <div style={{ display: "flex", alignItems: "center", gap: 12, height: "100%", minWidth: 0 }}>
             <button type="button" className="x-brand" onClick={() => navigate("dashboard")}>
               <span className="x-brand-mark">{businessName.slice(0, 1).toUpperCase()}</span>
-              <span className="x-hide-sm">{businessName}</span>
+              <span >{businessName}</span>
             </button>
-            <nav className="x-nav" aria-label="Main navigation">
-              {[
-                ["dashboard", "Dashboard"],
-                ["business", "Business"],
-                ["accounting", "Accounting"],
-                ["payroll", "Payroll"],
-                ["contacts", "Contacts"],
-              ].map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`x-nav-btn ${tab === id ? "active" : ""}`}
-                  onClick={() => navigate(id)}
-                >
-                  {label}
-                </button>
-              ))}
-            </nav>
+
           </div>
 
           <div className="x-top-actions">
@@ -252,6 +253,28 @@ export function App() {
         </div>
       </header>
 
+      <div className="x-workspace">
+            <nav className="x-nav" aria-label="Main navigation">
+              {[
+                ["dashboard", "Dashboard"],
+                ["business", "Business"],
+                ["bank", "Bank reconciliation"],
+                ["accounting", "Accounting"],
+                ["payroll", "Payroll"],
+                ["contacts", "Contacts"],
+                ["settings", "Settings"],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-current={tab === id ? "page" : undefined}
+                  className={`x-nav-btn ${tab === id ? "active" : ""}`}
+                  onClick={() => navigate(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
       <main className="x-main">
         {tab === "dashboard" && (
           <DashboardPage
@@ -274,7 +297,10 @@ export function App() {
         {tab === "accounting" && <AccountingPage initialSub={subTab || "reports"} onToast={showToast} />}
         {tab === "payroll" && <PayrollPage />}
         {tab === "contacts" && <ContactsPage />}
+        {tab === "bank" && <BankPage symbol={config.currency_symbol || config.currency || "$"} />}
+        {tab === "settings" && <SettingsPage owner={user.role === "owner"} />}
       </main>
+      </div>
 
       <CopilotDrawer
         open={copilotOpen}
@@ -285,16 +311,16 @@ export function App() {
 
       {modal === "invoice" && (
         <div className="x-backdrop" onClick={() => setModal(null)}>
-          <div className="x-modal" onClick={(e) => e.stopPropagation()}>
+          <div role="dialog" aria-modal="true" aria-label="New Invoice" className="x-modal" onClick={(e) => e.stopPropagation()}>
             <div className="x-modal-head">
               <h2>New Invoice</h2>
-              <button type="button" className="x-btn sm" onClick={() => setModal(null)}><IconClose size={14} /></button>
+              <button type="button" aria-label="Close dialog" className="x-btn sm" onClick={() => setModal(null)}><IconClose size={14} /></button>
             </div>
             <form onSubmit={submitInvoice}>
               <div className="x-modal-body">
                 <div className="x-field">
-                  <label>Client</label>
-                  <select
+                  <label htmlFor="draft-client">Client</label>
+                  <select id="draft-client"
                     className="x-select"
                     value={invClientId || String(clients[0]?.id || "")}
                     onChange={(e) => setInvClientId(e.target.value)}
@@ -308,23 +334,20 @@ export function App() {
                   </select>
                 </div>
                 <div className="x-field">
-                  <label>Description</label>
-                  <input className="x-input" required value={invDesc} onChange={(e) => setInvDesc(e.target.value)} placeholder="Consulting / Services" />
+                  <label htmlFor="draft-description">Description</label>
+                  <input className="x-input" id="draft-description" minLength={2} maxLength={200} required value={invDesc} onChange={(e) => setInvDesc(e.target.value)} placeholder="Consulting / Services" />
                 </div>
                 <div className="x-form-row">
                   <div className="x-field">
-                    <label>Amount</label>
-                    <input className="x-input" required inputMode="decimal" value={invAmt} onChange={(e) => setInvAmt(e.target.value)} placeholder="250.00" />
+                    <label htmlFor="draft-amount">Amount</label>
+                    <input id="draft-amount" className="x-input" required type="number" step="0.01" min="0.01" inputMode="decimal" value={invAmt} onChange={(e) => setInvAmt(e.target.value)} placeholder="250.00" />
                   </div>
-                  <div className="x-field">
-                    <label>Due Date</label>
-                    <input className="x-input" type="date" required value={invDue} onChange={(e) => setInvDue(e.target.value)} />
-                  </div>
+
                 </div>
               </div>
               <div className="x-modal-foot">
                 <button type="button" className="x-btn" onClick={() => setModal(null)}>Cancel</button>
-                <button type="submit" className="x-btn primary" disabled={saving}>{saving ? "Saving..." : "Create & Issue"}</button>
+                <button type="submit" className="x-btn primary" disabled={saving}>{saving ? "Saving..." : "Save draft"}</button>
               </div>
             </form>
           </div>
@@ -333,31 +356,31 @@ export function App() {
 
       {modal === "bill" && (
         <div className="x-backdrop" onClick={() => setModal(null)}>
-          <div className="x-modal" onClick={(e) => e.stopPropagation()}>
+          <div role="dialog" aria-modal="true" aria-label="New Supplier Bill" className="x-modal" onClick={(e) => e.stopPropagation()}>
             <div className="x-modal-head">
               <h2>New Supplier Bill</h2>
-              <button type="button" className="x-btn sm" onClick={() => setModal(null)}><IconClose size={14} /></button>
+              <button type="button" aria-label="Close dialog" className="x-btn sm" onClick={() => setModal(null)}><IconClose size={14} /></button>
             </div>
             <form onSubmit={submitBill}>
               <div className="x-modal-body">
                 <div className="x-form-row">
                   <div className="x-field">
-                    <label>Supplier</label>
-                    <input className="x-input" required value={billSup} onChange={(e) => setBillSup(e.target.value)} placeholder="Supplier name" />
+                    <label htmlFor="bill-supplier">Supplier</label>
+                    <input id="bill-supplier" className="x-input" required value={billSup} onChange={(e) => setBillSup(e.target.value)} placeholder="Supplier name" />
                   </div>
                   <div className="x-field">
-                    <label>Bill Number</label>
-                    <input className="x-input" value={billNum} onChange={(e) => setBillNum(e.target.value)} placeholder="INV-1042" />
+                    <label htmlFor="bill-number">Bill Number</label>
+                    <input id="bill-number" className="x-input" value={billNum} onChange={(e) => setBillNum(e.target.value)} placeholder="INV-1042" />
                   </div>
                 </div>
                 <div className="x-form-row">
                   <div className="x-field">
-                    <label>Amount</label>
-                    <input className="x-input" required inputMode="decimal" value={billAmt} onChange={(e) => setBillAmt(e.target.value)} placeholder="120.00" />
+                    <label htmlFor="bill-amount">Amount</label>
+                    <input id="bill-amount" className="x-input" required type="number" step="0.01" min="0.01" inputMode="decimal" value={billAmt} onChange={(e) => setBillAmt(e.target.value)} placeholder="120.00" />
                   </div>
                   <div className="x-field">
-                    <label>Due Date</label>
-                    <input className="x-input" type="date" required value={billDue} onChange={(e) => setBillDue(e.target.value)} />
+                    <label htmlFor="bill-date">Due Date</label>
+                    <input id="bill-date" className="x-input" type="date" required value={billDue} onChange={(e) => setBillDue(e.target.value)} />
                   </div>
                 </div>
               </div>

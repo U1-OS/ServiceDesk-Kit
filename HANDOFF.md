@@ -137,12 +137,17 @@ Skip anything already shipped on `main` or already being built on an in-flight b
 
 Lower priority (researched, deferred): products and inventory on invoices, live bank feeds, payroll, multi-currency, late fees, a mileage log, receipt OCR, purchase orders. Live bank feeds and payroll have extra legal and accreditation cost; do not start them unless Andrew asks.
 
+## Accounting workspace rebuild, 6 December 2026
+
+The rebuild targets main after PR #48. It adds a responsive navigation rail, timestamped ledger refresh, bank matching with import provenance, interactive monthly totals, invoice and bill workflows, quote and asset entry, owner configuration, and a Chromium CI journey. The classic portal handles account setup and MFA. Review period-close boundaries and check PostgreSQL, fresh-install dependencies and a production-like restore before release.
+
 ## Session log
 
 Append a row at the end of every session. Times are Australia/Melbourne (AEDT, UTC+11).
 
 | When (AEDT) | Who | Branch / PR | What happened |
 | --- | --- | --- | --- |
+| 2026-12-06 | Rebuilt the accounting workspace and reviewed access, reporting and financial workflow contracts. |
 | 29 Nov 2026, evening | Handoff for Codex and Antigravity (requested in t64u) | `agent-handoff` / PR #16 | Added `AGENTS.md`, `GEMINI.md`, `.agent/rules/project.md`, `HANDOFF.md` and `docs/PROMPTS.md`. Merged into `main`. |
 | 29 Nov 2026, 23:23 | Antigravity (continuing Grok Bot's `github-showcase`, t63u/t66u) | `github-showcase` / PR #19 | Imported `github-showcase` from local transfer bundle, rebased onto latest `main` (`af8e27a`), updated README/site/launch/screenshot docs for merged PR #17 (`brand-kit-v2`), fixed 6 broken relative footer links in screenshot READMEs, moved `pages.yml` to `docs/ci/pages.yml` (matching `docs/ci/quality.yml` since the CLI token omits `workflow` scope), verified `check_unbranded`, `check_i18n` (1,608 keys) and `pytest` (112 passed, 1 skipped), pushed branch and opened PR #19 into `main` (merged by Andrew). |
 | 29 Nov 2026, 23:39 | Antigravity | `stripe-deposits` / PR #20 | Built Backlog #1 (Stripe deposits): schema upgrade for `stripe_checkouts`, `deposit_paid_cents`/`deposit_due_cents`, signed `/pay/deposit/{id}?k=...` links, Checkout + webhook, UI buttons/badges, 6 i18n catalogs, docs and tests (`pytest` 114 passed, 1 skipped). Merged by Andrew. |

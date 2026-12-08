@@ -5,17 +5,19 @@ export function ContactsPage() {
   const [clients, setClients] = useState<any[]>([]);
   const [loyalty, setLoyalty] = useState<any[]>([]);
   const [query, setQuery] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     Promise.all([
-      api("/api/participants").catch(() => ({ participants: [] })),
-      api("/api/loyalty").catch(() => ({ balances: [] })),
+      api("/api/participants"),
+      api("/api/loyalty"),
     ])
       .then(([p, l]) => {
         setClients(p.participants || []);
         setLoyalty(l.balances || []);
       })
+      .catch((error) => setLoadError(error.message || "Request failed."))
       .finally(() => setLoading(false));
   }, []);
 
@@ -23,6 +25,8 @@ export function ContactsPage() {
   const filtered = clients.filter(
     (c) => !q || `${c.first_name || ""} ${c.last_name || ""} ${c.level || ""}`.toLowerCase().includes(q)
   );
+
+  if (loadError) return <div className="x-notice" role="alert"><strong>Unable to load contacts.</strong> {loadError} <button className="x-btn sm" onClick={() => window.location.reload()}>Retry</button></div>;
 
   return (
     <div>

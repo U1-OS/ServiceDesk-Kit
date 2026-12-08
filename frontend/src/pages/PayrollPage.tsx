@@ -5,20 +5,24 @@ export function PayrollPage() {
   const [workers, setWorkers] = useState<any[]>([]);
   const [leave, setLeave] = useState<any[]>([]);
   const [canViewPay, setCanViewPay] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     Promise.all([
-      api("/api/staff").catch(() => ({ workers: [], can_view_pay: false })),
-      api("/api/leave").catch(() => ({ requests: [] })),
+      api("/api/staff"),
+      api("/api/leave"),
     ])
       .then(([s, l]) => {
         setWorkers(s.workers || []);
         setCanViewPay(Boolean(s.can_view_pay));
         setLeave(l.requests || []);
       })
+      .catch((error) => setLoadError(error.message || "Request failed."))
       .finally(() => setLoading(false));
   }, []);
+
+  if (loadError) return <div className="x-notice" role="alert"><strong>Unable to load payroll.</strong> {loadError} <button className="x-btn sm" onClick={() => window.location.reload()}>Retry</button></div>;
 
   return (
     <div>
