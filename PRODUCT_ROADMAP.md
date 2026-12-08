@@ -1,8 +1,13 @@
-# Product Roadmap — ServiceDesk Kit (V11.1 Intelligent Business OS)
+# Product Roadmap — ServiceDesk Kit (V12 Xero-Grade Business OS)
 
 This roadmap tracks completed milestones with commit references, verified test evidence, and remaining external/commercial items.
 
 ## Completed Milestones
+
+### V12 — Complete Xero-Inspired UI Rebuild & End-to-End Polish (`v12-xero-complete-rebuild`)
+- **Frontend UI Rebuild (`frontend/`):** Replaced multi-layer legacy styling with a unified React 19 + TypeScript + Vite SPA built around Xero-grade workflows (`Dashboard`, `Business`, `Accounting`, `Payroll`, `Contacts`, `Settings`), single design-token stylesheet (`frontend/src/styles/xero.css`), Light & Dark modes, `⌘K` Command Palette (`/api/accounting/search`), and quiet `Ask AI` drawer.
+- **Session, Invoice & Financial Workflow Alignment:** Switched session gating to `GET /api/session` (`session.mfa?.verified || session.next === 'ready'`), preserved explicit draft invoice `due_date` across approval (`app/invoicing.py`), aligned `Ask AI` open/overdue receivables math to full open ledger balances (`app/books/copilot.py`), enabled dynamic brand meta/icons on `/` (`app/main.py` & `app/hardening.py`), and verified `/api/clock` (`action: in|out`), bank-line expense coding, digital quote signatures, and client CRM notes end-to-end.
+- **Responsive Mobile Layout (`390×844`):** Upgraded mobile header to a clean two-row bar with full-width navigation strip, `.x-table-wrap` overflow containment, and full-viewport mobile slide-over drawers.
 
 ### V8 — Architectural Fintech UI & Universal Configuration (`PR #28`, `7f48682`)
 - Left Sidebar (default, 11 balanced links across 4 sections) ↔ Top Menu Bar 1-click toggle.

@@ -2,18 +2,14 @@
 
 This checklist tracks live implementation status against the Business Operating System specification. Every `[x]` item has been implemented, wired to real database records, and verified by automated tests and live browser inspection. External regulatory or third-party bank APIs that require official accreditation or merchant credentials are explicitly listed under **External Integration Boundaries**.
 
-## 1. Visual Identity, Colour System & Appearance Modes
-- [x] V8/V9 Architectural Fintech design language (left sidebar default + 1-click top menu toggle, spring transitions, interactive cursor spotlight)
-- [x] Full 10-department semantic colour system (Accounting/Electric Blue, Revenue/Emerald, AI/Violet, Banking/Cyan, Expenses/Amber, CRM/Magenta, Payroll/Indigo, Inventory/Orange, Bookings/Turquoise, Overdue Risk/Crimson) applied across navigation icons, active indicators, KPI cards, and visualisations
-- [x] Four complete appearance modes: **Premium Light**, **Graphite Dark**, **Futuristic Midnight**, and **Adaptive System** (`prefers-color-scheme`) + 6 custom accent colour swatches
-- [x] Reduced-motion accessibility (`prefers-reduced-motion: reduce`)
+## 1. Visual Identity, Colour System & Appearance Modes (V12 Xero Business OS)
+- [x] **Unified Xero-inspired Business OS SPA (`frontend/`)**: Complete React 19 + TypeScript + Vite architecture served at `/` (`frontend/dist`), with legacy fallback preserved at `/classic`
+- [x] **Single Design Token System (`frontend/src/styles/xero.css`)**: Consistent Light (`#f4f6f8` canvas / `#ffffff` cards) & Dark (`#0c1017`) themes, `#1261a0` topbar, `tabular-nums`, semantic status pills, clean modals, slide-over drawers, financial safeguard banners, and responsive breakpoints (`<=960px` & two-row mobile topbar at `<=640px`)
+- [x] **Accessibility & Navigation**: `⌘K` global Command Palette (`/api/accounting/search`), keyboard-accessible tabs (`role="tablist"` / `role="tab"` / `aria-selected`), Escape-to-close modals/drawers, and reduced-motion friendly styling
 
 ## 2. Business Command Centre & Financial Visualisations
-- [x] Personalised welcome header with business logo, name, greeting, timestamped `as_of` indicator, global search (`⌘K`), notifications, and entity/branch awareness
-- [x] Command Centre upgrades: Quick-Create (`+`) action menu, Financial Year selector, Cash/Accrual basis toggle, Department Dashboard Focus switcher (`All`, `Finance`, `Sales & CRM`, `Operations`), and AI Copilot quick-launch button
-- [x] Deterministic **Financial Health Score (0–100)** with 4 breakdown bars, **Cash-Flow Scenario Planner** (`Conservative` / `Base Case` / `Growth` 30d & 90d projections), and **Prioritised Action & Approval Queue**
-- [x] Real-data clickable KPI overview cards (Total Revenue, Net Profit, Bank Balance & 30d Estimate, Receivables/Overdue, Est. Tax & Unpaid Bills, Active Clients & Bookings) — zero fabricated sparklines
-- [x] Real interactive visualisations: 6-Month Historical Revenue vs Expenses SVG bar chart with hover tooltips, 1-click CSV export (`GET /api/analytics/export.csv`), and Expense Category Breakdown donut chart (`GET /api/analytics/overview`)
+- [x] Role-aware top bar with `+` Quick-Create menu (Invoice, Bill, Expense), global Search (`⌘K`), quiet Ask AI drawer trigger, Light/Dark toggle, and Account menu
+- [x] Dashboard (`DashboardPage.tsx`): 4-card priority KPI strip (`Cash at Bank (1000)` via `cash_at_bank_cents`, `Collected Revenue`, `Total Expenses`, `Net Profit`), `Cash` vs `Accrual` segmented toggle, hoverable 6-month Cash In vs Out SVG bar chart with live tooltip, `Account Watchlist`, `Needs Attention` queue, and 1-click Bank Reconciliation jump
 
 ## 3. Interactive AI Business Copilot
 - [x] Dedicated backend engine (`app/books/copilot.py` + `POST /api/copilot/ask`) strictly grounded in authorised database records (never invents figures; cites invoice numbers, bills, balances, and dates)
@@ -53,12 +49,9 @@ This checklist tracks live implementation status against the Business Operating 
 - **External LLM API Keys:** The built-in AI Business Copilot runs deterministically over real SQL queries on the user's authorised database without leaking financial data to external third-party AI APIs.
 
 ## 7. Verification Status
+- [x] `cd frontend && npx tsc --noEmit && npm run build` — PASSED (clean TypeScript + Vite production bundle built to `frontend/dist`)
 - [x] `scripts/check_unbranded.py` — PASSED (0 niche/forbidden identifiers)
 - [x] `scripts/check_i18n.py` — PASSED (1,955 keys matched across all 6 locales: `en`, `es`, `fr`, `de`, `pt`, `zh-Hans`)
-- [x] Cloud rerun of the SQLite suite on V11.1 (`12286f6`): 128 passed, 1 skipped (no PostgreSQL test URL); one upstream Starlette TestClient deprecation warning.
-- [x] Live headless browser verification at `1280×800` across Premium Light, Futuristic Midnight, Department-Coloured Left Sidebar, Business Command Centre charts, AI Copilot (`Monthly profit` + `Draft invoice` approval gate), and Accounting → Assets, POs & Automations — PASSED (0 console errors, 0 failed network requests)
-- [x] Local V11.1 demo restarted with a fresh fictional database; Antigravity loaded the public booking screen and displayed available times.
-- [x] Copilot Copy success feedback and unavailable clipboard handling: `node --test tests/copilot_copy.test.cjs` (2 passed).
-- [x] PostgreSQL 16 is active in CI. Main at `7c66534` has one accounting-search failure. [PR #42 passed both hosted jobs](https://github.com/U1-OS/ServiceDesk-Kit/actions/runs/47102931527).
-- [x] Synthetic quote, invoice, payment, reconciliation and undo drill on the proposed changes. One 20,000-cent payment settled the 20,000-cent invoice. See [the release handoff](HANDOFF.md).
-- [ ] Andrew to merge the reviewed changes, then run the staging deployment and offsite recovery drills using the intended host and provider.
+- [x] Live browser QA across Desktop (`1280×800`) and Mobile (`390×844`) on V12 Business OS UI: verified Auth/MFA gating (`GET /api/session`), Dashboard, Business (Invoices, Quotes + Signature Pad, Bills, Expenses, POs, Inventory), Accounting (Bank Rec + Rules, Treasury, Reports & GST/BAS, COA/Journals, Fixed Assets, Lock Dates, Automations), Payroll (`Start Shift` / `Finish Shift` time clock, Leave, Owner Payslips), Contacts/Bookings/Loyalty, Settings, `⌘K` Command Palette, Ask AI receivables matching ledger totals, and Light/Dark toggle — PASSED (0 console errors, 0 failed 4xx/5xx requests).
+- [x] Full Python & Node verification suite on SQLite (`tsc`, Vite build, `scripts/check_unbranded.py`, `scripts/check_i18n.py`, `node --test tests/copilot_copy.test.cjs` 2 passed, `pytest tests -q` 139 passed / 2 skipped without `KIT_TEST_POSTGRES_URL`)
+- [ ] Owner to review and merge PR, then run staging deployment and offsite recovery drills on the target infrastructure.

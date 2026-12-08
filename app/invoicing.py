@@ -84,7 +84,7 @@ def _store_totals(conn, invoice_id: int, lines: list[dict], cfg: dict) -> dict:
 
 
 def create_invoice(conn, *, family_id: int, lines: list[dict], notes: str, kind: str, booking_id: int | None,
-                   actor_id: int, cfg: dict) -> dict:
+                   actor_id: int, cfg: dict, due_date: str = "") -> dict:
     family = conn.execute("SELECT id FROM users WHERE id=? AND role='family' AND active=1", (family_id,)).fetchone()
     if not family:
         raise PortalError(404, t("error.familyMissing"))
@@ -92,9 +92,9 @@ def create_invoice(conn, *, family_id: int, lines: list[dict], notes: str, kind:
     reject_card_material(notes)
     description = cleaned[0]["description"] if len(cleaned) == 1 else f"{cleaned[0]['description']} (+{len(cleaned) - 1})"
     invoice_id = conn.execute(
-        """INSERT INTO invoices(family_id,description,amount_cents,status,created_by,created_at,kind,booking_id,notes)
-           VALUES(?,?,?,'draft',?,?,?,?,?)""",
-        (family_id, description[:200], 0, actor_id, now_iso(), kind, booking_id, notes[:1000]),
+        """INSERT INTO invoices(family_id,description,amount_cents,status,created_by,created_at,kind,booking_id,notes,due_date)
+           VALUES(?,?,?,'draft',?,?,?,?,?,?)""",
+        (family_id, description[:200], 0, actor_id, now_iso(), kind, booking_id, notes[:1000], (due_date or "").strip()),
     ).lastrowid
     for line in cleaned:
         conn.execute(
@@ -121,7 +121,7 @@ def approve(conn, invoice_id: int, *, actor_id: int, cfg: dict, seller: dict, to
     lines = lines_for(conn, invoice)
     sums = _store_totals(conn, invoice_id, lines, cfg)
     number = invoice.get("number") or next_number(conn, "invoice", cfg["invoice_prefix"])
-    due = today + timedelta(days=cfg["payment_terms_days"])
+    due_str = (invoice.get("due_date") or "").strip() or (today + timedelta(days=cfg["payment_terms_days"])).isoformat()
     snapshot = {
         **seller,
         "tax_registered": cfg["tax_registered"],
@@ -138,9 +138,9 @@ def approve(conn, invoice_id: int, *, actor_id: int, cfg: dict, seller: dict, to
     conn.execute(
         """UPDATE invoices SET status='approved', approved_by=?, approved_at=?, number=?, issue_date=?, due_date=?, seller_json=?
            WHERE id=?""",
-        (actor_id, now_iso(), number, today.isoformat(), due.isoformat(), json.dumps(snapshot), invoice_id),
+        (actor_id, now_iso(), number, today.isoformat(), due_str, json.dumps(snapshot), invoice_id),
     )
-    return {"id": invoice_id, "status": "approved", "number": number, "due_date": due.isoformat(), **sums}
+    return {"id": invoice_id, "status": "approved", "number": number, "due_date": due_str, **sums}
 
 
 def _live_payments(conn, invoice_id: int) -> list[dict]:

@@ -121,10 +121,12 @@ def install(app, *, settings, document_script: str, database=None, stored_settin
 
     index_source = (STATIC / "index.html").read_text(encoding="utf-8")
 
-    def render_index(base_url: str = "") -> str:
-        html = brand["page_head"](index_source, base_url) if brand else index_source
-        for name in ("theme.css", "kit.css", "demand.css", "brand.css", "auth.css", "app.js", "boot.js"):
-            html = html.replace(f'/static/{name}"', f'/static/{name}?v={version}"')
+    def render_index(base_url: str = "", source: str | None = None) -> str:
+        raw = source if source is not None else index_source
+        html = brand["page_head"](raw, base_url) if brand else raw
+        if source is None:
+            for name in ("theme.css", "kit.css", "demand.css", "brand.css", "auth.css", "app.js", "boot.js"):
+                html = html.replace(f'/static/{name}"', f'/static/{name}?v={version}"')
         if allow_index:
             html = html.replace('<meta name="robots" content="noindex,nofollow">', '<meta name="robots" content="index,follow">')
         return html

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { IconClose, IconSparkle } from "./Icons";
 
@@ -9,16 +9,17 @@ type Msg = {
   actions?: { type: string; label: string; view?: string; payload?: any }[];
 };
 
-const VIEW_MAP: Record<string, string> = {
-  home: "dashboard",
-  finance: "business",
-  accounting: "accounting",
-  treasury: "accounting",
-  roster: "payroll",
-  timesheets: "payroll",
-  clients: "contacts",
-  people: "contacts",
-  schedule: "contacts",
+const VIEW_MAP: Record<string, [string, string | undefined]> = {
+  home: ["dashboard", undefined],
+  finance: ["business", "invoices"],
+  accounting: ["accounting", "bank"],
+  treasury: ["accounting", "treasury"],
+  roster: ["payroll", "employees"],
+  timesheets: ["payroll", "timesheets"],
+  clients: ["contacts", "clients"],
+  people: ["contacts", "clients"],
+  schedule: ["contacts", "bookings"],
+  settings: ["settings", "universal"],
 };
 
 const QUICK_PROMPTS = [
@@ -38,7 +39,7 @@ export function CopilotDrawer({
 }: {
   open: boolean;
   onClose: () => void;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, sub?: string) => void;
   onToast: (msg: string, bad?: boolean) => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([
@@ -49,6 +50,15 @@ export function CopilotDrawer({
   ]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -73,7 +83,8 @@ export function CopilotDrawer({
         },
       ]);
       if (res.auto_navigate) {
-        onNavigate(VIEW_MAP[res.auto_navigate] || "dashboard");
+        const [t, s] = VIEW_MAP[res.auto_navigate] || ["dashboard", undefined];
+        onNavigate(t, s);
       }
     } catch (err: any) {
       setMsgs((m) => [...m, { role: "ai", text: err?.message || "Unable to query ledger." }]);
@@ -84,7 +95,8 @@ export function CopilotDrawer({
 
   async function handleAction(act: NonNullable<Msg["actions"]>[number]) {
     if (act.type === "navigate" && act.view) {
-      onNavigate(VIEW_MAP[act.view] || "dashboard");
+      const [t, s] = VIEW_MAP[act.view] || ["dashboard", undefined];
+      onNavigate(t, s);
       return;
     }
     if (act.type === "approve_draft_invoice" && act.payload) {
@@ -93,10 +105,9 @@ export function CopilotDrawer({
           method: "POST",
           body: JSON.stringify({
             family_id: act.payload.family_id,
+            description: act.payload.description || "Draft invoice item",
             amount_cents: act.payload.amount_cents,
-            due_date: act.payload.due_date,
-            notes: act.payload.description,
-            issue: false,
+            notes: act.payload.due_date ? `Due target: ${act.payload.due_date}` : "",
           }),
         });
         onToast(`Draft invoice ${created?.number || ""} saved for ${act.payload.client_name}.`);
@@ -115,7 +126,9 @@ export function CopilotDrawer({
   }
 
   return (
-    <aside className="x-drawer" aria-label="AI Accounting Assistant">
+    <>
+      <div className="x-drawer-backdrop" onClick={onClose} />
+      <aside className="x-drawer" aria-label="AI Accounting Assistant">
       <div className="x-card-head">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span style={{ color: "var(--brand)", display: "inline-flex" }}><IconSparkle size={18} /></span>
@@ -140,7 +153,10 @@ export function CopilotDrawer({
                     key={ci}
                     type="button"
                     className="x-chip"
-                    onClick={() => onNavigate(VIEW_MAP[c.view] || "dashboard")}
+                    onClick={() => {
+                      const [t, s] = VIEW_MAP[c.view] || ["dashboard", undefined];
+                      onNavigate(t, s);
+                    }}
                   >
                     {c.label}
                   </button>
@@ -197,5 +213,6 @@ export function CopilotDrawer({
         </button>
       </form>
     </aside>
+    </>
   );
 }

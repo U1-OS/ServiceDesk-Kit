@@ -220,6 +220,12 @@ class InvoiceIn(BaseModel):
     lines: list[InvoiceLineIn] = Field(default_factory=list, max_length=50)
     notes: str = Field(default="", max_length=1000)
     booking_id: int | None = None
+    due_date: str = Field(default="", max_length=10)
+
+    @field_validator("due_date")
+    @classmethod
+    def real_due(cls, value: str) -> str:
+        return _day(value) if value else ""
 
 
 class RefundLineIn(BaseModel):
@@ -1828,6 +1834,7 @@ def create_app():
                 created = invoicing.create_invoice(
                     conn, family_id=payload.family_id, lines=lines, notes=payload.notes, kind="invoice",
                     booking_id=payload.booking_id, actor_id=user["id"], cfg=tax_cfg(conn),
+                    due_date=payload.due_date,
                 )
                 audit(conn, user["id"], "draft_invoice", "invoice", created["id"])
                 return created
@@ -3163,9 +3170,8 @@ def create_app():
     @app.api_route("/", methods=["GET", "HEAD"])
     def home_xero(request: Request):
         idx = xero_dist / "index.html"
-        if idx.is_file():
-            return HTMLResponse(idx.read_text(encoding="utf-8"), headers={"Cache-Control": "no-cache"})
-        return HTMLResponse(app.state.render_index(str(request.base_url)), headers={"Cache-Control": "no-cache"})
+        source = idx.read_text(encoding="utf-8") if idx.is_file() else None
+        return HTMLResponse(app.state.render_index(str(request.base_url), source=source), headers={"Cache-Control": "no-cache"})
 
     @app.api_route("/classic", methods=["GET", "HEAD"])
     @app.api_route("/manage", methods=["GET", "HEAD"])
