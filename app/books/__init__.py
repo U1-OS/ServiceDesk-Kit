@@ -1587,7 +1587,7 @@ def register(app, *, settings, database, session_user, management, http_call, st
                     (m_start.isoformat(), m_next.isoformat()),
                 ).fetchone()
                 exp_row = conn.execute(
-                    "SELECT (SELECT COALESCE(SUM(amount_cents), 0) FROM expenses WHERE spent_on >= ? AND spent_on < ?) + "
+                    "SELECT (SELECT COALESCE(SUM(amount_cents), 0) FROM expenses WHERE voided_at IS NULL AND spent_on >= ? AND spent_on < ?) + "
                     "(SELECT COALESCE(SUM(amount_cents), 0) FROM supplier_bills WHERE status <> 'void' AND issue_date >= ? AND issue_date < ?) AS s",
                     (m_start.isoformat(), m_next.isoformat(), m_start.isoformat(), m_next.isoformat()),
                 ).fetchone()
@@ -1599,7 +1599,7 @@ def register(app, *, settings, database, session_user, management, http_call, st
                     (m_start.isoformat(), m_next.isoformat()),
                 ).fetchone()
                 exp_row = conn.execute(
-                    "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses WHERE spent_on >= ? AND spent_on < ?",
+                    "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses WHERE voided_at IS NULL AND spent_on >= ? AND spent_on < ?",
                     (m_start.isoformat(), m_next.isoformat()),
                 ).fetchone()
             months.append({
@@ -1613,7 +1613,7 @@ def register(app, *, settings, database, session_user, management, http_call, st
             {"category": r["category"], "total_cents": int(r["total_cents"] or 0)}
             for r in conn.execute(
                 "SELECT COALESCE(category, 'General') AS category, COALESCE(SUM(amount_cents), 0) AS total_cents "
-                "FROM expenses GROUP BY category ORDER BY total_cents DESC LIMIT 6"
+                "FROM expenses WHERE voided_at IS NULL GROUP BY category ORDER BY total_cents DESC LIMIT 6"
             ).fetchall()
         ]
         open_invs = conn.execute(
@@ -1631,19 +1631,18 @@ def register(app, *, settings, database, session_user, management, http_call, st
             "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM supplier_bills WHERE status = 'unpaid'"
         ).fetchone()["s"] or 0)
         bank_bal = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM bank_lines").fetchone()["s"] or 0)
-        clients_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM users WHERE role='family'").fetchone()["c"] or 0)
+        clients_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM users WHERE role='family' AND active=1").fetchone()["c"] or 0)
         bookings_cnt = int(conn.execute(
             "SELECT COUNT(*) AS c FROM bookings WHERE status='booked' AND occurrence_date >= ?",
             (today.isoformat(),),
         ).fetchone()["c"] or 0)
-        cfg = universal_config.get_universal_config(conn)
-        tax_rate = float(cfg.get("tax_rate_percent") or 10.0)
+        cfg = tax_cfg(conn)
         if clean_basis == "accrual":
             rev_all = int(conn.execute(
                 "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM invoices WHERE voided_at IS NULL AND status <> 'draft'"
             ).fetchone()["s"] or 0)
             exp_all = int(conn.execute(
-                "SELECT (SELECT COALESCE(SUM(amount_cents), 0) FROM expenses) + "
+                "SELECT (SELECT COALESCE(SUM(amount_cents), 0) FROM expenses WHERE voided_at IS NULL) + "
                 "(SELECT COALESCE(SUM(amount_cents), 0) FROM supplier_bills WHERE status <> 'void') AS s"
             ).fetchone()["s"] or 0)
         else:
@@ -1651,9 +1650,8 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "SELECT COALESCE(SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END), 0) AS s "
                 "FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.voided_at IS NULL AND i.voided_at IS NULL"
             ).fetchone()["s"] or 0)
-            exp_all = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses").fetchone()["s"] or 0)
-        div = 1.0 + (tax_rate / 100.0) if tax_rate > 0 else 1.0
-        est_tax = int(round((rev_all - exp_all) - ((rev_all - exp_all) / div))) if tax_rate > 0 else 0
+            exp_all = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses WHERE voided_at IS NULL").fetchone()["s"] or 0)
+        est_tax = taxsummary.build(conn, start="0001-01-01", end=today.isoformat(), basis=clean_basis, cfg=cfg)["bas"]["net"]
 
         # V11: Deterministic Financial Health Score (0-100)
         net_profit = rev_all - exp_all
@@ -1756,7 +1754,7 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "upcoming_bookings": bookings_cnt,
                 "forecast_30d_net_cents": base_30,
             },
-            "tax_name": cfg.get("tax_name") or "GST",
+            "tax_name": cfg.get("tax_label") or "Tax",
             "currency_symbol": cfg.get("currency_symbol") or "$",
         }
 

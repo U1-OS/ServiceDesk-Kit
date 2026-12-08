@@ -36,7 +36,8 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
 }
 
 export function fmtMoney(cents: number | null | undefined, symbol = "$"): string {
-  const n = Number(cents || 0);
+  if (cents == null || !Number.isFinite(Number(cents))) return "—";
+  const n = Number(cents);
   const sign = n < 0 ? "-" : "";
   return `${sign}${symbol}${(Math.abs(n) / 100).toLocaleString("en-AU", {
     minimumFractionDigits: 2,

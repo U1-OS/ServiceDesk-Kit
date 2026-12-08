@@ -88,17 +88,18 @@ export function CopilotDrawer({
       return;
     }
     if (act.type === "approve_draft_invoice" && act.payload) {
+      if (busy) return;
+      setBusy(true);
       try {
         const created = await api("/api/invoices", {
           method: "POST",
           body: JSON.stringify({
             family_id: act.payload.family_id,
             amount_cents: act.payload.amount_cents,
-            due_date: act.payload.due_date,
-            notes: act.payload.description,
-            issue: false,
+            description: act.payload.description,
           }),
         });
+        setMsgs((messages) => messages.map((message) => ({ ...message, actions: message.actions?.filter((action) => action !== act) })));
         onToast(`Draft invoice ${created?.number || ""} saved for ${act.payload.client_name}.`);
         setMsgs((m) => [
           ...m,
@@ -110,6 +111,8 @@ export function CopilotDrawer({
         ]);
       } catch (err: any) {
         onToast(err?.message || "Could not create draft invoice.", true);
+      } finally {
+        setBusy(false);
       }
     }
   }
@@ -154,7 +157,7 @@ export function CopilotDrawer({
                     key={ai}
                     type="button"
                     className={`x-btn sm ${a.type === "approve_draft_invoice" ? "primary" : ""}`}
-                    onClick={() => handleAction(a)}
+                    disabled={busy} onClick={() => handleAction(a)}
                   >
                     {a.label}
                   </button>

@@ -108,6 +108,8 @@ def install(app, *, settings, document_script: str, database=None, stored_settin
             headers["Content-Security-Policy"] = csp
         if production and https:
             headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        if path.startswith("/api/"):
+            headers["Cache-Control"] = "no-store"
         if path.startswith("/static/"):
             if request.query_params.get("v"):
                 headers["Cache-Control"] = "public, max-age=31536000, immutable"

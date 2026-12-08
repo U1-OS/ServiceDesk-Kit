@@ -1,3 +1,4 @@
+import { EntryDialog, type Entry } from "../components/EntryDialog";
 import React, { useEffect, useState } from "react";
 import { api, fmtMoney } from "../api";
 
@@ -8,10 +9,12 @@ export function AccountingPage({
   initialSub?: string;
   onToast: (msg: string, bad?: boolean) => void;
 }) {
+  const [entry, setEntry] = useState<Entry | null>(null);
   const [sub, setSub] = useState(initialSub);
   const [acct, setAcct] = useState<any>(null);
   const [adv, setAdv] = useState<any>(null);
   const [lockDate, setLockDate] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -19,6 +22,7 @@ export function AccountingPage({
   }, [initialSub]);
 
   async function load() {
+    setLoadError("");
     setLoading(true);
     try {
       const [ac, ad] = await Promise.all([
@@ -28,6 +32,8 @@ export function AccountingPage({
       setAcct(ac);
       setAdv(ad);
       setLockDate(ad?.lock_date || "");
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Request failed.");
     } finally {
       setLoading(false);
     }
@@ -79,8 +85,11 @@ export function AccountingPage({
   const autoRuns: any[] = adv?.automation_runs || [];
   const accountants: any[] = adv?.accountant_access || [];
 
+  if (loadError) return <div className="x-notice" role="alert"><strong>Unable to load accounting.</strong> {loadError} <button className="x-btn sm" onClick={() => window.location.reload()}>Retry</button></div>;
+
   return (
     <div>
+      {entry && <EntryDialog entry={entry} close={() => setEntry(null)} saved={() => { setEntry(null); load(); }} />}
       <div className="x-page-head">
         <div>
           <h1>Accounting</h1>
@@ -201,7 +210,7 @@ export function AccountingPage({
         </section>
       ) : sub === "assets" ? (
         <section className="x-card">
-          <div className="x-card-head"><h2 className="x-card-title plain">Fixed Assets &amp; Straight-Line Depreciation</h2></div>
+          <div className="x-card-head"><h2 className="x-card-title plain">Fixed Assets &amp; Straight-Line Depreciation</h2><button className="x-btn" onClick={() => setEntry({kind: "asset"})}>New asset</button></div>
           <div className="x-table-wrap">
             <table className="x-table">
               <thead>

@@ -8,7 +8,7 @@ from ..db import audit
 from ..errors import PortalError
 
 COUNTRY_PRESETS: dict[str, dict] = {
-    "AU": {"name": "Australia", "currency": "AUD", "locale": "en", "time_zone": "Australia/Sydney", "week_start": 1, "tax_label": "GST", "tax_rate_bp": 1000, "prices_include_tax": True, "business_number_label": "ABN", "super_rate_pct": 11.5, "pay_cycle": "fortnightly"},
+    "AU": {"name": "Australia", "currency": "AUD", "locale": "en", "time_zone": "Australia/Sydney", "week_start": 1, "tax_label": "GST", "tax_rate_bp": 1000, "prices_include_tax": True, "business_number_label": "ABN", "super_rate_pct": 12.0, "pay_cycle": "fortnightly"},
     "US": {"name": "United States", "currency": "USD", "locale": "en", "time_zone": "America/New_York", "week_start": 0, "tax_label": "Sales tax", "tax_rate_bp": 0, "prices_include_tax": False, "business_number_label": "EIN", "super_rate_pct": 0.0, "pay_cycle": "fortnightly"},
     "GB": {"name": "United Kingdom", "currency": "GBP", "locale": "en", "time_zone": "Europe/London", "week_start": 1, "tax_label": "VAT", "tax_rate_bp": 2000, "prices_include_tax": True, "business_number_label": "VAT No.", "super_rate_pct": 3.0, "pay_cycle": "monthly"},
     "NZ": {"name": "New Zealand", "currency": "NZD", "locale": "en", "time_zone": "Pacific/Auckland", "week_start": 1, "tax_label": "GST", "tax_rate_bp": 1500, "prices_include_tax": True, "business_number_label": "NZBN", "super_rate_pct": 3.0, "pay_cycle": "fortnightly"},
@@ -56,7 +56,7 @@ def get_universal_config(conn) -> dict:
             "prices_include_tax": kv.get("prices_include_tax", "true") != "false",
             "business_number_label": kv.get("business_number_label", "ABN"),
             "pay_cycle": kv.get("payroll_cycle", "fortnightly"),
-            "super_rate_pct": float(kv.get("payroll_super_pct", "11.5") or 0.0),
+            "super_rate_pct": float(kv.get("payroll_super_pct", "12.0") or 0.0),
             "industry": kv.get("universal_industry", "general"),
         },
         "countries": [{"code": k, **v} for k, v in COUNTRY_PRESETS.items()],

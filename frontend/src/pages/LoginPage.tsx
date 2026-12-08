@@ -36,7 +36,7 @@ export function LoginPage({
     setError("");
     setBusy(true);
     try {
-      await api("/api/demo-login", {
+      await api("/api/demo/enter", {
         method: "POST",
         body: JSON.stringify({ role: "owner" }),
       });
@@ -67,7 +67,7 @@ export function LoginPage({
         <h1 style={{ margin: "0 0 16px", fontSize: 20 }}>Log in to your account</h1>
 
         {error && (
-          <div className="x-notice" style={{ borderLeftColor: "var(--red)", color: "var(--red)" }}>
+          <div role="alert" className="x-notice" style={{ borderLeftColor: "var(--red)", color: "var(--red)" }}>
             {error}
           </div>
         )}
@@ -78,7 +78,7 @@ export function LoginPage({
             <input
               id="login-email"
               className="x-input"
-              type="email"
+              autoComplete="username" type="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -90,7 +90,7 @@ export function LoginPage({
             <input
               id="login-pass"
               className="x-input"
-              type="password"
+              autoComplete="current-password" type="password"
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}

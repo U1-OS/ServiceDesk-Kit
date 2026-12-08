@@ -16,25 +16,39 @@ export function DashboardPage({
   const [basis, setBasis] = useState<"cash" | "accrual">("cash");
   const [analytics, setAnalytics] = useState<any>(null);
   const [acct, setAcct] = useState<any>(null);
+  const [loadError, setLoadError] = useState("");
+  const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    Promise.all([
-      api(`/api/analytics/overview?basis=${basis}`),
-      api("/api/accounting/overview").catch(() => null),
-    ])
-      .then(([an, ac]) => {
-        if (!alive) return;
-        setAnalytics(an);
-        setAcct(ac);
-      })
-      .finally(() => {
+    let pending = false;
+    const controller = new AbortController();
+    async function refresh() {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const [an, ac] = await Promise.all([
+          api(`/api/analytics/overview?basis=${basis}`, { signal: controller.signal }),
+          api("/api/accounting/overview", { signal: controller.signal }),
+        ]);
+        if (alive) { setAnalytics(an); setAcct(ac); setLoadError(""); }
+      } catch (err) {
+        if (alive) setLoadError(err instanceof Error ? err.message : "Request failed.");
+      } finally {
+        pending = false;
         if (alive) setLoading(false);
-      });
+      }
+    }
+    setLoading(true);
+    refresh();
+    const timer = window.setInterval(refresh, 60000);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       alive = false;
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
     };
   }, [basis]);
 
@@ -42,19 +56,23 @@ export function DashboardPage({
   const k = analytics?.kpis || {};
   const months: any[] = analytics?.months || [];
   const maxBar = Math.max(100, ...months.flatMap((m) => [m.revenue_cents || 0, m.expense_cents || 0]));
+  const selected = months.find(m => m.month === selectedMonth) || months[months.length - 1];
   const bs = acct?.balance_sheet || {};
   const queue: any[] = analytics?.action_queue || [];
+
+  if (loadError) return <div className="x-notice" role="alert"><strong>Unable to load dashboard.</strong> {loadError} <button className="x-btn sm" onClick={() => window.location.reload()}>Retry</button></div>;
 
   return (
     <div>
       <div className="x-page-head">
         <div>
-          <h1>{businessName}</h1>
+          <h1>Financial overview</h1>
           <p className="x-page-sub">
-            Financial overview · {basis === "cash" ? "Cash basis" : "Accrual basis"}
+            {businessName} · {basis === "cash" ? "Cash basis" : "Accrual basis"}
           </p>
         </div>
         <div className="x-head-actions">
+          {analytics?.as_of && !loading && <time className="ledger-time" dateTime={analytics.as_of}>Updated {new Date(analytics.as_of).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</time>}
           <div style={{ display: "inline-flex", border: "1px solid var(--line-strong)", borderRadius: 6, overflow: "hidden" }}>
             <button
               type="button"
@@ -79,7 +97,7 @@ export function DashboardPage({
         </div>
       </div>
 
-      {loading && !analytics ? (
+      {loading ? (
         <div className="x-card">
           <div className="x-card-body">Loading live ledger...</div>
         </div>
@@ -91,24 +109,24 @@ export function DashboardPage({
               <div className="x-card-head">
                 <div>
                   <h2 className="x-card-title">Business Bank Account</h2>
-                  <span className="x-label">Operating account · Live ledger balance</span>
+                  <span className="x-label">Net of recorded bank entries</span>
                 </div>
                 <button
                   type="button"
                   className="x-btn primary sm"
-                  onClick={() => onNavigate("accounting", "reports")}
+                  onClick={() => onNavigate("bank")}
                 >
-                  Reconcile items
+                  Reconcile entries
                 </button>
               </div>
               <div className="x-card-body">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 16 }}>
                   <div>
-                    <span className="x-label">Statement balance</span>
+                    <span className="x-label">Imported bank activity</span>
                     <div className="x-big-num">{fmtMoney(k.bank_balance_cents, sym)}</div>
                   </div>
                   <div style={{ textAlign: "right" }}>
-                    <span className="x-label">30-day cash estimate</span>
+                    <span className="x-label">After open invoices and bills</span>
                     <div style={{ fontSize: 18, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
                       {fmtMoney(k.forecast_30d_net_cents, sym)}
                     </div>
@@ -116,7 +134,7 @@ export function DashboardPage({
                 </div>
                 <div className="x-stat-row">
                   <div className="x-stat-item">
-                    <span className="x-label">Collected revenue</span>
+                    <span className="x-label">Revenue</span>
                     <strong style={{ color: "var(--green)" }}>{fmtMoney(k.revenue_cents, sym)}</strong>
                   </div>
                   <div className="x-stat-item">
@@ -156,7 +174,7 @@ export function DashboardPage({
                       <td className="num">{fmtMoney(bs.assets?.cash_at_bank_cents ?? k.bank_balance_cents, sym)}</td>
                     </tr>
                     <tr>
-                      <td>Accounts Receivable (1200)</td>
+                      <td>Accounts Receivable (1100)</td>
                       <td className="num">{fmtMoney(bs.assets?.accounts_receivable_cents ?? k.open_ar_cents, sym)}</td>
                     </tr>
                     <tr>
@@ -169,7 +187,7 @@ export function DashboardPage({
                     </tr>
                     <tr>
                       <td><strong>Net Equity</strong></td>
-                      <td className="num"><strong>{fmtMoney(bs.equity?.total_cents ?? k.net_profit_cents, sym)}</strong></td>
+                      <td className="num"><strong>{fmtMoney(bs.equity?.total_cents, sym)}</strong></td>
                     </tr>
                   </tbody>
                 </table>
@@ -213,7 +231,7 @@ export function DashboardPage({
             <section className="x-card">
               <div className="x-card-head">
                 <div>
-                  <h2 className="x-card-title">Total Cash In and Out</h2>
+                  <h2 className="x-card-title">Revenue and expenses</h2>
                   <span className="x-label">Last 6 months · Historical ledger</span>
                 </div>
                 <a className="x-btn sm" href={`/api/analytics/export.csv?basis=${basis}`} download>
@@ -221,14 +239,14 @@ export function DashboardPage({
                 </a>
               </div>
               <div className="x-card-body">
-                <svg viewBox="0 0 420 175" style={{ width: "100%", height: 175, display: "block" }} role="img" aria-label="6-month cash in and out">
+                <svg viewBox="0 0 420 175" style={{ width: "100%", height: 175, display: "block" }} aria-hidden="true">
                   {months.map((m, i) => {
                     const gx = 16 + i * 66;
-                    const rh = Math.max(4, Math.round(((m.revenue_cents || 0) / maxBar) * 124));
-                    const eh = Math.max(4, Math.round(((m.expense_cents || 0) / maxBar) * 124));
+                    const rh = Math.max(0, Math.round(((m.revenue_cents || 0) / maxBar) * 124));
+                    const eh = Math.max(0, Math.round(((m.expense_cents || 0) / maxBar) * 124));
                     return (
-                      <g key={m.month}>
-                        <rect x={gx} y={142 - rh} width="22" height={rh} rx="3" fill="#0078c8">
+                      <g key={m.month} className="chart-bars" opacity={selected?.month === m.month ? 1 : 0.64} onClick={() => setSelectedMonth(m.month)}>
+                        <rect x={gx} y={142 - rh} width="22" height={rh} rx="3" fill="var(--brand)">
                           <title>{m.label} Cash In: {fmtMoney(m.revenue_cents, sym)}</title>
                         </rect>
                         <rect x={gx + 26} y={142 - eh} width="22" height={eh} rx="3" fill="#94a3b8">
@@ -241,9 +259,13 @@ export function DashboardPage({
                     );
                   })}
                 </svg>
+                <div className="month-selector" aria-label="Inspect monthly totals">{months.map(m =>
+                  <button type="button" key={m.month} aria-pressed={selected?.month === m.month} onClick={() => setSelectedMonth(m.month)}>{m.label}</button>
+                )}</div>
+                {selected && <p aria-live="polite">{selected.month} · Revenue {fmtMoney(selected.revenue_cents, sym)} · Expenses {fmtMoney(selected.expense_cents, sym)}</p>}
                 <div style={{ display: "flex", gap: 16, marginTop: 8, fontSize: 12, color: "var(--muted)" }}>
-                  <span><b style={{ color: "#0078c8" }}>■</b> Cash In (Revenue)</span>
-                  <span><b style={{ color: "#94a3b8" }}>■</b> Cash Out (Expenses)</span>
+                  <span><b style={{ color: "#0078c8" }}>■</b> Revenue</span>
+                  <span><b style={{ color: "#94a3b8" }}>■</b> Expenses</span>
                 </div>
               </div>
             </section>
