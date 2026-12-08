@@ -71,8 +71,15 @@ jobs:
         env:
           KIT_DEMO: "true"
           KIT_SQLITE_PATH: /tmp/browser-demo.db
+          PREVIEW_IMAGE: /tmp/accounting-dashboard.png
         run: |
           python -m uvicorn app.main:create_app --factory --port 8031 &
           trap 'kill "$!"' EXIT
           curl --retry 25 --retry-delay 1 --retry-all-errors --fail --silent http://127.0.0.1:8031/api/ready
           python tests/browser/workspace_smoke.py
+      - name: Save the demo dashboard preview
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: accounting-dashboard
+          path: /tmp/accounting-dashboard.png
+          if-no-files-found: error
