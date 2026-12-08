@@ -1,13 +1,16 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, setCsrfToken, toCents } from "./api";
+import { CommandPalette } from "./components/CommandPalette";
 import { CopilotDrawer } from "./components/CopilotDrawer";
-import { IconClose, IconMoon, IconPlus, IconSparkle, IconSun } from "./components/Icons";
+import { IconMoon, IconPlus, IconSearch, IconSparkle, IconSun } from "./components/Icons";
+import { Modal } from "./components/Modal";
 import { AccountingPage } from "./pages/AccountingPage";
 import { BusinessPage } from "./pages/BusinessPage";
 import { ContactsPage } from "./pages/ContactsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PayrollPage } from "./pages/PayrollPage";
+import { SettingsPage } from "./pages/SettingsPage";
 
 export function App() {
   const [config, setConfig] = useState<any>(null);
@@ -23,22 +26,32 @@ export function App() {
     }
   });
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
-  const [modal, setModal] = useState<"invoice" | "bill" | null>(null);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [modal, setModal] = useState<"invoice" | "bill" | "expense" | null>(null);
   const [clients, setClients] = useState<any[]>([]);
   const [toastMsg, setToastMsg] = useState<{ text: string; bad?: boolean } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const prevUidRef = useRef<number | null>(null);
 
-  // Modal form state
+  // Global Quick-Create form state
   const todayIso = new Date().toISOString().slice(0, 10);
   const [invClientId, setInvClientId] = useState("");
   const [invDesc, setInvDesc] = useState("");
   const [invAmt, setInvAmt] = useState("");
   const [invDue, setInvDue] = useState(todayIso);
+
   const [billSup, setBillSup] = useState("");
   const [billNum, setBillNum] = useState("");
   const [billAmt, setBillAmt] = useState("");
   const [billDue, setBillDue] = useState(todayIso);
+
+  const [expSup, setExpSup] = useState("");
+  const [expCat, setExpCat] = useState("general");
+  const [expDesc, setExpDesc] = useState("");
+  const [expAmt, setExpAmt] = useState("");
+
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -48,24 +61,50 @@ export function App() {
     } catch {}
   }, [dark]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   function showToast(text: string, bad = false) {
     setToastMsg({ text, bad });
-    setTimeout(() => setToastMsg((cur) => (cur?.text === text ? null : cur)), 3200);
+    setTimeout(() => setToastMsg((cur) => (cur?.text === text ? null : cur)), 3400);
   }
 
   async function boot() {
     setBooting(true);
     try {
-      const [cfg, me] = await Promise.all([
+      // /api/session returns HTTP 200 { signed_in: false } calmly with zero 401 console spam
+      const [cfg, sess] = await Promise.all([
         api("/api/public-config").catch(() => ({ business_name: "ServiceDesk Kit" })),
-        api("/api/me").catch(() => null),
+        api("/api/session").catch(() => ({ signed_in: false })),
       ]);
       setConfig(cfg);
-      setSession(me?.user ? me : null);
-      setCsrfToken(me?.csrf_token || "");
-      if (me?.user && (me.user.role === "owner" || me.user.role === "manager")) {
-        const ac = await api("/api/accounting/overview").catch(() => null);
-        if (ac?.clients) setClients(ac.clients);
+      if (sess?.signed_in && sess?.user) {
+        setSession(sess);
+        setCsrfToken(sess.csrf_token || "");
+        const role = sess.user.role;
+        const ready = Boolean(sess.mfa?.verified || sess.next === "ready");
+        if (prevUidRef.current !== sess.user.id) {
+          prevUidRef.current = sess.user.id;
+          setSubTab(undefined);
+          if (role === "staff") setTab("payroll");
+          else if (role === "family") setTab("business");
+          else setTab("dashboard");
+        }
+        if (role !== "staff" && role !== "family" && ready) {
+          const ac = await api("/api/accounting/overview").catch(() => null);
+          if (ac?.clients) setClients(ac.clients);
+        }
+      } else {
+        setSession(null);
+        setCsrfToken("");
       }
     } finally {
       setBooting(false);
@@ -80,13 +119,18 @@ export function App() {
     setTab(nextTab);
     setSubTab(nextSub);
     setCreateOpen(false);
+    setUserMenuOpen(false);
   }
 
   async function signOut() {
     await api("/api/logout", { method: "POST" }).catch(() => {});
+    prevUidRef.current = null;
     setCsrfToken("");
     setSession(null);
     setCopilotOpen(false);
+    setUserMenuOpen(false);
+    setTab("dashboard");
+    setSubTab(undefined);
   }
 
   async function submitInvoice(e: React.FormEvent) {
@@ -101,10 +145,9 @@ export function App() {
           description: invDesc || "Services rendered",
           amount_cents: toCents(invAmt),
           due_date: invDue,
-          issue: true,
         }),
       });
-      showToast("Invoice created and issued.");
+      showToast("Draft invoice created.");
       setModal(null);
       setInvDesc("");
       setInvAmt("");
@@ -145,6 +188,34 @@ export function App() {
     }
   }
 
+  async function submitExpense(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api("/api/expenses", {
+        method: "POST",
+        body: JSON.stringify({
+          spent_on: todayIso,
+          supplier: expSup,
+          category: expCat,
+          description: expDesc,
+          amount_cents: toCents(expAmt),
+          includes_tax: true,
+        }),
+      });
+      showToast("Expense recorded.");
+      setModal(null);
+      setExpSup("");
+      setExpDesc("");
+      setExpAmt("");
+      setRefreshKey((k) => k + 1);
+    } catch (err: any) {
+      showToast(err?.message || "Could not record expense.", true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const businessName = config?.business_name || "ServiceDesk Kit";
 
   if (booting) {
@@ -155,30 +226,46 @@ export function App() {
     );
   }
 
-  if (!session?.user) {
-    return <LoginPage businessName={businessName} isDemo={Boolean(config?.demo)} onLoggedIn={boot} />;
+  // Require full MFA verification before entering workspace
+  const mfaReady = Boolean(session?.mfa?.verified || session?.next === "ready");
+  if (!session?.user || !mfaReady) {
+    return <LoginPage businessName={businessName} isDemo={Boolean(config?.demo)} onLoggedIn={boot} onSignOut={signOut} session={session} />;
   }
 
   const user = session.user;
+  const isOwner = user.role === "owner";
+  const isManager = user.role === "owner" || user.role === "manager";
   const initials = `${(user.first_name || "U")[0]}${(user.last_name || "")[0] || ""}`.toUpperCase();
+
+  const navTabs: [string, string][] = isManager
+    ? [
+        ["dashboard", "Dashboard"],
+        ["business", "Business"],
+        ["accounting", "Accounting"],
+        ["payroll", "Payroll"],
+        ["contacts", "Contacts"],
+      ]
+    : user.role === "staff"
+      ? [
+          ["payroll", "Team & Shifts"],
+          ["contacts", "Bookings"],
+        ]
+      : [
+          ["business", "My Invoices"],
+          ["contacts", "Bookings"],
+        ];
 
   return (
     <div>
       <header className="x-topbar">
         <div className="x-topbar-inner">
-          <div style={{ display: "flex", alignItems: "center", gap: 12, height: "100%", minWidth: 0 }}>
-            <button type="button" className="x-brand" onClick={() => navigate("dashboard")}>
+          <div className="x-topbar-left">
+            <button type="button" className="x-brand" onClick={() => navigate(isManager ? "dashboard" : navTabs[0][0])}>
               <span className="x-brand-mark">{businessName.slice(0, 1).toUpperCase()}</span>
               <span className="x-hide-sm">{businessName}</span>
             </button>
             <nav className="x-nav" aria-label="Main navigation">
-              {[
-                ["dashboard", "Dashboard"],
-                ["business", "Business"],
-                ["accounting", "Accounting"],
-                ["payroll", "Payroll"],
-                ["contacts", "Contacts"],
-              ].map(([id, label]) => (
+              {navTabs.map(([id, label]) => (
                 <button
                   key={id}
                   type="button"
@@ -192,43 +279,55 @@ export function App() {
           </div>
 
           <div className="x-top-actions">
-            <div className="x-menu-wrap">
+            {isManager && (
               <button
                 type="button"
                 className="x-icon-btn solid"
-                onClick={() => setCreateOpen((o) => !o)}
-                aria-label="Quick create"
-                title="Create new"
+                onClick={() => setPaletteOpen(true)}
+                aria-label="Search and jump"
+                title="Search ledger (⌘K)"
               >
-                <IconPlus size={16} />
+                <IconSearch size={15} />
+                <span className="x-hide-md">Search</span>
+                <span className="x-kbd x-hide-md">⌘K</span>
               </button>
-              {createOpen && (
-                <div className="x-dropdown">
-                  <button type="button" onClick={() => { setCreateOpen(false); setModal("invoice"); }}>
-                    + New Invoice
-                  </button>
-                  <button type="button" onClick={() => { setCreateOpen(false); setModal("bill"); }}>
-                    + New Supplier Bill
-                  </button>
-                  <button type="button" onClick={() => navigate("accounting", "controls")}>
-                    Accounting Controls
-                  </button>
-                  <button type="button" onClick={() => { window.location.href = "/classic"; }}>
-                    Classic Full Portal
-                  </button>
-                </div>
-              )}
-            </div>
+            )}
 
-            <button
-              type="button"
-              className="x-icon-btn"
-              onClick={() => setCopilotOpen((o) => !o)}
-              title="AI Business Assistant"
-            >
-              <IconSparkle size={15} />
-              <span className="x-hide-sm">Ask AI</span>
-            </button>
+            {isManager && (
+              <div className="x-menu-wrap">
+                <button
+                  type="button"
+                  className="x-icon-btn solid"
+                  onClick={() => { setCreateOpen((o) => !o); setUserMenuOpen(false); }}
+                  aria-label="Quick create"
+                  title="Create new"
+                >
+                  <IconPlus size={16} />
+                </button>
+                {createOpen && (
+                  <div className="x-dropdown">
+                    <button type="button" onClick={() => { setCreateOpen(false); setModal("invoice"); }}>+ New Invoice</button>
+                    <button type="button" onClick={() => { setCreateOpen(false); setModal("bill"); }}>+ New Supplier Bill</button>
+                    <button type="button" onClick={() => { setCreateOpen(false); setModal("expense"); }}>+ Record Expense</button>
+                    <hr />
+                    <button type="button" onClick={() => navigate("settings", "universal")}>Settings &amp; Presets</button>
+                    <button type="button" onClick={() => { window.location.href = "/classic"; }}>Classic Full Portal</button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isManager && (
+              <button
+                type="button"
+                className="x-icon-btn"
+                onClick={() => setCopilotOpen((o) => !o)}
+                title="AI Business Assistant"
+              >
+                <IconSparkle size={15} />
+                <span className="x-hide-sm">Ask AI</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -240,137 +339,198 @@ export function App() {
               {dark ? <IconSun size={16} /> : <IconMoon size={16} />}
             </button>
 
-            <button
-              type="button"
-              className="x-icon-btn"
-              onClick={signOut}
-              title={`Sign out (${user.email})`}
-            >
-              <span className="x-avatar">{initials}</span>
-            </button>
+            <div className="x-menu-wrap">
+              <button
+                type="button"
+                className="x-icon-btn"
+                onClick={() => { setUserMenuOpen((o) => !o); setCreateOpen(false); }}
+                aria-label="Account menu"
+              >
+                <span className="x-avatar">{initials}</span>
+              </button>
+              {userMenuOpen && (
+                <div className="x-dropdown">
+                  <div style={{ padding: "6px 10px" }}>
+                    <strong style={{ display: "block", fontSize: 13 }}>{user.first_name} {user.last_name}</strong>
+                    <span className="x-label">{user.email} · {user.role}</span>
+                  </div>
+                  <hr />
+                  {isManager && <button type="button" onClick={() => navigate("settings", "universal")}>Settings &amp; Security</button>}
+                  <button type="button" onClick={() => { window.location.href = "/classic"; }}>Open Classic Portal</button>
+                  <button type="button" style={{ color: "var(--red)" }} onClick={signOut}>Sign out</button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>
 
       <main className="x-main">
-        {tab === "dashboard" && (
+        {tab === "dashboard" && isManager && (
           <DashboardPage
             key={refreshKey}
             businessName={businessName}
             onNavigate={navigate}
-            onOpenNewInvoice={() => setModal("invoice")}
-            onOpenNewBill={() => setModal("bill")}
+            onOpenModal={(k) => setModal(k)}
           />
         )}
         {tab === "business" && (
           <BusinessPage
             initialSub={subTab || "invoices"}
-            onOpenNewInvoice={() => setModal("invoice")}
-            onOpenNewBill={() => setModal("bill")}
+            isOwner={isOwner}
+            onOpenModal={(k) => setModal(k)}
             onToast={showToast}
             refreshKey={refreshKey}
           />
         )}
-        {tab === "accounting" && <AccountingPage initialSub={subTab || "reports"} onToast={showToast} />}
-        {tab === "payroll" && <PayrollPage />}
-        {tab === "contacts" && <ContactsPage />}
+        {tab === "accounting" && isManager && (
+          <AccountingPage initialSub={subTab || "bank"} isOwner={isOwner} onToast={showToast} />
+        )}
+        {tab === "payroll" && (
+          <PayrollPage isOwner={isOwner} canManage={isManager} onToast={showToast} />
+        )}
+        {tab === "contacts" && (
+          <ContactsPage initialSub={subTab || "clients"} onToast={showToast} onNavigate={navigate} />
+        )}
+        {tab === "settings" && isManager && (
+          <SettingsPage isOwner={isOwner} onToast={showToast} />
+        )}
       </main>
 
-      <CopilotDrawer
-        open={copilotOpen}
-        onClose={() => setCopilotOpen(false)}
-        onNavigate={(t) => navigate(t)}
-        onToast={showToast}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={navigate}
+        onQuickAction={(act) => {
+          if (act === "copilot") setCopilotOpen(true);
+          else setModal(act);
+        }}
       />
 
+      {isManager && (
+        <CopilotDrawer
+          open={copilotOpen}
+          onClose={() => setCopilotOpen(false)}
+          onNavigate={navigate}
+          onToast={showToast}
+        />
+      )}
+
       {modal === "invoice" && (
-        <div className="x-backdrop" onClick={() => setModal(null)}>
-          <div className="x-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="x-modal-head">
-              <h2>New Invoice</h2>
-              <button type="button" className="x-btn sm" onClick={() => setModal(null)}><IconClose size={14} /></button>
+        <Modal title="New Invoice" onClose={() => setModal(null)}>
+          <form onSubmit={submitInvoice}>
+            <div className="x-modal-body">
+              <div className="x-field">
+                <label>Client</label>
+                <select
+                  className="x-select"
+                  value={invClientId || String(clients[0]?.id || "")}
+                  onChange={(e) => setInvClientId(e.target.value)}
+                  required
+                >
+                  {clients.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {`${c.first_name || ""} ${c.last_name || ""}`.trim() || c.email}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="x-field">
+                <label>Description</label>
+                <input className="x-input" required value={invDesc} onChange={(e) => setInvDesc(e.target.value)} placeholder="Consulting / Services" />
+              </div>
+              <div className="x-form-row">
+                <div className="x-field">
+                  <label>Amount</label>
+                  <input className="x-input" required inputMode="decimal" value={invAmt} onChange={(e) => setInvAmt(e.target.value)} placeholder="250.00" />
+                </div>
+                <div className="x-field">
+                  <label>Due Date</label>
+                  <input className="x-input" type="date" required value={invDue} onChange={(e) => setInvDue(e.target.value)} />
+                </div>
+              </div>
             </div>
-            <form onSubmit={submitInvoice}>
-              <div className="x-modal-body">
-                <div className="x-field">
-                  <label>Client</label>
-                  <select
-                    className="x-select"
-                    value={invClientId || String(clients[0]?.id || "")}
-                    onChange={(e) => setInvClientId(e.target.value)}
-                    required
-                  >
-                    {clients.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {`${c.first_name || ""} ${c.last_name || ""}`.trim() || c.email}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="x-field">
-                  <label>Description</label>
-                  <input className="x-input" required value={invDesc} onChange={(e) => setInvDesc(e.target.value)} placeholder="Consulting / Services" />
-                </div>
-                <div className="x-form-row">
-                  <div className="x-field">
-                    <label>Amount</label>
-                    <input className="x-input" required inputMode="decimal" value={invAmt} onChange={(e) => setInvAmt(e.target.value)} placeholder="250.00" />
-                  </div>
-                  <div className="x-field">
-                    <label>Due Date</label>
-                    <input className="x-input" type="date" required value={invDue} onChange={(e) => setInvDue(e.target.value)} />
-                  </div>
-                </div>
-              </div>
-              <div className="x-modal-foot">
-                <button type="button" className="x-btn" onClick={() => setModal(null)}>Cancel</button>
-                <button type="submit" className="x-btn primary" disabled={saving}>{saving ? "Saving..." : "Create & Issue"}</button>
-              </div>
-            </form>
-          </div>
-        </div>
+            <div className="x-modal-foot">
+              <button type="button" className="x-btn" onClick={() => setModal(null)}>Cancel</button>
+              <button type="submit" className="x-btn primary" disabled={saving}>{saving ? "Saving..." : "Create Draft Invoice"}</button>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {modal === "bill" && (
-        <div className="x-backdrop" onClick={() => setModal(null)}>
-          <div className="x-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="x-modal-head">
-              <h2>New Supplier Bill</h2>
-              <button type="button" className="x-btn sm" onClick={() => setModal(null)}><IconClose size={14} /></button>
+        <Modal title="New Supplier Bill" onClose={() => setModal(null)}>
+          <form onSubmit={submitBill}>
+            <div className="x-modal-body">
+              <div className="x-form-row">
+                <div className="x-field">
+                  <label>Supplier</label>
+                  <input className="x-input" required value={billSup} onChange={(e) => setBillSup(e.target.value)} placeholder="Supplier name" />
+                </div>
+                <div className="x-field">
+                  <label>Bill Number</label>
+                  <input className="x-input" value={billNum} onChange={(e) => setBillNum(e.target.value)} placeholder="SUP-1042" />
+                </div>
+              </div>
+              <div className="x-form-row">
+                <div className="x-field">
+                  <label>Amount</label>
+                  <input className="x-input" required inputMode="decimal" value={billAmt} onChange={(e) => setBillAmt(e.target.value)} placeholder="120.00" />
+                </div>
+                <div className="x-field">
+                  <label>Due Date</label>
+                  <input className="x-input" type="date" required value={billDue} onChange={(e) => setBillDue(e.target.value)} />
+                </div>
+              </div>
             </div>
-            <form onSubmit={submitBill}>
-              <div className="x-modal-body">
-                <div className="x-form-row">
-                  <div className="x-field">
-                    <label>Supplier</label>
-                    <input className="x-input" required value={billSup} onChange={(e) => setBillSup(e.target.value)} placeholder="Supplier name" />
-                  </div>
-                  <div className="x-field">
-                    <label>Bill Number</label>
-                    <input className="x-input" value={billNum} onChange={(e) => setBillNum(e.target.value)} placeholder="INV-1042" />
-                  </div>
-                </div>
-                <div className="x-form-row">
-                  <div className="x-field">
-                    <label>Amount</label>
-                    <input className="x-input" required inputMode="decimal" value={billAmt} onChange={(e) => setBillAmt(e.target.value)} placeholder="120.00" />
-                  </div>
-                  <div className="x-field">
-                    <label>Due Date</label>
-                    <input className="x-input" type="date" required value={billDue} onChange={(e) => setBillDue(e.target.value)} />
-                  </div>
-                </div>
-              </div>
-              <div className="x-modal-foot">
-                <button type="button" className="x-btn" onClick={() => setModal(null)}>Cancel</button>
-                <button type="submit" className="x-btn primary" disabled={saving}>{saving ? "Saving..." : "Save Bill"}</button>
-              </div>
-            </form>
-          </div>
-        </div>
+            <div className="x-modal-foot">
+              <button type="button" className="x-btn" onClick={() => setModal(null)}>Cancel</button>
+              <button type="submit" className="x-btn primary" disabled={saving}>{saving ? "Saving..." : "Save Bill"}</button>
+            </div>
+          </form>
+        </Modal>
       )}
 
-      {toastMsg && <div className={`x-toast ${toastMsg.bad ? "bad" : ""}`}>{toastMsg.text}</div>}
+      {modal === "expense" && (
+        <Modal title="Record Business Expense" onClose={() => setModal(null)}>
+          <form onSubmit={submitExpense}>
+            <div className="x-modal-body">
+              <div className="x-form-row">
+                <div className="x-field">
+                  <label>Supplier</label>
+                  <input className="x-input" required value={expSup} onChange={(e) => setExpSup(e.target.value)} placeholder="Officeworks / AWS" />
+                </div>
+                <div className="x-field">
+                  <label>Category</label>
+                  <select className="x-select" value={expCat} onChange={(e) => setExpCat(e.target.value)}>
+                    <option value="general">General</option>
+                    <option value="supplies">Supplies</option>
+                    <option value="software">Software</option>
+                    <option value="rent">Rent &amp; Utilities</option>
+                    <option value="travel">Travel</option>
+                  </select>
+                </div>
+              </div>
+              <div className="x-form-row">
+                <div className="x-field">
+                  <label>Description</label>
+                  <input className="x-input" value={expDesc} onChange={(e) => setExpDesc(e.target.value)} placeholder="What was purchased?" />
+                </div>
+                <div className="x-field">
+                  <label>Amount (incl. tax)</label>
+                  <input className="x-input" required inputMode="decimal" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="85.00" />
+                </div>
+              </div>
+            </div>
+            <div className="x-modal-foot">
+              <button type="button" className="x-btn" onClick={() => setModal(null)}>Cancel</button>
+              <button type="submit" className="x-btn primary" disabled={saving}>{saving ? "Saving..." : "Save Expense"}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {toastMsg && <div className={`x-toast ${toastMsg.bad ? "bad" : ""}`} role="status">{toastMsg.text}</div>}
     </div>
   );
 }

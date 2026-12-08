@@ -51,7 +51,7 @@ def _safe_rows(db: Any, sql: str, params: tuple = ()) -> list[dict]:
         return []
 
 
-def ask_copilot(db: Any, question: str, user: dict) -> dict[str, Any]:
+def ask_copilot(db: Any, question: str, user: dict, *, today_d: date | None = None) -> dict[str, Any]:
     """Answer a natural-language business question using real DB records only."""
     q_raw = (question or "").strip()
     q = q_raw.lower()
@@ -60,7 +60,7 @@ def ask_copilot(db: Any, question: str, user: dict) -> dict[str, Any]:
     tax_rate = float(cfg.get("tax_rate_percent") or 10.0)
     tax_name = cfg.get("tax_name") or "GST"
 
-    today = date.today()
+    today = today_d or date.today()
     this_start, next_start, prev_start, prev_end_excl = _month_bounds(today)
 
     # 1. Navigation intent
@@ -136,21 +136,28 @@ def ask_copilot(db: Any, question: str, user: dict) -> dict[str, Any]:
     if any(k in q for k in ("overdue", "unpaid", "who owes", "late invoice", "chase", "receivable")):
         rows = _safe_rows(
             db,
-            """SELECT i.id, COALESCE(i.number, 'INV-' || i.id) AS number, i.amount_cents, i.due_date, i.status,
-                      TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) AS client_name,
-                      COALESCE((SELECT SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END)
-                                FROM payments p WHERE p.invoice_id = i.id AND p.voided_at IS NULL), 0) AS paid_cents
-               FROM invoices i
-               LEFT JOIN users u ON u.id = i.family_id
-               WHERE i.voided_at IS NULL AND i.status IN ('issued', 'approved')
-               ORDER BY i.due_date ASC LIMIT 25""",
+            """SELECT id, number, amount_cents, due_date, status, client_name, paid_cents
+               FROM (
+                   SELECT i.id, COALESCE(i.number, 'INV-' || i.id) AS number, i.amount_cents, i.due_date, i.status,
+                          TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) AS client_name,
+                          COALESCE((SELECT SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END)
+                                    FROM payments p WHERE p.invoice_id = i.id AND p.voided_at IS NULL), 0) AS paid_cents
+                   FROM invoices i
+                   LEFT JOIN users u ON u.id = i.family_id
+                   WHERE i.voided_at IS NULL AND i.status IN ('issued', 'approved')
+               ) sub
+               WHERE sub.amount_cents > sub.paid_cents
+               ORDER BY sub.due_date ASC""",
         )
         rows = [
             {**r, "amount_cents": max(0, int(r["amount_cents"] or 0) - int(r["paid_cents"] or 0))}
             for r in rows
             if int(r["amount_cents"] or 0) > int(r["paid_cents"] or 0)
         ]
-        overdue = [r for r in rows if (r.get("due_date") or "") < today.isoformat() or r.get("status") == "overdue"]
+        overdue = [
+            r for r in rows
+            if ((r.get("due_date") or "") and (r.get("due_date") or "") < today.isoformat()) or r.get("status") == "overdue"
+        ]
         total_open = sum(int(r["amount_cents"] or 0) for r in rows)
         total_overdue = sum(int(r["amount_cents"] or 0) for r in overdue)
         if not rows:

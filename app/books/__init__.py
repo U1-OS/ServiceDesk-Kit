@@ -1566,7 +1566,7 @@ def register(app, *, settings, database, session_user, management, http_call, st
     @app.post("/api/copilot/ask")
     def copilot_ask(payload: CopilotAskIn, user: dict = Depends(management)):
         with database.session() as conn:
-            return copilot.ask_copilot(conn, payload.question, user)
+            return copilot.ask_copilot(conn, payload.question, user, today_d=business_today(conn))
 
     def _compute_analytics(conn, *, today: date, basis: str) -> dict:
         clean_basis = "accrual" if basis == "accrual" else "cash"
