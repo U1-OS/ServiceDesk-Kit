@@ -21,7 +21,7 @@ from ..db import audit
 from ..errors import PortalError
 from ..i18n import t
 from ..security import now_iso
-from . import accounting, bank, copilot, expenses, reminders, safety, schema, staffing, statements, taxsummary, treasury, universal_config
+from . import accounting, bank, copilot, expenses, idempotency, reconciliation, reminders, safety, schema, staffing, statements, taxsummary, treasury, universal_config
 
 DAY = r"^\d{4}-\d{2}-\d{2}$"
 OPT_DAY = r"^(\d{4}-\d{2}-\d{2})?$"
@@ -250,6 +250,46 @@ class BillIn(Strict):
     amount_cents: int = Field(gt=0, le=500_000_000)
     tax_cents: int = Field(default=0, ge=0, le=500_000_000)
     note: str = Field(default="", max_length=400)
+    approval_status: str = Field(default="approved", pattern=r"^(draft|pending_approval|approved)$")
+
+
+class JournalReverseIn(Strict):
+    reverse_date: str = Field(default="", pattern=OPT_DAY)
+    reason: str = Field(default="", max_length=200)
+
+
+class OpeningBalancesIn(Strict):
+    as_of_date: str = Field(pattern=DAY)
+    lines: list[JournalLineIn] = Field(min_length=2, max_length=40)
+
+
+class RecurringBillIn(Strict):
+    supplier_name: str = Field(min_length=1, max_length=120)
+    account_code: str = Field(default="6900", max_length=16)
+    amount_cents: int = Field(gt=0, le=500_000_000)
+    tax_cents: int = Field(default=0, ge=0, le=500_000_000)
+    cadence: str = Field(default="monthly", pattern=r"^(weekly|fortnightly|monthly|quarterly)$")
+    next_run_date: str = Field(default="", pattern=OPT_DAY)
+    note: str = Field(default="", max_length=400)
+
+
+class ExceptionResolveIn(Strict):
+    status: str = Field(default="resolved", pattern=r"^(open|in_review|resolved|dismissed)$")
+    resolution_note: str = Field(default="", max_length=400)
+    owner_id: int | None = None
+
+
+class SplitSettlementIn(Strict):
+    invoice_id: int = Field(gt=0)
+    fee_cents: int = Field(ge=0, le=50_000_000)
+    provider: str = Field(default="Stripe", max_length=40)
+
+
+class StaffRateIn(Strict):
+    effective_from: str = Field(pattern=DAY)
+    hourly_rate_cents: int = Field(ge=0, le=10_000_000)
+    super_rate_pct: float = Field(default=11.5, ge=0.0, le=30.0)
+    note: str = Field(default="", max_length=200)
 
 
 class BillPayIn(Strict):
@@ -349,6 +389,11 @@ class UniversalConfigIn(Strict):
     time_zone: str = Field(default="", max_length=64)
     tax_label: str = Field(default="", max_length=32)
     pay_cycle: str = Field(default="", max_length=20)
+    fy_start_month: int | None = Field(default=None, ge=1, le=12)
+    default_accounting_basis: str | None = Field(default=None, pattern=r"^(cash|accrual)$")
+    payment_terms_days: int | None = Field(default=None, ge=0, le=365)
+    legal_name: str | None = Field(default=None, max_length=120)
+    business_number: str | None = Field(default=None, max_length=40)
 
 
 def _csv_cell(value) -> str:
@@ -611,14 +656,47 @@ def register(app, *, settings, database, session_user, management, http_call, st
         return rows
 
     @app.get("/api/expenses")
-    def list_expenses(start: str = "", end: str = "", user: dict = Depends(management)):
+    def list_expenses(
+        start: str = "",
+        end: str = "",
+        category: str = "",
+        q: str = "",
+        page: int = 0,
+        page_size: int = 50,
+        user: dict = Depends(management),
+    ):
         with database.session() as conn:
             lo, hi = period(conn, start, end)
             rows = expense_rows(conn, lo, hi)
             rate, registered = tax_rate(conn)
-        return {"start": lo, "end": hi, "expenses": rows, "total_cents": sum(r["amount_cents"] for r in rows),
-                "tax_cents": sum(r["tax_cents"] for r in rows), "categories": expenses.category_labels(),
-                "tax_registered": registered, "tax_rate_bp": rate, "missing_receipts": sum(1 for r in rows if not r["receipt_key"])}
+        if category.strip():
+            cat = category.strip().lower()
+            rows = [r for r in rows if (r.get("category") or "").lower() == cat]
+        if q.strip():
+            needle = q.strip().lower()
+            rows = [r for r in rows if needle in f"{r.get('supplier') or ''} {r.get('description') or ''} {r.get('category') or ''}".lower()]
+        total = len(rows)
+        tot_cents = sum(r["amount_cents"] for r in rows)
+        tot_tax = sum(r["tax_cents"] for r in rows)
+        missing_rec = sum(1 for r in rows if not r["receipt_key"])
+        clean_size = max(1, min(200, page_size))
+        if page >= 1:
+            off = (page - 1) * clean_size
+            rows = rows[off:off + clean_size]
+        return {
+            "start": lo,
+            "end": hi,
+            "expenses": rows,
+            "total": total,
+            "page": max(1, page) if page >= 1 else 1,
+            "page_size": clean_size if page >= 1 else max(total, 1),
+            "total_cents": tot_cents,
+            "tax_cents": tot_tax,
+            "categories": expenses.category_labels(),
+            "tax_registered": registered,
+            "tax_rate_bp": rate,
+            "missing_receipts": missing_rec,
+        }
 
     @app.post("/api/expenses")
     def add_expense(payload: ExpenseIn, user: dict = Depends(management)):
@@ -848,7 +926,114 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 if line["status"] != "open":
                     raise PortalError(409, t("books.err.lineDone"))
                 conn.execute("UPDATE bank_lines SET status='ignored', matched_by=?, matched_at=? WHERE id=?", (user["id"], now_iso(), line_id))
+                audit(conn, user["id"], "bank_ignore", "bank_line", line_id)
                 return {"id": line_id, "status": "ignored"}
+        return http_call(run)
+
+    @app.post("/api/bank/lines/{line_id}/settlement")
+    def bank_split_settlement(line_id: int, payload: SplitSettlementIn, user: dict = Depends(management)):
+        """Match a net gateway bank deposit to an invoice plus processing fee in one atomic step."""
+        def run():
+            with database.session() as conn:
+                line = line_or_404(conn, line_id)
+                if line["status"] != "open":
+                    raise PortalError(409, t("books.err.lineDone"))
+                net_amt = int(line["amount_cents"] or 0)
+                if net_amt <= 0:
+                    raise PortalError(400, t("books.err.direction"))
+                gross = net_amt + int(payload.fee_cents)
+                today_d = business_today(conn)
+                pay_res = invoicing.record_payment(
+                    conn,
+                    payload.invoice_id,
+                    amount_cents=gross,
+                    method="stripe" if "stripe" in payload.provider.lower() else "bank",
+                    kind="payment",
+                    reference=f"{payload.provider} net+fee settlement (line #{line_id})"[:120],
+                    received_on=line["posted_on"],
+                    actor_id=user["id"],
+                    cfg=tax_cfg(conn),
+                    today=today_d,
+                )
+                exp_id = None
+                journal_res = None
+                if payload.fee_cents > 0:
+                    rate, registered = tax_rate(conn)
+                    exp_id = expenses.create(
+                        conn,
+                        {
+                            "spent_on": line["posted_on"],
+                            "supplier": f"{payload.provider} Fees",
+                            "category": "fees",
+                            "description": f"Merchant fee for settlement (line #{line_id})",
+                            "amount_cents": int(payload.fee_cents),
+                            "includes_tax": False,
+                            "tax_cents": 0,
+                            "method": "bank",
+                        },
+                        actor_id=user["id"],
+                        rate_bp=rate,
+                        registered=registered,
+                    )
+                    inv_row = conn.execute("SELECT number FROM invoices WHERE id=?", (payload.invoice_id,)).fetchone()
+                    inv_ref = (inv_row["number"] if inv_row and inv_row["number"] else f"INV-{payload.invoice_id}")
+                    journal_res = accounting.record_fee_split(
+                        conn,
+                        {
+                            "provider": payload.provider,
+                            "gross_cents": gross,
+                            "net_cents": net_amt,
+                            "entry_date": line["posted_on"],
+                            "reference": f"{inv_ref} line#{line_id}"[:60],
+                        },
+                        user["id"],
+                    )
+                conn.execute(
+                    "UPDATE bank_lines SET status='matched', match_kind='payment', match_id=?, created_payment=1, matched_by=?, matched_at=? WHERE id=?",
+                    (pay_res["id"], user["id"], now_iso(), line_id),
+                )
+                audit(conn, user["id"], "bank_split_settlement", "bank_line", line_id, f"inv={payload.invoice_id} net={net_amt} fee={payload.fee_cents}")
+                return {
+                    "id": line_id,
+                    "status": "matched",
+                    "payment_id": pay_res["id"],
+                    "expense_id": exp_id,
+                    "fee_journal_id": journal_res["journal"]["id"] if journal_res else None,
+                    "gross_cents": gross,
+                    "net_cents": net_amt,
+                    "fee_cents": int(payload.fee_cents),
+                }
+        return http_call(run)
+
+    @app.get("/api/accounting/evidence/{entity_type}/{entity_id}")
+    def accounting_evidence(entity_type: str, entity_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return reconciliation.build_evidence_timeline(
+                    conn, entity_type=entity_type, entity_id=entity_id, today_d=business_today(conn)
+                )
+        return http_call(run)
+
+    @app.get("/api/accounting/exceptions")
+    def accounting_exceptions(user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return reconciliation.detect_exceptions(conn, today_d=business_today(conn))
+        return http_call(run)
+
+    @app.post("/api/accounting/exceptions/{exception_key:path}/resolve")
+    def accounting_resolve_exception(exception_key: str, payload: ExceptionResolveIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return reconciliation.resolve_exception(
+                    conn,
+                    key=exception_key,
+                    status=payload.status,
+                    resolution_note=payload.resolution_note,
+                    owner_id=payload.owner_id,
+                    actor_id=user["id"],
+                    today_d=business_today(conn),
+                )
         return http_call(run)
 
     @app.post("/api/bank/lines/{line_id}/undo")
@@ -977,21 +1162,28 @@ def register(app, *, settings, database, session_user, management, http_call, st
         return HTMLResponse(html)
 
     @app.post("/api/treasury", status_code=201)
-    def treasury_create(payload: OwnerTxIn, user: dict = Depends(management)):
+    def treasury_create(payload: OwnerTxIn, request: Request, user: dict = Depends(management)):
         if payload.kind == "withdrawal" and user["role"] != "owner":
             raise HTTPException(403, t("error.ownerOnly"))
         def run():
             with database.session() as conn:
-                return treasury.record(
+                return idempotency.run_mutating(
                     conn,
-                    occurred_on=payload.occurred_on,
-                    kind=payload.kind,
-                    amount_cents=payload.amount_cents,
-                    account_name=payload.account_name,
-                    method=payload.method,
-                    reference=payload.reference,
-                    note=payload.note,
+                    request=request,
                     actor_id=user["id"],
+                    payload=payload.model_dump(),
+                    status_code=201,
+                    fn=lambda: treasury.record(
+                        conn,
+                        occurred_on=payload.occurred_on,
+                        kind=payload.kind,
+                        amount_cents=payload.amount_cents,
+                        account_name=payload.account_name,
+                        method=payload.method,
+                        reference=payload.reference,
+                        note=payload.note,
+                        actor_id=user["id"],
+                    ),
                 )
         return http_call(run)
 
@@ -1283,6 +1475,30 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 return staffing.decide_leave(conn, leave_id, payload.decision, actor_id=user["id"])
         return http_call(run)
 
+    @app.get("/api/staff/{user_id}/rates")
+    def staff_rates_list(user_id: int, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        with database.session() as conn:
+            return {"rates": staffing.list_rate_history(conn, user_id)}
+
+    @app.post("/api/staff/{user_id}/rates", status_code=201)
+    def staff_rates_add(user_id: int, payload: StaffRateIn, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return staffing.add_rate_history(
+                    conn,
+                    staff_id=user_id,
+                    effective_from=payload.effective_from,
+                    hourly_rate_cents=payload.hourly_rate_cents,
+                    super_rate_pct=payload.super_rate_pct,
+                    note=payload.note,
+                    actor_id=user["id"],
+                )
+        return http_call(run)
+
     # ---------- Full Accounting Suite (Chart of Accounts, Bills to Pay, Recurring Invoices, Balance Sheet & Ageing) ----------
     @app.get("/api/accounting/overview")
     def accounting_overview(user: dict = Depends(management)):
@@ -1300,6 +1516,9 @@ def register(app, *, settings, database, session_user, management, http_call, st
                     "coa": accounting.list_coa(conn),
                     "bills": accounting.list_bills(conn),
                     "recurring": accounting.list_recurring(conn),
+                    "recurring_bills": accounting.list_recurring_bills(conn),
+                    "opening_balances": accounting.get_opening_balances(conn),
+                    "feed_health": reconciliation.feed_health(conn, today_d=today_d),
                     "journals": accounting.list_journals(conn),
                     "inventory": accounting.list_inventory(conn),
                     "projects": accounting.list_projects(conn),
@@ -1324,20 +1543,102 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 return accounting.add_coa(conn, payload.model_dump(), user["id"])
         return http_call(run)
 
+    @app.get("/api/accounting/bills")
+    def accounting_list_bills(status: str = "", q: str = "", page: int = 0, page_size: int = 50, user: dict = Depends(management)):
+        with database.session() as conn:
+            rows = accounting.list_bills(conn)
+        if status.strip():
+            st = status.strip().lower()
+            rows = [r for r in rows if (r.get("status") or "").lower() == st or (st == "overdue" and r.get("is_overdue"))]
+        if q.strip():
+            needle = q.strip().lower()
+            rows = [r for r in rows if needle in f"{r.get('supplier_name') or ''} {r.get('bill_number') or ''} {r.get('note') or ''}".lower()]
+        total = len(rows)
+        clean_size = max(1, min(200, page_size))
+        if page >= 1:
+            off = (page - 1) * clean_size
+            rows = rows[off:off + clean_size]
+        return {"bills": rows, "total": total, "page": max(1, page) if page >= 1 else 1, "page_size": clean_size if page >= 1 else max(total, 1)}
+
     @app.post("/api/accounting/bills", status_code=201)
-    def accounting_create_bill(payload: BillIn, user: dict = Depends(management)):
+    def accounting_create_bill(payload: BillIn, request: Request, user: dict = Depends(management)):
         def run():
             with database.session() as conn:
-                return accounting.create_bill(conn, payload.model_dump(), user["id"])
+                return idempotency.run_mutating(
+                    conn,
+                    request=request,
+                    actor_id=user["id"],
+                    payload=payload.model_dump(),
+                    status_code=201,
+                    fn=lambda: accounting.create_bill(conn, payload.model_dump(), user["id"]),
+                )
         return http_call(run)
 
-    @app.post("/api/accounting/bills/{bill_id}/pay")
-    def accounting_pay_bill(bill_id: int, payload: BillPayIn, user: dict = Depends(management)):
+    @app.post("/api/accounting/bills/{bill_id}/approve")
+    def accounting_approve_bill(bill_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.approve_bill(conn, bill_id, user["id"])
+        return http_call(run)
+
+    @app.get("/api/accounting/recurring-bills")
+    def accounting_list_recurring_bills(user: dict = Depends(management)):
+        with database.session() as conn:
+            return {"recurring_bills": accounting.list_recurring_bills(conn)}
+
+    @app.post("/api/accounting/recurring-bills", status_code=201)
+    def accounting_create_recurring_bill(payload: RecurringBillIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.create_recurring_bill(conn, payload.model_dump(), user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/recurring-bills/{rec_id}/toggle")
+    def accounting_toggle_recurring_bill(rec_id: int, payload: RecurringToggleIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.toggle_recurring_bill(conn, rec_id, payload.active, user["id"])
+        return http_call(run)
+
+    @app.post("/api/accounting/recurring-bills/run-due")
+    def accounting_run_due_recurring_bills(user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.run_due_recurring_bills(conn, today_d=business_today(conn), actor_id=user["id"])
+        return http_call(run)
+
+    @app.get("/api/accounting/opening-balances")
+    def accounting_get_opening_balances(user: dict = Depends(management)):
+        with database.session() as conn:
+            return accounting.get_opening_balances(conn)
+
+    @app.post("/api/accounting/opening-balances", status_code=201)
+    def accounting_post_opening_balances(payload: OpeningBalancesIn, user: dict = Depends(management)):
         if user["role"] != "owner":
             raise HTTPException(403, t("error.ownerOnly"))
         def run():
             with database.session() as conn:
-                return accounting.pay_bill(conn, bill_id, method=payload.method, reference=payload.reference, actor_id=user["id"])
+                return accounting.post_opening_balances(
+                    conn,
+                    as_of_date=payload.as_of_date,
+                    lines=[l.model_dump() for l in payload.lines],
+                    actor_id=user["id"],
+                )
+        return http_call(run)
+
+    @app.post("/api/accounting/bills/{bill_id}/pay")
+    def accounting_pay_bill(bill_id: int, payload: BillPayIn, request: Request, user: dict = Depends(management)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        def run():
+            with database.session() as conn:
+                return idempotency.run_mutating(
+                    conn,
+                    request=request,
+                    actor_id=user["id"],
+                    payload={"bill_id": bill_id, **payload.model_dump()},
+                    fn=lambda: accounting.pay_bill(conn, bill_id, method=payload.method, reference=payload.reference, actor_id=user["id"]),
+                )
         return http_call(run)
 
     @app.delete("/api/accounting/bills/{bill_id}")
@@ -1410,10 +1711,30 @@ def register(app, *, settings, database, session_user, management, http_call, st
         return http_call(run)
 
     @app.post("/api/accounting/journals", status_code=201)
-    def accounting_create_journal(payload: JournalIn, user: dict = Depends(management)):
+    def accounting_create_journal(payload: JournalIn, request: Request, user: dict = Depends(management)):
         def run():
             with database.session() as conn:
-                return accounting.create_journal(conn, payload.model_dump(), user["id"])
+                return idempotency.run_mutating(
+                    conn,
+                    request=request,
+                    actor_id=user["id"],
+                    payload=payload.model_dump(),
+                    status_code=201,
+                    fn=lambda: accounting.create_journal(conn, payload.model_dump(), user["id"]),
+                )
+        return http_call(run)
+
+    @app.post("/api/accounting/journals/{journal_id}/reverse", status_code=201)
+    def accounting_reverse_journal(journal_id: int, payload: JournalReverseIn, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return accounting.reverse_journal(
+                    conn,
+                    journal_id,
+                    reverse_date=payload.reverse_date or business_today(conn).isoformat(),
+                    reason=payload.reason,
+                    actor_id=user["id"],
+                )
         return http_call(run)
 
     @app.post("/api/accounting/inventory", status_code=201)
@@ -1566,7 +1887,40 @@ def register(app, *, settings, database, session_user, management, http_call, st
     @app.post("/api/copilot/ask")
     def copilot_ask(payload: CopilotAskIn, user: dict = Depends(management)):
         with database.session() as conn:
-            return copilot.ask_copilot(conn, payload.question, user)
+            return copilot.ask_copilot(conn, payload.question, user, today_d=business_today(conn), demo_mode=bool(settings.demo))
+
+    @app.get("/api/copilot/actions")
+    def copilot_actions_list(user: dict = Depends(management)):
+        with database.session() as conn:
+            return {"actions": copilot.list_actions(conn, limit=30)}
+
+    @app.post("/api/copilot/actions/{action_id}/approve")
+    def copilot_action_approve(action_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return copilot.approve_action(
+                    conn,
+                    action_id=action_id,
+                    actor_id=user["id"],
+                    today_d=business_today(conn),
+                    tax_cfg=tax_cfg(conn),
+                    seller={"business_name": brand(conn)["business_name"]},
+                )
+        return http_call(run)
+
+    @app.post("/api/copilot/actions/{action_id}/reject")
+    def copilot_action_reject(action_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return copilot.reject_action(conn, action_id=action_id, actor_id=user["id"])
+        return http_call(run)
+
+    @app.post("/api/copilot/actions/{action_id}/rollback")
+    def copilot_action_rollback(action_id: int, user: dict = Depends(management)):
+        def run():
+            with database.session() as conn:
+                return copilot.rollback_action(conn, action_id=action_id, actor_id=user["id"], today_d=business_today(conn))
+        return http_call(run)
 
     def _compute_analytics(conn, *, today: date, basis: str) -> dict:
         clean_basis = "accrual" if basis == "accrual" else "cash"
@@ -1617,26 +1971,57 @@ def register(app, *, settings, database, session_user, management, http_call, st
             ).fetchall()
         ]
         open_invs = conn.execute(
-            """SELECT i.amount_cents, i.due_date,
+            """SELECT i.id, COALESCE(NULLIF(i.number,''), 'INV-' || i.id) AS number, i.amount_cents, i.due_date,
+                      TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) AS client_name,
                       COALESCE((SELECT SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END)
                                 FROM payments p WHERE p.invoice_id=i.id AND p.voided_at IS NULL), 0) AS paid_cents
-               FROM invoices i WHERE i.voided_at IS NULL AND i.status IN ('issued','approved')"""
+               FROM invoices i LEFT JOIN users u ON u.id=i.family_id
+               WHERE i.voided_at IS NULL AND i.status IN ('issued','approved')"""
         ).fetchall()
         open_ar = sum(max(0, int(r["amount_cents"] or 0) - int(r["paid_cents"] or 0)) for r in open_invs)
-        overdue_cnt = sum(
-            1 for r in open_invs
+        overdue_list = [
+            {
+                "id": r["id"],
+                "number": r["number"],
+                "client_name": r["client_name"] or "Client",
+                "due_date": r["due_date"] or "",
+                "balance_cents": max(0, int(r["amount_cents"] or 0) - int(r["paid_cents"] or 0)),
+            }
+            for r in open_invs
             if int(r["amount_cents"] or 0) > int(r["paid_cents"] or 0) and (r["due_date"] or "") < today.isoformat()
-        )
+        ]
+        overdue_cnt = len(overdue_list)
         open_ap = int(conn.execute(
             "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM supplier_bills WHERE status = 'unpaid'"
         ).fetchone()["s"] or 0)
+        bills_due_soon = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, supplier_name, bill_number, due_date, amount_cents, COALESCE(approval_status,'approved') AS approval_status "
+                "FROM supplier_bills WHERE status='unpaid' ORDER BY due_date ASC LIMIT 6"
+            ).fetchall()
+        ]
         bank_bal = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM bank_lines").fetchone()["s"] or 0)
+        t_sum = treasury.summary(conn, tax_cfg=tax_cfg(conn))
+        cash_at_bank = int(t_sum["net_business_cash_cents"])
+        fhealth = reconciliation.feed_health(conn, today_d=today)
+        recent_activity = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, action, entity_type, entity_id, detail, created_at FROM audit_log ORDER BY id DESC LIMIT 8"
+            ).fetchall()
+        ]
+        payroll_accrued = int(
+            conn.execute("SELECT COALESCE(SUM(gross_pay_cents), 0) AS s FROM time_entries WHERE status='closed'").fetchone()["s"] or 0
+        )
         clients_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM users WHERE role='family' AND active=1").fetchone()["c"] or 0)
         bookings_cnt = int(conn.execute(
             "SELECT COUNT(*) AS c FROM bookings WHERE status='booked' AND occurrence_date >= ?",
             (today.isoformat(),),
         ).fetchone()["c"] or 0)
-        cfg = tax_cfg(conn)
+        cfg = universal_config.get_universal_config(conn)
+        active_cfg = cfg.get("active", {})
+        t_cfg = tax_cfg(conn)
         if clean_basis == "accrual":
             rev_all = int(conn.execute(
                 "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM invoices WHERE voided_at IS NULL AND status <> 'draft'"
@@ -1651,28 +2036,28 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.voided_at IS NULL AND i.voided_at IS NULL"
             ).fetchone()["s"] or 0)
             exp_all = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses WHERE voided_at IS NULL").fetchone()["s"] or 0)
-        est_tax = taxsummary.build(conn, start="0001-01-01", end=today.isoformat(), basis=clean_basis, cfg=cfg)["bas"]["net"]
+        est_tax = taxsummary.build(conn, start="0001-01-01", end=today.isoformat(), basis=clean_basis, cfg=t_cfg)["bas"]["net"]
 
-        # V11: Deterministic Financial Health Score (0-100)
+        # Deterministic Financial Health Score (0-100)
         net_profit = rev_all - exp_all
         margin_pct = (net_profit / rev_all * 100.0) if rev_all > 0 else (100.0 if exp_all == 0 else 0.0)
         s_profit = 30 if margin_pct >= 25 else (22 if margin_pct >= 10 else (12 if margin_pct >= 0 else 4))
-        s_cash = 30 if (bank_bal + open_ar) >= open_ap * 2 else (20 if (bank_bal + open_ar) >= open_ap else 8)
+        s_cash = 30 if (cash_at_bank + open_ar) >= open_ap * 2 else (20 if (cash_at_bank + open_ar) >= open_ap else 8)
         s_ar = 25 if overdue_cnt == 0 else (16 if overdue_cnt <= 2 else 6)
         lock_date = accounting.get_lock_date(conn)
         s_gov = 15 if lock_date else 10
         health_score = min(100, max(0, s_profit + s_cash + s_ar + s_gov))
         health_grade = "Excellent" if health_score >= 85 else ("Strong" if health_score >= 70 else ("Watch" if health_score >= 50 else "Action Needed"))
 
-        # V11: Cash-Flow Scenario Planning (clearly labelled estimates)
+        # Cash-Flow Scenario Planning (clearly labelled estimates)
         avg_m_rev = int(round(sum(x["revenue_cents"] for x in months) / max(1, len(months))))
         avg_m_exp = int(round(sum(x["expense_cents"] for x in months) / max(1, len(months))))
-        base_30 = bank_bal + open_ar - open_ap
+        base_30 = cash_at_bank + open_ar - open_ap
         scenarios = {
             "conservative": {
                 "label": "Conservative (−15% inflow, +10% cost)",
-                "net_30d_cents": bank_bal + int(round(open_ar * 0.85)) - int(round(open_ap * 1.10)),
-                "net_90d_cents": bank_bal + int(round((open_ar + avg_m_rev * 2) * 0.85)) - int(round((open_ap + avg_m_exp * 2) * 1.10)),
+                "net_30d_cents": cash_at_bank + int(round(open_ar * 0.85)) - int(round(open_ap * 1.10)),
+                "net_90d_cents": cash_at_bank + int(round((open_ar + avg_m_rev * 2) * 0.85)) - int(round((open_ap + avg_m_exp * 2) * 1.10)),
             },
             "base": {
                 "label": "Base Case (current ledger trend)",
@@ -1681,12 +2066,12 @@ def register(app, *, settings, database, session_user, management, http_call, st
             },
             "growth": {
                 "label": "Growth (+15% inflow, −5% cost)",
-                "net_30d_cents": bank_bal + int(round(open_ar * 1.15)) - int(round(open_ap * 0.95)),
-                "net_90d_cents": bank_bal + int(round((open_ar + avg_m_rev * 2) * 1.15)) - int(round((open_ap + avg_m_exp * 2) * 0.95)),
+                "net_30d_cents": cash_at_bank + int(round(open_ar * 1.15)) - int(round(open_ap * 0.95)),
+                "net_90d_cents": cash_at_bank + int(round((open_ar + avg_m_rev * 2) * 1.15)) - int(round((open_ap + avg_m_exp * 2) * 0.95)),
             },
         }
 
-        # V11: Prioritised Action & Approval Queue (grounded in real DB records)
+        # Prioritised Action & Approval Queue (grounded in real DB records)
         action_queue = []
         if overdue_cnt > 0:
             action_queue.append({
@@ -1696,13 +2081,21 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "detail": f"Total open receivables: ${open_ar / 100:,.2f}",
                 "view": "finance",
             })
+        if fhealth["open_count"] > 0 or fhealth["stale"]:
+            action_queue.append({
+                "severity": "medium",
+                "dept": "banking",
+                "title": f"Reconciliation: {fhealth['open_count']} open line(s)",
+                "detail": fhealth["stale_reason"] or f"{fhealth['match_rate_pct']}% reconciled",
+                "view": "exceptions",
+            })
         if open_ap > 0:
             action_queue.append({
                 "severity": "medium",
                 "dept": "expenses",
                 "title": f"Unpaid supplier bills totalling ${open_ap / 100:,.2f}",
-                "detail": "Review or export ABA batch payment file",
-                "view": "accounting",
+                "detail": "Review approvals or export ABA batch payment file",
+                "view": "bills",
             })
         low_stock_cnt = int(conn.execute(
             "SELECT COUNT(*) AS c FROM inventory_items WHERE active=1 AND qty_on_hand <= reorder_level"
@@ -1712,23 +2105,32 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "severity": "medium",
                 "dept": "inventory",
                 "title": f"{low_stock_cnt} inventory SKU(s) at or below reorder level",
-                "detail": "Create Purchase Orders in Accounting",
-                "view": "accounting",
+                "detail": "Create Purchase Orders in Operations",
+                "view": "pos",
             })
         if not lock_date:
             action_queue.append({
                 "severity": "info",
                 "dept": "accounting",
                 "title": "No accounting period lock date set",
-                "detail": "Lock prior periods in Accounting Controls to protect closed books",
-                "view": "accounting",
+                "detail": "Lock prior periods in Settings to protect closed books",
+                "view": "settings",
             })
 
+        currency = active_cfg.get("currency") or "AUD"
+        sym = "$" if currency in {"AUD", "USD", "CAD", "NZD", "SGD"} else ("£" if currency == "GBP" else ("€" if currency == "EUR" else currency + " "))
         return {
             "basis": clean_basis,
+            "statement_date": today.isoformat(),
             "as_of": now_iso(),
+            "demo_mode": bool(settings.demo),
+            "currency": currency,
             "months": months,
             "categories": cats,
+            "feed_health": fhealth,
+            "overdue_invoices": overdue_list[:6],
+            "bills_due_soon": bills_due_soon,
+            "recent_activity": recent_activity,
             "health": {
                 "score": health_score,
                 "grade": health_grade,
@@ -1745,17 +2147,19 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "revenue_cents": rev_all,
                 "expenses_cents": exp_all,
                 "net_profit_cents": net_profit,
+                "cash_at_bank_cents": cash_at_bank,
                 "bank_balance_cents": bank_bal,
                 "open_ar_cents": open_ar,
                 "open_ap_cents": open_ap,
                 "overdue_count": overdue_cnt,
                 "est_tax_cents": est_tax,
+                "payroll_accrued_cents": payroll_accrued,
                 "active_clients": clients_cnt,
                 "upcoming_bookings": bookings_cnt,
                 "forecast_30d_net_cents": base_30,
             },
-            "tax_name": cfg.get("tax_label") or "Tax",
-            "currency_symbol": cfg.get("currency_symbol") or "$",
+            "tax_name": active_cfg.get("tax_label") or t_cfg.get("tax_label") or "GST",
+            "currency_symbol": sym,
         }
 
     @app.get("/api/analytics/overview")

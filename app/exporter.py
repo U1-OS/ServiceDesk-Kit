@@ -16,14 +16,18 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .security import csv_safe_cell
+
 SKIP_TABLES = {"sessions", "login_attempts", "calendar_feeds", "schema_migrations",
-               "oauth_states", "email_tokens", "mfa_recovery_codes", "trusted_devices"}
+               "oauth_states", "email_tokens", "mfa_recovery_codes", "trusted_devices",
+               "idempotency_keys"}
 SKIP_COLUMNS = {
     "users": {"password_hash", "mfa_secret", "mfa_pending_secret"},
     "webauthn_credentials": {"public_key"},
     "bookings": {"cancel_token_hash"},
+    "accountant_access": {"token_hash"},
 }
-SECRET_SETTINGS = {"xero_tokens", "xero_oauth_state"}
+SECRET_SETTINGS = {"xero_tokens", "xero_oauth_state", "stripe_secret", "smtp_password", "twilio_auth_token"}
 SEALED = {("care_notes", "note"), ("participants", "care_alert"), ("intake_submissions", "answers")}
 
 
@@ -51,7 +55,7 @@ def csv_zip(conn, unseal) -> bytes:
                             value = unseal(value)
                         except Exception:  # noqa: BLE001 - keep the export going
                             value = "[encrypted]"
-                    values.append("" if value is None else value)
+                    values.append("" if value is None else csv_safe_cell(value))
                 writer.writerow(values)
             archive.writestr(f"{table}.csv", "\ufeff" + text.getvalue())
             manifest["tables"][table] = len(rows)

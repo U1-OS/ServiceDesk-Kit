@@ -1,56 +1,69 @@
-name: Quality & Security Checks
+name: ServiceDesk Kit quality
 
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
-  quality:
-    runs-on: ubuntu-latest
+  sqlite:
+    name: SQLite checks and tests
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: "3.12"
-          cache: "pip"
-
-      - name: Set up Node.js 20 (for JS syntax validation)
-        uses: actions/setup-node@v4
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python scripts/check_unbranded.py
+      - run: python scripts/check_i18n.py
+      - run: python -m pytest tests -q
+      - run: python -m pip install pip-audit==2.10.1
+      - run: pip-audit -r requirements.txt
+      - uses: actions/setup-node@49933ea5288caeca8642d0e8938b2cc468e0895c
         with:
           node-version: "20"
-
-      - name: Install Python dependencies
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - run: node --test tests/copilot_copy.test.cjs
+      - name: Reproducible frontend install, typecheck, tests & build
+        working-directory: frontend
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+          npm ci
+          npx tsc --noEmit
+          npm test -- --run
+          npm run build
 
-      - name: Verify unbranded & forbidden-identifier rules
-        run: python scripts/check_unbranded.py
-
-      - name: Verify i18n parity across all 6 languages
-        run: python scripts/check_i18n.py
-
-      - name: Validate JavaScript syntax
-        run: |
-          node --check static/boot.js
-          node --check static/sw.js
-          for f in static/*.js; do
-            echo "Checking $f"
-            node --check "$f"
-          done
-
-      - name: Run full pytest suite (including RBAC & security regressions)
-        run: pytest tests -q
-
-      - name: Validate Docker configuration syntax
-        if: hashFiles('Dockerfile') != ''
-        run: docker build --check . || true
+  postgres:
+    name: PostgreSQL tests
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: kit
+          POSTGRES_USER: kit
+          POSTGRES_PASSWORD: disposable-ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kit -d kit"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      KIT_TEST_POSTGRES_URL: postgresql://kit:disposable-ci-password@127.0.0.1:5432/kit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest tests -q

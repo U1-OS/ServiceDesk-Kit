@@ -4,12 +4,61 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
+import re
 import secrets
 import struct
 import time
 from datetime import datetime, timedelta, timezone
 
 PBKDF2_ITERATIONS = 600_000
+_REQ_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def clean_request_id(raw: str | None) -> str:
+    candidate = (raw or "").strip()
+    if candidate and _REQ_ID_RE.fullmatch(candidate):
+        return candidate
+    return secrets.token_hex(12)
+
+
+def _in_trusted_proxy(addr: str, networks: list) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr.strip())
+    except ValueError:
+        return False
+    return any(ip in net for net in networks)
+
+
+def resolve_client_ip(remote_host: str | None, forwarded_for: str | None = None, trusted_proxies: str = "") -> str:
+    """Resolve real client IP, honouring X-Forwarded-For only when the direct peer is configured in trusted_proxies."""
+    peer = (remote_host or "").strip() or "unknown"
+    if not forwarded_for or not trusted_proxies:
+        return peer[:64]
+    nets = []
+    for raw_net in trusted_proxies.split(","):
+        token = raw_net.strip()
+        if not token:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(token, strict=False))
+        except ValueError:
+            continue
+    if not nets or not _in_trusted_proxy(peer, nets):
+        return peer[:64]
+    hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
+    for hop in reversed(hops):
+        if not _in_trusted_proxy(hop, nets):
+            return hop[:64]
+    return (hops[0] if hops else peer)[:64]
+
+
+def csv_safe_cell(value) -> str:
+    """Neutralize spreadsheet formula triggers without altering ordinary numbers."""
+    text = "" if value is None else str(value)
+    if text[:1] in ("=", "+", "-", "@", "\t", "\r") and not text.lstrip("-").replace(".", "", 1).isdigit():
+        return "'" + text
+    return text
 
 
 def now_iso() -> str:

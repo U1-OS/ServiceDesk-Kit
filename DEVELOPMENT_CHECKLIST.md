@@ -1,64 +1,46 @@
-# Development Checklist — ServiceDesk Kit Business Operating System
+# Development Checklist — ServiceDesk Kit V13 Accounting Operating System
 
-This checklist tracks live implementation status against the Business Operating System specification. Every `[x]` item has been implemented, wired to real database records, and verified by automated tests and live browser inspection. External regulatory or third-party bank APIs that require official accreditation or merchant credentials are explicitly listed under **External Integration Boundaries**.
+This checklist tracks live implementation status against the V13 Accounting Operating System architecture. Every `[x]` item has been implemented, wired to real SQLite/PostgreSQL database records, and verified by automated unit/integration tests and live Chromium browser inspection. External regulatory or third-party bank APIs that require official accreditation or merchant credentials remain explicitly scoped under **External Integration Boundaries**.
 
-## 1. Visual Identity, Colour System & Appearance Modes
-- [x] V8/V9 Architectural Fintech design language (left sidebar default + 1-click top menu toggle, spring transitions, interactive cursor spotlight)
-- [x] Full 10-department semantic colour system (Accounting/Electric Blue, Revenue/Emerald, AI/Violet, Banking/Cyan, Expenses/Amber, CRM/Magenta, Payroll/Indigo, Inventory/Orange, Bookings/Turquoise, Overdue Risk/Crimson) applied across navigation icons, active indicators, KPI cards, and visualisations
-- [x] Four complete appearance modes: **Premium Light**, **Graphite Dark**, **Futuristic Midnight**, and **Adaptive System** (`prefers-color-scheme`) + 6 custom accent colour swatches
-- [x] Reduced-motion accessibility (`prefers-reduced-motion: reduce`)
+## 1. Visual Identity, Responsive Navigation & Accessibility (V13 Accounting OS)
+- [x] **Unified React 19 + TypeScript + Vite SPA (`frontend/`)**: Complete modular rebuild served at `/` (`frontend/dist`), preserving legacy fallback at `/classic`
+- [x] **Grouped Responsive Sidebar Shell (`SidebarShell.tsx`)**: 6 sections (`Overview`, `Money`, `Operations`, `People`, `Reports`, `Administration`) with desktop expanded (`252px`), icon rail (`68px`), mobile drawer (`<= 960px`), arrow-key navigation, breadcrumbs, and role-aware visibility (`owner`, `manager`, `staff`, `family`)
+- [x] **Design System (`tokens.css` & `app.css`)**: Deep navy, graphite, crisp white, electric cyan, and emerald palette; WCAG 2.2 AA contrast in Light & Dark themes; Reduced Motion support (`prefers-reduced-motion` + manual toggle); tabular numerals (`.num`)
+- [x] **Resilient Error Handling & Navigation**: `ErrorBoundary.tsx`, retryable error states across every screen (never falls back to `$0.00` on API failure), focus-trapped accessible modals, Escape-to-close drawers, `⌘K` Command Search & Quick Jump (`/api/accounting/search`)
 
-## 2. Business Command Centre & Financial Visualisations
-- [x] Personalised welcome header with business logo, name, greeting, timestamped `as_of` indicator, global search (`⌘K`), notifications, and entity/branch awareness
-- [x] Command Centre upgrades: Quick-Create (`+`) action menu, Financial Year selector, Cash/Accrual basis toggle, Department Dashboard Focus switcher (`All`, `Finance`, `Sales & CRM`, `Operations`), and AI Copilot quick-launch button
-- [x] Deterministic **Financial Health Score (0–100)** with 4 breakdown bars, **Cash-Flow Scenario Planner** (`Conservative` / `Base Case` / `Growth` 30d & 90d projections), and **Prioritised Action & Approval Queue**
-- [x] Real-data clickable KPI overview cards (Total Revenue, Net Profit, Bank Balance & 30d Estimate, Receivables/Overdue, Est. Tax & Unpaid Bills, Active Clients & Bookings) — zero fabricated sparklines
-- [x] Real interactive visualisations: 6-Month Historical Revenue vs Expenses SVG bar chart with hover tooltips, 1-click CSV export (`GET /api/analytics/export.csv`), and Expense Category Breakdown donut chart (`GET /api/analytics/overview`)
+## 2. Financial Command Centre Dashboard
+- [x] **Dashboard (`DashboardPage.tsx`)**: Priority financial strip (`Cash Position (1000)`, `Accounts Receivable`, `Accounts Payable`, `Net Operating Position`), statement date & live calculation timestamp (`as_of`), `Cash` vs `Accrual` toggle, bank-feed freshness banner, Reconciliation Health score, upcoming Tax & Payroll obligations, 30-day Cash Forecast scenarios, Cash In vs Out interactive bar chart, Recommended Next Actions, Overdue Invoices (w/ Evidence Drawer trigger), Bills Due Soon, and Recent Activity
 
-## 3. Interactive AI Business Copilot
-- [x] Dedicated backend engine (`app/books/copilot.py` + `POST /api/copilot/ask`) strictly grounded in authorised database records (never invents figures; cites invoice numbers, bills, balances, and dates)
-- [x] Natural-language financial queries: monthly profit & revenue, overdue invoices, expense comparison, duplicate transaction detection, unusual expense anomaly detection (>1.8× average), bank reconciliation match suggestions, cost-saving & actionable insights, 30-day cash flow forecast, tax/GST estimate, payroll summary, and direct navigation commands
-- [x] Human-in-the-loop approval flow for draft creation (e.g. preparing a draft invoice returns a reviewable `Approve & Create Draft` card without auto-posting)
-- [x] Floating violet/electric-blue animated Copilot Orb (`#copilot-fab`) & slide-over chat drawer (`#copilot-drawer`) accessible from every page
+## 3. Explainable Reconciliation, Transaction Evidence & Exception Centre
+- [x] **Transaction Evidence Timeline (`app/books/reconciliation.py` + `TransactionEvidenceDrawer.tsx`)**: End-to-end forensic chain per invoice, bill, payment, refund, expense, or bank line showing source booking/quote/PO, counterparty, payment/refund receipts, gateway fee journals, bank statement line (import date, statement date, fingerprint ID, rule match, approver), and complete audit history
+- [x] **Reconciliation Exception Centre (`GET /api/accounting/exceptions` + `POST /api/accounting/exceptions/{key}/resolve`)**: Detects and tracks owner assignment, severity, reason, recommended action, and resolution history across 9 control classes (unmatched lines, duplicate bank lines, partial matches, fee-adjusted settlements, missing statement lines, stale feeds, date mismatches, amount variances, sensitive audit events)
+- [x] **Atomic Split Fee Settlement (`POST /api/bank/lines/{id}/settlement`)**: Records gross invoice payment + gateway fee expense + double-entry fee journal in one database transaction
 
-## 4. Core Accounting Engine
-- [x] Double-entry bookkeeping, Chart of Accounts, General Ledger & Manual Journals (`app/books/accounting.py`)
-- [x] Cash vs. Accrual accounting basis toggle on Command Centre & analytics + 1-click CSV chart export (`GET /api/analytics/export.csv`)
-- [x] Drag-and-drop Command Centre dashboard widgets with persistent layout order & Reset Layout
-- [x] Accounts Receivable (Invoices, Quick Charge POS, Recurring Invoices, Credit Notes/Refunds, Batch Overdue Reminders)
-- [x] Accounts Payable (Supplier Bills, Smart Bill/Receipt Auto-Scan, 1-click Pay from Bank, AU 120-char ABA Batch Payment File Export)
-- [x] Quotes & Estimates with interactive Digital Signature Pad (`POST /api/accounting/quotes/{id}/sign`) & 1-click Convert to Invoice (`business_quotes`)
-- [x] Multi-Location / Multi-Entity Switcher (`business_entities`)
-- [x] Profit & Loss, Balance Sheet, AR/AP Ageing, 30-day Cash Flow Forecast, Trial Balance CSV
-- [x] Inventory & Stock tracking + Projects Profitability + Auto Tax Vault
-- [x] Smart Bank Auto-Rules & Stripe/Square Payout Fee Splitter
-- [x] Fixed Assets Register & Straight-Line Depreciation (`fixed_assets` + 1-click balanced depreciation journal `DR 6600 / CR 1590`)
-- [x] Locked Accounting Periods / Lock Date (`accounting_lock_date`) + Financial Year-End Closing Wizard (`POST /api/accounting/year-end-close`)
-- [x] External Accountant Read-Only Access (`accountant_access` + revocable read-only `/api/accounting/accountant-pack?token=...`)
-- [x] Customer Loyalty & Points Program (`loyalty_ledger` + award/redeem with overdraft protection)
-- [x] Purchase Orders (`purchase_orders` + 1-click Convert PO to Supplier Bill)
-- [x] Smart Automation Centre (`automation_rules` with configurable toggles, schedules, manual `Run Now`, and run history)
+## 4. Core Australian Accounting Engine & Controls
+- [x] **Receivables & Payables**: Draft/Approve/Send/Void/**Duplicate** invoices, partial payments, refunds/credit notes, Supplier Bills with two-step **Approval Control** (`pending_approval` -> `approved`), Recurring Invoices & **Recurring Supplier Bills**, AU 120-char ABA Batch export
+- [x] **General Ledger & Close Controls**: Chart of Accounts, Balanced Double-Entry Journals & **Reversing Journals**, **Opening Balances** batches, Fixed Assets & Depreciation, Accounting Period Lock Date, Year-End Closing Journal, Quotes w/ Signature Pad & Quote->Invoice, Purchase Orders->Bill, GST/BAS working summary (`G1`, `1A`, `1B`)
+- [x] **Workforce & Historical Rates**: Employee directory, Shift Time Clock, Leave requests/approvals, **Effective-Dated Historical Pay Rate Schedule** (`/api/staff/{id}/rates`) applied accurately per shift/timesheets/payslip date
+- [x] **Guided Setup Wizard (`OnboardingWizardView`)**: Configures legal entity name, ABN/Tax ID, 14 jurisdiction presets, financial year start month, cash/accrual default, EFT bank instructions, invoice accent, payment terms, payroll super/cycle, and readiness checklist
 
-## 5. Banking, Treasury, Workforce & Universal Config
-- [x] Owner Money & Treasury (`app/books/treasury.py`), Linked Business Bank Account, Direct Staff/Bill/Refund Payouts, PayID/Stripe/Apple Pay/Google Pay
-- [x] Worker Profiles (`app/books/staffing.py`), editable Staff IDs, hire tenure, Resume/CV uploads, strict coworker privacy & Owner-only pay-rate visibility
-- [x] Shift Time Clock (Start/Finish Shift), Weekly/Fortnightly/Monthly auto-payslips with Annual/Sick/Unpaid leave tracking
-- [x] Document Template Studio (6 layouts, Return/Restock Slip, 25+ currencies)
-- [x] Universal Configuration Center (14 global country/tax/payroll presets, 5 industry presets, portable non-secret JSON export)
-- [x] Security Center (radial score ring, active devices, all-users 2FA check, audit log)
+## 5. Evidence-Based AI Copilot
+- [x] **Grounded Local SQL Copilot (`app/books/copilot.py` + `CopilotDrawer.tsx`)**: Separates `Demo (Fictional Data)` vs `Live Database`, renders SQL citations, `records_used`, assumptions, data gaps, refuses fabricated external figures, and persists proposed actions (`copilot_actions`) requiring explicit human **Approve & Apply**, **Reject**, and **Rollback** controls
 
-## 6. External Integration Boundaries (Not Simulated)
-- **Live Bank Feeds (CDR Open Banking / Basiq / Plaid / Yodlee):** Requires official provider accreditation and merchant API credentials. Currently supported via CSV/OFX bank statement import + Smart Bank Auto-Rules + Stripe webhook sync.
-- **Direct ATO Single Touch Payroll (STP Phase 2) & BAS Electronic Lodgement:** Requires ATO DSP registration and accredited SBR gateway. Currently supported via structured BAS/GST summary exports and payroll summary exports ready for registered BAS agents/accountants.
-- **External LLM API Keys:** The built-in AI Business Copilot runs deterministically over real SQL queries on the user's authorised database without leaking financial data to external third-party AI APIs.
+## 6. Security, Reliability, Integrity & Backups
+- [x] **Idempotency & Concurrency**: DB-backed `Idempotency-Key` middleware (`app/books/idempotency.py`) on critical financial mutations + automatic client key generation in `frontend/src/api.ts`
+- [x] **Network, Export & Auth Controls**: Trusted proxy CIDR validation (`KIT_TRUSTED_PROXIES`), `X-Request-ID` structured JSON logs, CSV formula injection neutralization (`csv_safe_cell`), WebAuthn Passkeys + TOTP + Recovery Codes + MFA Rate Limits, Server-side Pagination & Search (`/api/invoices`, `/api/payments`, `/api/expenses`, `/api/accounting/bills`, `/api/audit`)
+- [x] **Backup Integrity & Verification**: `POST /api/backups/run` and `POST /api/backups/verify` verifying gzip archives, SQLite header, `PRAGMA integrity_check`, core table counts, SHA-256 digest, plus CLI `./scripts/verify-backup.sh`
 
-## 7. Verification Status
-- [x] `scripts/check_unbranded.py` — PASSED (0 niche/forbidden identifiers)
-- [x] `scripts/check_i18n.py` — PASSED (1,955 keys matched across all 6 locales: `en`, `es`, `fr`, `de`, `pt`, `zh-Hans`)
-- [x] Cloud rerun of the SQLite suite on V11.1 (`12286f6`): 128 passed, 1 skipped (no PostgreSQL test URL); one upstream Starlette TestClient deprecation warning.
-- [x] Live headless browser verification at `1280×800` across Premium Light, Futuristic Midnight, Department-Coloured Left Sidebar, Business Command Centre charts, AI Copilot (`Monthly profit` + `Draft invoice` approval gate), and Accounting → Assets, POs & Automations — PASSED (0 console errors, 0 failed network requests)
-- [x] Local V11.1 demo restarted with a fresh fictional database; Antigravity loaded the public booking screen and displayed available times.
-- [x] Copilot Copy success feedback and unavailable clipboard handling: `node --test tests/copilot_copy.test.cjs` (2 passed).
-- [x] PostgreSQL 16 is active in CI. Main at `7c66534` has one accounting-search failure. [PR #42 passed both hosted jobs](https://github.com/U1-OS/ServiceDesk-Kit/actions/runs/47102931527).
-- [x] Synthetic quote, invoice, payment, reconciliation and undo drill on the proposed changes. One 20,000-cent payment settled the 20,000-cent invoice. See [the release handoff](HANDOFF.md).
-- [ ] Andrew to merge the reviewed changes, then run the staging deployment and offsite recovery drills using the intended host and provider.
+## 7. External Integration Boundaries (Not Simulated)
+- **Live Bank Feeds (CDR Open Banking / Basiq / Plaid):** Requires official aggregator accreditation and merchant credentials. Handled honestly via CSV statement import + Smart Bank Auto-Rules + Stripe settlement split workflows.
+- **Direct ATO Single Touch Payroll (STP Phase 2) & BAS Electronic Lodgement:** Requires ATO DSP accreditation and SBR gateway. Currently prepares verified BAS (`G1`, `1A`, `1B`) and payroll schedules ready for registered BAS agents.
+- **External LLM APIs:** Copilot queries run deterministically over authorised database tables locally without sending financial ledgers to third-party LLM providers.
+
+## 8. Verification Evidence (`v13-accounting-os-rebuild`)
+- [x] `cd frontend && npx tsc --noEmit && npm test -- --run && npm run build` — **PASSED** (`8/8` Vitest specs, `0` TS errors, Vite build green)
+- [x] `node --test tests/copilot_copy.test.cjs` — **PASSED** (`2/2`)
+- [x] `scripts/check_unbranded.py` & `scripts/check_i18n.py` — **PASSED** (`1,955` keys across 6 locales, zero forbidden identifiers)
+- [x] `pytest tests -q` — **PASSED on SQLite** (`144 passed, 2 skipped` where local `pg_isready`/`POSTGRES` binary unavailable; GitHub Actions runs full PostgreSQL 16 + `pip-audit` + Node/Vitest CI)
+- [x] `scripts/verify-backup.sh` & `backup.verify()` — **PASSED** (`PRAGMA integrity_check=ok`, `users=8`, `invoices=41`)
+- [x] `cd frontend && npm audit --omit=dev` — **PASSED** (`0` vulnerabilities)
+- [x] **Live Chromium QA (`1280×800` Desktop & `390×844` Mobile)** — **PASSED** (`0` console errors, `0` HTTP `>=400` responses across Login/Demo, Dashboard Cash/Accrual & Dark Mode, Invoices Duplicate, Evidence Drawer, Exception Centre Modal, Expense creation, Setup Wizard, Payroll Rate History, Financial Reports, Audit Log, Backups Verify, Copilot Approve & Rollback, Mobile Hamburger & Topbar containment, and `/classic` legacy portal)
+- [ ] Owner to review and merge PR, verify GitHub Actions PostgreSQL 16 + `pip-audit` jobs on PR, and execute staging deployment & offsite restore drill.

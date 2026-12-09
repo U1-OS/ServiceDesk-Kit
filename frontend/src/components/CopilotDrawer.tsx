@@ -1,24 +1,46 @@
-import React, { useState } from "react";
-import { api } from "../api";
-import { IconClose, IconSparkle } from "./Icons";
+import React, { useEffect, useState } from "react";
+import { api, fmtDateTime } from "../api";
+import { IconCheck, IconClose, IconRefresh, IconShield, IconSparkle } from "./Icons";
+import { RouteId } from "./nav";
+import { Badge, ErrorBanner } from "./StateNotice";
 
 type Msg = {
   role: "user" | "ai";
   text: string;
+  data_mode?: string;
+  explanation?: string;
+  records_used?: any[];
+  sql_citations?: any[];
+  assumptions?: string[];
+  data_gaps?: string[];
+  refused?: boolean;
   citations?: { label: string; view: string }[];
-  actions?: { type: string; label: string; view?: string; payload?: any }[];
+  actions?: { type: string; label: string; view?: string; action_id?: number; payload?: any }[];
 };
 
-const VIEW_MAP: Record<string, string> = {
+const ROUTE_MAP: Record<string, RouteId> = {
   home: "dashboard",
-  finance: "business",
-  accounting: "accounting",
-  treasury: "accounting",
+  dashboard: "dashboard",
+  finance: "invoices",
+  invoices: "invoices",
+  bills: "bills",
+  payments: "payments",
+  expenses: "expenses",
+  accounting: "bank_rec",
+  exceptions: "bank_rec",
+  treasury: "cash_flow",
+  cash_flow: "cash_flow",
+  tax_summary: "tax_summary",
+  reports: "pnl",
   roster: "payroll",
   timesheets: "payroll",
+  payroll: "payroll",
   clients: "contacts",
   people: "contacts",
+  contacts: "contacts",
   schedule: "contacts",
+  settings: "settings",
+  onboarding: "onboarding",
 };
 
 const QUICK_PROMPTS = [
@@ -27,6 +49,7 @@ const QUICK_PROMPTS = [
   "Check for duplicate transactions",
   "Flag unusual expenses",
   "Forecast my 30-day cash flow",
+  "What is my GST liability?",
   "Prepare an invoice for $250",
 ];
 
@@ -35,20 +58,54 @@ export function CopilotDrawer({
   onClose,
   onNavigate,
   onToast,
+  onLedgerChanged,
 }: {
   open: boolean;
   onClose: () => void;
-  onNavigate: (tab: string) => void;
+  onNavigate: (route: RouteId, sub?: string) => void;
   onToast: (msg: string, bad?: boolean) => void;
+  onLedgerChanged?: () => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([
     {
       role: "ai",
-      text: "Ask me about monthly profit, overdue invoices, duplicate expenses, cash flow forecasts, GST estimates, or draft an invoice for your approval. Every figure is queried live from your ledger.",
+      text: "Ask about profitability, overdue invoices, exceptions, cash flow, GST, or ask me to draft a change proposal for approval. Every answer includes records used, SQL filters, assumptions, and any data gaps.",
     },
   ]);
+  const [actionsList, setActionsList] = useState<any[]>([]);
+  const [actionsErr, setActionsErr] = useState("");
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+
+  function renderRichText(raw: string) {
+    const parts = String(raw || "").split(/(\*\*[^*]+\*\*)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+        return <strong key={idx}>{part.slice(2, -2)}</strong>;
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
+  }
+
+  async function loadProposals() {
+    try {
+      const res = await api("/api/copilot/actions");
+      setActionsList(res?.actions || []);
+      setActionsErr("");
+    } catch (err: any) {
+      setActionsErr(err?.message || "Failed to load action proposals");
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    loadProposals();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -67,138 +124,270 @@ export function CopilotDrawer({
         ...m,
         {
           role: "ai",
-          text: res.answer || "Done.",
+          text: res.answer || "Completed query.",
+          data_mode: res.data_mode,
+          explanation: res.explanation,
+          records_used: res.records_used || [],
+          sql_citations: res.sql_citations || [],
+          assumptions: res.assumptions || [],
+          data_gaps: res.data_gaps || [],
+          refused: Boolean(res.refused),
           citations: res.citations || [],
           actions: res.actions || [],
         },
       ]);
+      loadProposals();
       if (res.auto_navigate) {
-        onNavigate(VIEW_MAP[res.auto_navigate] || "dashboard");
+        const dest = ROUTE_MAP[res.auto_navigate];
+        if (dest) onNavigate(dest);
       }
     } catch (err: any) {
-      setMsgs((m) => [...m, { role: "ai", text: err?.message || "Unable to query ledger." }]);
+      setMsgs((m) => [...m, { role: "ai", text: `Query error: ${err?.message || "Unable to query ledger."}` }]);
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleAction(act: NonNullable<Msg["actions"]>[number]) {
-    if (act.type === "navigate" && act.view) {
-      onNavigate(VIEW_MAP[act.view] || "dashboard");
-      return;
+  async function mutateProposal(actionId: number, op: "approve" | "reject" | "rollback") {
+    setBusy(true);
+    try {
+      const res = await api(`/api/copilot/actions/${actionId}/${op}`, { method: "POST" });
+      const entityId = res.result?.entity_id || res.applied_id || "";
+      const entityType = res.result?.entity_type || res.applied_entity || "change";
+      onToast(
+        op === "approve"
+          ? `Approved & applied (${entityType}${entityId ? ` #${entityId}` : ""}).`
+          : op === "reject"
+            ? "Proposal rejected."
+            : "Approved change rolled back cleanly."
+      );
+      await loadProposals();
+      onLedgerChanged?.();
+    } catch (err: any) {
+      onToast(err?.message || `Could not ${op} proposal.`, true);
+    } finally {
+      setBusy(false);
     }
-    if (act.type === "approve_draft_invoice" && act.payload) {
-      if (busy) return;
-      setBusy(true);
-      try {
-        const created = await api("/api/invoices", {
-          method: "POST",
-          body: JSON.stringify({
-            family_id: act.payload.family_id,
-            amount_cents: act.payload.amount_cents,
-            description: act.payload.description,
-          }),
-        });
-        setMsgs((messages) => messages.map((message) => ({ ...message, actions: message.actions?.filter((action) => action !== act) })));
-        onToast(`Draft invoice ${created?.number || ""} saved for ${act.payload.client_name}.`);
-        setMsgs((m) => [
-          ...m,
-          {
-            role: "ai",
-            text: `Approved and saved draft invoice ${created?.number || ""} for ${act.payload.client_name}.`,
-            actions: [{ type: "navigate", label: "Open Invoices", view: "finance" }],
-          },
-        ]);
-      } catch (err: any) {
-        onToast(err?.message || "Could not create draft invoice.", true);
-      } finally {
-        setBusy(false);
-      }
+  }
+
+  function handleViewAction(act: NonNullable<Msg["actions"]>[number]) {
+    if (act.type === "navigate" && act.view) {
+      onNavigate(ROUTE_MAP[act.view] || "dashboard");
     }
   }
 
   return (
-    <aside className="x-drawer" aria-label="AI Accounting Assistant">
-      <div className="x-card-head">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ color: "var(--brand)", display: "inline-flex" }}><IconSparkle size={18} /></span>
-          <div>
-            <strong style={{ display: "block", fontSize: 14 }}>AI Business Assistant</strong>
-            <span className="x-label">Live SQL ledger · Approval required to post</span>
+    <div className="sd-backdrop" onClick={onClose} role="presentation" style={{ justifyContent: "flex-end", padding: 0 }}>
+      <aside
+        className="sd-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Evidence-Based AI Copilot"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="sd-drawer-head">
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <IconSparkle size={18} />
+            <div>
+              <strong style={{ display: "block", fontSize: 15 }}>Evidence-Based Copilot</strong>
+              <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                SQL citations · Proposes before mutating · Rollback ready
+              </span>
+            </div>
+          </div>
+          <button type="button" className="sd-btn icon sm" onClick={onClose} aria-label="Close Copilot">
+            <IconClose size={14} />
+          </button>
+        </div>
+
+        <div style={{ padding: "8px 16px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)" }}>
+          <div className="sd-chip-row">
+            {QUICK_PROMPTS.map((q) => (
+              <button key={q} type="button" className="sd-chip" onClick={() => ask(q)} disabled={busy}>
+                {q}
+              </button>
+            ))}
           </div>
         </div>
-        <button type="button" className="x-btn sm" onClick={onClose} aria-label="Close assistant">
-          <IconClose size={14} />
-        </button>
-      </div>
 
-      <div className="x-drawer-msgs">
-        {msgs.map((m, idx) => (
-          <div key={idx} className={`x-msg ${m.role}`}>
-            <div style={{ whiteSpace: "pre-line" }}>{m.text.replace(/\*\*/g, "")}</div>
-            {m.citations && m.citations.length > 0 && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 8 }}>
-                {m.citations.map((c, ci) => (
-                  <button
-                    key={ci}
-                    type="button"
-                    className="x-chip"
-                    onClick={() => onNavigate(VIEW_MAP[c.view] || "dashboard")}
-                  >
-                    {c.label}
-                  </button>
-                ))}
-              </div>
-            )}
-            {m.actions && m.actions.length > 0 && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-                {m.actions.map((a, ai) => (
-                  <button
-                    key={ai}
-                    type="button"
-                    className={`x-btn sm ${a.type === "approve_draft_invoice" ? "primary" : ""}`}
-                    disabled={busy} onClick={() => handleAction(a)}
-                  >
-                    {a.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
+        <div className="sd-drawer-body" style={{ display: "grid", gap: 12, alignContent: "start" }}>
+          {actionsErr && <ErrorBanner message={actionsErr} onRetry={loadProposals} />}
 
-      <div className="x-chips">
-        {QUICK_PROMPTS.map((q) => (
-          <button key={q} type="button" className="x-chip" onClick={() => ask(q)}>
-            {q.replace("How much profit did I make this month?", "Monthly profit")
-              .replace("Find all overdue invoices", "Overdue invoices")
-              .replace("Check for duplicate transactions", "Duplicates")
-              .replace("Flag unusual expenses", "Unusual spend")
-              .replace("Forecast my 30-day cash flow", "Cash flow")
-              .replace("Prepare an invoice for $250", "Draft invoice")}
+          {actionsList.filter((a) => a.status === "proposed" || a.status === "approved" || a.status === "applied").slice(0, 5).map((p) => (
+            <div
+              key={p.id}
+              style={{
+                padding: 12,
+                borderRadius: 8,
+                border: "1px solid var(--accent)",
+                background: "var(--surface-2)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                <strong style={{ fontSize: 13 }}>
+                  <IconShield size={13} /> Proposal #{p.id}: {p.action_type}
+                </strong>
+                <Badge tone={p.status === "proposed" ? "amber" : "emerald"}>{p.status}</Badge>
+              </div>
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>{p.summary}</div>
+              <pre
+                className="mono"
+                style={{
+                  fontSize: 11,
+                  padding: 8,
+                  borderRadius: 6,
+                  background: "var(--surface)",
+                  border: "1px solid var(--line)",
+                  overflowX: "auto",
+                  margin: "0 0 8px",
+                }}
+              >
+                {JSON.stringify(p.payload || {}, null, 2)}
+              </pre>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {p.status === "proposed" && (
+                  <>
+                    <button
+                      type="button"
+                      className="sd-btn emerald sm"
+                      disabled={busy}
+                      onClick={() => mutateProposal(p.id, "approve")}
+                    >
+                      <IconCheck size={13} /> Approve &amp; Apply
+                    </button>
+                    <button
+                      type="button"
+                      className="sd-btn sm"
+                      disabled={busy}
+                      onClick={() => mutateProposal(p.id, "reject")}
+                    >
+                      Reject
+                    </button>
+                  </>
+                )}
+                {(p.status === "approved" || p.status === "applied") && (
+                  <button
+                    type="button"
+                    className="sd-btn danger sm"
+                    disabled={busy}
+                    onClick={() => mutateProposal(p.id, "rollback")}
+                  >
+                    <IconRefresh size={13} /> Rollback Applied Change
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+
+          {msgs.map((m, idx) => (
+            <div
+              key={idx}
+              style={{
+                padding: 12,
+                borderRadius: 10,
+                background: m.role === "user" ? "var(--accent-soft)" : "var(--surface-2)",
+                border: "1px solid var(--line)",
+                justifySelf: m.role === "user" ? "end" : "stretch",
+                maxWidth: m.role === "user" ? "88%" : "100%",
+              }}
+            >
+              {m.data_mode && (
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                  <Badge tone={m.data_mode === "demo_fictional" ? "amber" : "emerald"}>
+                    {m.data_mode === "demo_fictional" ? "Demo (Fictional Data)" : "Live Database"}
+                  </Badge>
+                  {m.refused && <Badge tone="red">Unverified / External Blocked</Badge>}
+                </div>
+              )}
+
+              <div style={{ whiteSpace: "pre-line", fontSize: 13 }}>{renderRichText(m.text)}</div>
+
+              {m.explanation && (
+                <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--line)", fontSize: 12 }}>
+                  <strong>Method:</strong> {m.explanation}
+                </div>
+              )}
+
+              {m.sql_citations && m.sql_citations.length > 0 && (
+                <details style={{ marginTop: 6, fontSize: 12 }}>
+                  <summary style={{ cursor: "pointer", fontWeight: 600, color: "var(--accent)" }}>
+                    Data &amp; SQL Citations ({m.sql_citations.length}) · Records Used ({m.records_used?.length || 0})
+                  </summary>
+                  <div style={{ marginTop: 6, display: "grid", gap: 4 }}>
+                    {m.sql_citations.map((sc: any, i: number) => (
+                      <div key={i} className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                        [{sc.source}] WHERE {sc.filter} ({sc.rows_matched} rows)
+                      </div>
+                    ))}
+                    {(m.records_used || []).slice(0, 6).map((ru: any, i: number) => (
+                      <div key={i} style={{ fontSize: 11.5 }}>
+                        • {ru.table} {ru.id ? `#${ru.id}` : ""}: <strong>{ru.label}</strong> ({ru.date || ""})
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
+
+              {m.data_gaps && m.data_gaps.length > 0 && (
+                <div style={{ marginTop: 6, fontSize: 11.5, color: "var(--amber)" }}>
+                  <strong>Data Gaps / Freshness:</strong> {m.data_gaps.join(" · ")}
+                </div>
+              )}
+
+              {m.assumptions && m.assumptions.length > 0 && (
+                <div style={{ marginTop: 4, fontSize: 11.5, color: "var(--muted)" }}>
+                  <strong>Assumptions:</strong> {m.assumptions.join(" ")}
+                </div>
+              )}
+
+              {((m.citations && m.citations.length > 0) || (m.actions && m.actions.length > 0)) && (
+                <div className="sd-chip-row" style={{ marginTop: 8 }}>
+                  {(m.citations || []).map((c, ci) => (
+                    <button
+                      key={ci}
+                      type="button"
+                      className="sd-chip"
+                      onClick={() => onNavigate(ROUTE_MAP[c.view] || "dashboard")}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                  {(m.actions || []).filter((a) => a.type === "navigate").map((a, ai) => (
+                    <button key={ai} type="button" className="sd-btn sm" onClick={() => handleViewAction(a)}>
+                      {a.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            ask(input);
+          }}
+          style={{
+            padding: 12,
+            borderTop: "1px solid var(--line)",
+            display: "flex",
+            gap: 8,
+            background: "var(--surface)",
+          }}
+        >
+          <input
+            className="sd-input"
+            aria-label="Ask AI Copilot"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Ask about profit, receivables, GST, or propose a draft..."
+          />
+          <button type="submit" className="sd-btn primary" disabled={busy}>
+            {busy ? "Querying..." : "Ask"}
           </button>
-        ))}
-      </div>
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          ask(input);
-        }}
-        style={{ display: "flex", gap: 8, padding: 12, borderTop: "1px solid var(--line)" }}
-      >
-        <input
-          className="x-input"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask about profit, overdue invoices, cash flow..."
-          disabled={busy}
-        />
-        <button type="submit" className="x-btn primary" disabled={busy}>
-          {busy ? "..." : "Ask"}
-        </button>
-      </form>
-    </aside>
+        </form>
+      </aside>
+    </div>
   );
 }

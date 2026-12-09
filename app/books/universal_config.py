@@ -58,6 +58,11 @@ def get_universal_config(conn) -> dict:
             "pay_cycle": kv.get("payroll_cycle", "fortnightly"),
             "super_rate_pct": float(kv.get("payroll_super_pct", "12.0") or 0.0),
             "industry": kv.get("universal_industry", "general"),
+            "fy_start_month": int(kv.get("fy_start_month", "7") or 7),
+            "default_accounting_basis": kv.get("default_accounting_basis", "cash"),
+            "payment_terms_days": int(kv.get("payment_terms_days", "7") or 7),
+            "legal_name": kv.get("legal_name", ""),
+            "business_number": kv.get("business_number", ""),
         },
         "countries": [{"code": k, **v} for k, v in COUNTRY_PRESETS.items()],
         "industries": [{"code": k, **v} for k, v in INDUSTRY_PRESETS.items()],
@@ -82,9 +87,20 @@ def apply_universal_config(conn, payload: dict, actor_id: int) -> dict:
         _set_kv(conn, "business_number_label", preset["business_number_label"])
         _set_kv(conn, "payroll_cycle", payload.get("pay_cycle") or preset["pay_cycle"])
         _set_kv(conn, "payroll_super_pct", f"{preset['super_rate_pct']:.2f}")
+        _set_kv(conn, "fy_start_month", "7" if country == "AU" else ("4" if country in {"GB", "IN", "JP"} else "1"))
     industry = (payload.get("industry") or "").strip().lower()
     if industry in INDUSTRY_PRESETS:
         _set_kv(conn, "universal_industry", industry)
+    if payload.get("fy_start_month") is not None:
+        _set_kv(conn, "fy_start_month", str(max(1, min(12, int(payload["fy_start_month"])))))
+    if payload.get("default_accounting_basis") in {"cash", "accrual"}:
+        _set_kv(conn, "default_accounting_basis", payload["default_accounting_basis"])
+    if payload.get("payment_terms_days") is not None:
+        _set_kv(conn, "payment_terms_days", str(max(0, min(365, int(payload["payment_terms_days"])))))
+    if payload.get("legal_name") is not None:
+        _set_kv(conn, "legal_name", str(payload["legal_name"]).strip()[:120])
+    if payload.get("business_number") is not None:
+        _set_kv(conn, "business_number", str(payload["business_number"]).strip()[:40])
     audit(conn, actor_id, "universal_config_apply", "portal_settings", None, f"{country or 'custom'} {industry or ''}".strip())
     return get_universal_config(conn)
 

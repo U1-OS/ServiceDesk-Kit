@@ -7,4 +7,3 @@ __pycache__/
 *.data-key
 
 frontend/node_modules/
-frontend/package-lock.json

@@ -47,6 +47,8 @@ def main() -> int:
         except UnicodeDecodeError:
             problems.append(f"{path.relative_to(ROOT)}: file is not UTF-8 text")
             continue
+        if path.name == "package-lock.json":
+            text = re.sub(r'"integrity"\s*:\s*"sha\d+-[^"]+"', "", text)
         folded = text.casefold()
         for needle in NEEDLES:
             if needle.casefold() in folded:

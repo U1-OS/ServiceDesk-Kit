@@ -365,9 +365,99 @@ CREATE INDEX IF NOT EXISTS idx_books_bank_posted ON bank_lines(posted_on, match_
 CREATE INDEX IF NOT EXISTS idx_books_journals_date ON journal_entries(entry_date);
 CREATE INDEX IF NOT EXISTS idx_books_loyalty_family ON loyalty_ledger(family_id, id);
 CREATE INDEX IF NOT EXISTS idx_books_auto_runs_rule ON automation_runs(rule_id, id);
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_id INTEGER NOT NULL REFERENCES users(id),
+  idem_key TEXT NOT NULL,
+  method TEXT NOT NULL,
+  path TEXT NOT NULL,
+  body_hash TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (actor_id, idem_key, method, path)
+);
+CREATE TABLE IF NOT EXISTS recon_exceptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  exception_key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_review','resolved','dismissed')),
+  owner_id INTEGER REFERENCES users(id),
+  resolution_note TEXT NOT NULL DEFAULT '',
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  resolved_by INTEGER REFERENCES users(id),
+  resolved_at TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recon_exceptions_status ON recon_exceptions(status, kind);
+CREATE TABLE IF NOT EXISTS copilot_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  action_type TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  preview_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','approved','rejected','rolled_back')),
+  proposed_by INTEGER REFERENCES users(id),
+  approved_by INTEGER REFERENCES users(id),
+  approved_at TEXT NOT NULL DEFAULT '',
+  rolled_back_by INTEGER REFERENCES users(id),
+  rolled_back_at TEXT NOT NULL DEFAULT '',
+  result_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_copilot_actions_status ON copilot_actions(status, id DESC);
+CREATE TABLE IF NOT EXISTS recurring_bills (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  supplier_name TEXT NOT NULL,
+  account_code TEXT NOT NULL DEFAULT '6900',
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  tax_cents INTEGER NOT NULL DEFAULT 0,
+  cadence TEXT NOT NULL CHECK (cadence IN ('weekly','fortnightly','monthly','quarterly')),
+  next_run_date TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  last_run_at TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recurring_bills_next ON recurring_bills(active, next_run_date);
+CREATE TABLE IF NOT EXISTS staff_rate_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  staff_id INTEGER NOT NULL REFERENCES users(id),
+  effective_from TEXT NOT NULL,
+  hourly_rate_cents INTEGER NOT NULL DEFAULT 0 CHECK (hourly_rate_cents >= 0),
+  super_rate_pct REAL NOT NULL DEFAULT 11.5,
+  note TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_staff_rate_history_lookup ON staff_rate_history(staff_id, effective_from DESC, id DESC);
+CREATE TABLE IF NOT EXISTS opening_balance_batches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  as_of_date TEXT NOT NULL,
+  journal_id INTEGER REFERENCES journal_entries(id),
+  lines_json TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
 """
+
+
+def _add_column(conn, table: str, column: str, sqlite_ddl: str, pg_ddl: str | None = None) -> None:
+    if column in conn.columns(table):
+        return
+    ddl = pg_ddl if (pg_ddl and conn.backend == "postgresql") else sqlite_ddl
+    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
 def ensure(database) -> None:
     with database.session() as conn:
         conn.executescript(SCHEMA)
+        _add_column(conn, "supplier_bills", "approval_status", "TEXT NOT NULL DEFAULT 'approved'")
+        _add_column(conn, "supplier_bills", "approved_by", "INTEGER", "BIGINT")
+        _add_column(conn, "supplier_bills", "approved_at", "TEXT NOT NULL DEFAULT ''")
+        _add_column(conn, "journal_entries", "reverses_entry_id", "INTEGER", "BIGINT")
+        _add_column(conn, "journal_entries", "reversed_by_entry_id", "INTEGER", "BIGINT")
+        _add_column(conn, "invoices", "currency", "TEXT NOT NULL DEFAULT ''")
+        _add_column(conn, "invoices", "fx_rate_e6", "INTEGER NOT NULL DEFAULT 1000000")

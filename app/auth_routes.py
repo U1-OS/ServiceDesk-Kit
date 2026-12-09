@@ -23,7 +23,7 @@ from .db import Conflict, audit
 from .i18n import canonical, t
 from .oidc import AppleProvider, GoogleProvider, ProviderError
 from .security import (expires_iso, new_mfa_secret, new_token, now_iso, password_hash, password_verify,
-                       session_digest, tokens_match, totp_ok)
+                       resolve_client_ip, session_digest, tokens_match, totp_ok)
 
 log = logging.getLogger("portal.auth")
 
@@ -172,7 +172,11 @@ def install(app, *, settings, database, seal, unseal, session_user, management, 
         session_id, csrf = new_token(32), new_token(24)
         expires = expires_iso(FULL_DAYS) if verified else (datetime.now(timezone.utc) + timedelta(minutes=PENDING_MINUTES)).isoformat()
         ua = (request.headers.get("user-agent") or "")[:200]
-        ip = (request.client.host if request.client else "")[:64]
+        ip = resolve_client_ip(
+            request.client.host if request.client else "",
+            request.headers.get("x-forwarded-for"),
+            getattr(settings, "trusted_proxies", ""),
+        )
         conn.execute(
             "INSERT INTO sessions(id,user_id,csrf_token,created_at,expires_at,mfa_verified,auth_method,user_agent,ip_address) VALUES(?,?,?,?,?,?,?,?,?)",
             (session_digest(session_id), user["id"], csrf, now_iso(), expires, 1 if verified else 0, method, ua, ip),
