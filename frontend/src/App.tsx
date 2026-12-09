@@ -1,41 +1,80 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, setCsrfToken, toCents } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { CopilotDrawer } from "./components/CopilotDrawer";
-import { IconMoon, IconPlus, IconSearch, IconSparkle, IconSun } from "./components/Icons";
 import { Modal } from "./components/Modal";
-import { AccountingPage } from "./pages/AccountingPage";
-import { BusinessPage } from "./pages/BusinessPage";
+import { RouteId } from "./components/nav";
+import { SidebarShell } from "./components/SidebarShell";
+import { TransactionEvidenceDrawer, EvidenceTarget } from "./components/TransactionEvidenceDrawer";
+import {
+  AuditLogView,
+  BackupsView,
+  IntegrationsView,
+  SettingsView,
+  UsersRolesView,
+} from "./pages/AdminPages";
 import { ContactsPage } from "./pages/ContactsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
+import {
+  BankRecView,
+  BillsView,
+  ExpensesView,
+  InvoicesView,
+  PaymentsView,
+  VALID_EXPENSE_CATEGORIES,
+} from "./pages/MoneyPages";
+import {
+  FixedAssetsView,
+  OnboardingWizardView,
+  PurchaseOrdersView,
+  QuotesView,
+} from "./pages/OperationsPages";
 import { PayrollPage } from "./pages/PayrollPage";
-import { SettingsPage } from "./pages/SettingsPage";
+import {
+  BalanceSheetView,
+  CashFlowView,
+  ProfitLossView,
+  TaxSummaryView,
+} from "./pages/ReportsPages";
 
 export function App() {
   const [config, setConfig] = useState<any>(null);
   const [session, setSession] = useState<any>(null);
   const [booting, setBooting] = useState(true);
-  const [tab, setTab] = useState("dashboard");
+  const [bootError, setBootError] = useState("");
+  const [route, setRoute] = useState<RouteId>("dashboard");
   const [subTab, setSubTab] = useState<string | undefined>(undefined);
+
   const [dark, setDark] = useState(() => {
     try {
-      return localStorage.getItem("kit-xero-theme") === "dark";
+      return localStorage.getItem("sd-theme") === "dark";
     } catch {
       return false;
     }
   });
+  const [reducedMotion, setReducedMotion] = useState(() => {
+    try {
+      return localStorage.getItem("sd-motion") === "reduced";
+    } catch {
+      return false;
+    }
+  });
+  const [sidebarRail, setSidebarRail] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [evidenceTarget, setEvidenceTarget] = useState<EvidenceTarget>(null);
+  const [exceptionCount, setExceptionCount] = useState(0);
+
   const [modal, setModal] = useState<"invoice" | "bill" | "expense" | null>(null);
   const [clients, setClients] = useState<any[]>([]);
   const [toastMsg, setToastMsg] = useState<{ text: string; bad?: boolean } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const prevUidRef = useRef<number | null>(null);
 
-  // Global Quick-Create form state
   const todayIso = new Date().toISOString().slice(0, 10);
   const [invClientId, setInvClientId] = useState("");
   const [invDesc, setInvDesc] = useState("");
@@ -48,18 +87,24 @@ export function App() {
   const [billDue, setBillDue] = useState(todayIso);
 
   const [expSup, setExpSup] = useState("");
-  const [expCat, setExpCat] = useState("general");
+  const [expCat, setExpCat] = useState("other");
   const [expDesc, setExpDesc] = useState("");
   const [expAmt, setExpAmt] = useState("");
-
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     try {
-      localStorage.setItem("kit-xero-theme", dark ? "dark" : "light");
+      localStorage.setItem("sd-theme", dark ? "dark" : "light");
     } catch {}
   }, [dark]);
+
+  useEffect(() => {
+    document.documentElement.dataset.motion = reducedMotion ? "reduced" : "normal";
+    try {
+      localStorage.setItem("sd-motion", reducedMotion ? "reduced" : "normal");
+    } catch {}
+  }, [reducedMotion]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -74,17 +119,14 @@ export function App() {
 
   function showToast(text: string, bad = false) {
     setToastMsg({ text, bad });
-    setTimeout(() => setToastMsg((cur) => (cur?.text === text ? null : cur)), 3400);
+    setTimeout(() => setToastMsg((cur) => (cur?.text === text ? null : cur)), 3600);
   }
 
-  async function boot() {
+  const boot = useCallback(async () => {
     setBooting(true);
+    setBootError("");
     try {
-      // /api/session returns HTTP 200 { signed_in: false } calmly with zero 401 console spam
-      const [cfg, sess] = await Promise.all([
-        api("/api/public-config").catch(() => ({ business_name: "ServiceDesk Kit" })),
-        api("/api/session").catch(() => ({ signed_in: false })),
-      ]);
+      const [cfg, sess] = await Promise.all([api("/api/public-config"), api("/api/session")]);
       setConfig(cfg);
       if (sess?.signed_in && sess?.user) {
         setSession(sess);
@@ -94,54 +136,60 @@ export function App() {
         if (prevUidRef.current !== sess.user.id) {
           prevUidRef.current = sess.user.id;
           setSubTab(undefined);
-          if (role === "staff") setTab("payroll");
-          else if (role === "family") setTab("business");
-          else setTab("dashboard");
+          if (role === "staff") setRoute("payroll");
+          else if (role === "family") setRoute("invoices");
+          else setRoute("dashboard");
         }
-        if (role !== "staff" && role !== "family" && ready) {
-          const ac = await api("/api/accounting/overview").catch(() => null);
+        if ((role === "owner" || role === "manager") && ready) {
+          const [ac, ex] = await Promise.all([
+            api("/api/accounting/overview").catch(() => null),
+            api("/api/accounting/exceptions").catch(() => null),
+          ]);
           if (ac?.clients) setClients(ac.clients);
+          if (ex && typeof ex.open_count === "number") setExceptionCount(ex.open_count);
         }
       } else {
         setSession(null);
         setCsrfToken("");
       }
+    } catch (err: any) {
+      setBootError(err?.message || "Unable to connect to ServiceDesk Kit API.");
     } finally {
       setBooting(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
     boot();
-  }, []);
+  }, [boot]);
 
-  function navigate(nextTab: string, nextSub?: string) {
-    setTab(nextTab);
+  function navigate(nextRoute: RouteId, nextSub?: string) {
+    setRoute(nextRoute);
     setSubTab(nextSub);
     setCreateOpen(false);
     setUserMenuOpen(false);
+    setMobileOpen(false);
   }
 
   async function signOut() {
-    await api("/api/logout", { method: "POST" }).catch(() => {});
+    await api("/api/logout", { method: "POST", skipIdempotency: true }).catch(() => {});
     prevUidRef.current = null;
     setCsrfToken("");
     setSession(null);
     setCopilotOpen(false);
+    setEvidenceTarget(null);
     setUserMenuOpen(false);
-    setTab("dashboard");
-    setSubTab(undefined);
+    setRoute("dashboard");
   }
 
   async function submitInvoice(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     try {
-      const fid = Number(invClientId || clients[0]?.id || 0);
       await api("/api/invoices", {
         method: "POST",
         body: JSON.stringify({
-          family_id: fid,
+          family_id: Number(invClientId || clients[0]?.id || 0),
           description: invDesc || "Services rendered",
           amount_cents: toCents(invAmt),
           due_date: invDue,
@@ -175,7 +223,7 @@ export function App() {
           note: "",
         }),
       });
-      showToast("Supplier bill saved.");
+      showToast("Supplier bill recorded.");
       setModal(null);
       setBillSup("");
       setBillNum("");
@@ -198,9 +246,10 @@ export function App() {
           spent_on: todayIso,
           supplier: expSup,
           category: expCat,
-          description: expDesc,
+          description: expDesc || expSup,
           amount_cents: toCents(expAmt),
           includes_tax: true,
+          method: "card",
         }),
       });
       showToast("Expense recorded.");
@@ -216,276 +265,256 @@ export function App() {
     }
   }
 
-  const businessName = config?.business_name || "ServiceDesk Kit";
-
   if (booting) {
     return (
-      <div className="x-login-wrap">
-        <div className="x-label">Loading {businessName}...</div>
+      <div className="sd-login-wrap">
+        <div className="sd-login-card" style={{ textAlign: "center" }}>
+          <strong style={{ display: "block", fontSize: 16, marginBottom: 8 }}>Loading workspace...</strong>
+          <div className="sd-skeleton" />
+        </div>
       </div>
     );
   }
 
-  // Require full MFA verification before entering workspace
+  if (bootError) {
+    return (
+      <div className="sd-login-wrap">
+        <div className="sd-login-card">
+          <h1 style={{ margin: "0 0 8px", fontSize: 18 }}>Connection Error</h1>
+          <div className="sd-alert error">{bootError}</div>
+          <button type="button" className="sd-btn primary" style={{ width: "100%" }} onClick={boot}>
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const businessName = config?.business_name || "ServiceDesk Kit";
+  const isDemo = Boolean(config?.demo);
   const mfaReady = Boolean(session?.mfa?.verified || session?.next === "ready");
+
   if (!session?.user || !mfaReady) {
-    return <LoginPage businessName={businessName} isDemo={Boolean(config?.demo)} onLoggedIn={boot} onSignOut={signOut} session={session} />;
+    return (
+      <LoginPage
+        businessName={businessName}
+        isDemo={isDemo}
+        session={session}
+        onLoggedIn={boot}
+        onSignOut={session?.user ? signOut : undefined}
+      />
+    );
   }
 
   const user = session.user;
-  const isOwner = user.role === "owner";
-  const isManager = user.role === "owner" || user.role === "manager";
-  const initials = `${(user.first_name || "U")[0]}${(user.last_name || "")[0] || ""}`.toUpperCase();
+  const role: string = user.role || "staff";
+  const isOwner = role === "owner";
+  const canManage = role === "owner" || role === "manager";
+  const isClientRole = role === "family";
+  const fullName = `${user.first_name || ""} ${user.last_name || ""}`.trim();
 
-  const navTabs: [string, string][] = isManager
-    ? [
-        ["dashboard", "Dashboard"],
-        ["business", "Business"],
-        ["accounting", "Accounting"],
-        ["payroll", "Payroll"],
-        ["contacts", "Contacts"],
-      ]
-    : user.role === "staff"
-      ? [
-          ["payroll", "Team & Shifts"],
-          ["contacts", "Bookings"],
-        ]
-      : [
-          ["business", "My Invoices"],
-          ["contacts", "Bookings"],
-        ];
-
-  return (
-    <div>
-      <header className="x-topbar">
-        <div className="x-topbar-inner">
-          <div className="x-topbar-left">
-            <button type="button" className="x-brand" onClick={() => navigate(isManager ? "dashboard" : navTabs[0][0])}>
-              <span className="x-brand-mark">{businessName.slice(0, 1).toUpperCase()}</span>
-              <span className="x-hide-sm">{businessName}</span>
-            </button>
-            <nav className="x-nav" aria-label="Main navigation">
-              {navTabs.map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`x-nav-btn ${tab === id ? "active" : ""}`}
-                  onClick={() => navigate(id)}
-                >
-                  {label}
-                </button>
-              ))}
-            </nav>
-          </div>
-
-          <div className="x-top-actions">
-            {isManager && (
-              <button
-                type="button"
-                className="x-icon-btn solid"
-                onClick={() => setPaletteOpen(true)}
-                aria-label="Search and jump"
-                title="Search ledger (⌘K)"
-              >
-                <IconSearch size={15} />
-                <span className="x-hide-md">Search</span>
-                <span className="x-kbd x-hide-md">⌘K</span>
-              </button>
-            )}
-
-            {isManager && (
-              <div className="x-menu-wrap">
-                <button
-                  type="button"
-                  className="x-icon-btn solid"
-                  onClick={() => { setCreateOpen((o) => !o); setUserMenuOpen(false); }}
-                  aria-label="Quick create"
-                  title="Create new"
-                >
-                  <IconPlus size={16} />
-                </button>
-                {createOpen && (
-                  <div className="x-dropdown">
-                    <button type="button" onClick={() => { setCreateOpen(false); setModal("invoice"); }}>+ New Invoice</button>
-                    <button type="button" onClick={() => { setCreateOpen(false); setModal("bill"); }}>+ New Supplier Bill</button>
-                    <button type="button" onClick={() => { setCreateOpen(false); setModal("expense"); }}>+ Record Expense</button>
-                    <hr />
-                    <button type="button" onClick={() => navigate("settings", "universal")}>Settings &amp; Presets</button>
-                    <button type="button" onClick={() => { window.location.href = "/classic"; }}>Classic Full Portal</button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {isManager && (
-              <button
-                type="button"
-                className="x-icon-btn"
-                onClick={() => setCopilotOpen((o) => !o)}
-                title="AI Business Assistant"
-              >
-                <IconSparkle size={15} />
-                <span className="x-hide-sm">Ask AI</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="x-icon-btn"
-              onClick={() => setDark((d) => !d)}
-              title={dark ? "Switch to light mode" : "Switch to dark mode"}
-              aria-label="Toggle theme"
-            >
-              {dark ? <IconSun size={16} /> : <IconMoon size={16} />}
-            </button>
-
-            <div className="x-menu-wrap">
-              <button
-                type="button"
-                className="x-icon-btn"
-                onClick={() => { setUserMenuOpen((o) => !o); setCreateOpen(false); }}
-                aria-label="Account menu"
-              >
-                <span className="x-avatar">{initials}</span>
-              </button>
-              {userMenuOpen && (
-                <div className="x-dropdown">
-                  <div style={{ padding: "6px 10px" }}>
-                    <strong style={{ display: "block", fontSize: 13 }}>{user.first_name} {user.last_name}</strong>
-                    <span className="x-label">{user.email} · {user.role}</span>
-                  </div>
-                  <hr />
-                  {isManager && <button type="button" onClick={() => navigate("settings", "universal")}>Settings &amp; Security</button>}
-                  <button type="button" onClick={() => { window.location.href = "/classic"; }}>Open Classic Portal</button>
-                  <button type="button" style={{ color: "var(--red)" }} onClick={signOut}>Sign out</button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </header>
-
-      <main className="x-main">
-        {tab === "dashboard" && isManager && (
+  function renderActiveRoute() {
+    switch (route) {
+      case "dashboard":
+        return (
           <DashboardPage
-            key={refreshKey}
             businessName={businessName}
             onNavigate={navigate}
             onOpenModal={(k) => setModal(k)}
+            onInspectEvidence={setEvidenceTarget}
+            refreshKey={refreshKey}
           />
-        )}
-        {tab === "business" && (
-          <BusinessPage
-            initialSub={subTab || "invoices"}
+        );
+      case "invoices":
+        return (
+          <InvoicesView
+            isOwner={isOwner}
+            isClientRole={isClientRole}
+            onOpenModal={(k) => setModal(k)}
+            onToast={showToast}
+            onInspectEvidence={setEvidenceTarget}
+            refreshKey={refreshKey}
+          />
+        );
+      case "bills":
+        return (
+          <BillsView
             isOwner={isOwner}
             onOpenModal={(k) => setModal(k)}
             onToast={showToast}
+            onInspectEvidence={setEvidenceTarget}
             refreshKey={refreshKey}
           />
-        )}
-        {tab === "accounting" && isManager && (
-          <AccountingPage initialSub={subTab || "bank"} isOwner={isOwner} onToast={showToast} />
-        )}
-        {tab === "payroll" && (
-          <PayrollPage isOwner={isOwner} canManage={isManager} onToast={showToast} />
-        )}
-        {tab === "contacts" && (
-          <ContactsPage initialSub={subTab || "clients"} onToast={showToast} onNavigate={navigate} />
-        )}
-        {tab === "settings" && isManager && (
-          <SettingsPage isOwner={isOwner} onToast={showToast} />
-        )}
-      </main>
+        );
+      case "payments":
+        return <PaymentsView onToast={showToast} onInspectEvidence={setEvidenceTarget} />;
+      case "bank_rec":
+        return (
+          <BankRecView
+            onToast={showToast}
+            onInspectEvidence={setEvidenceTarget}
+            onExceptionsUpdated={setExceptionCount}
+          />
+        );
+      case "expenses":
+        return (
+          <ExpensesView
+            onOpenModal={(k) => setModal(k)}
+            onToast={showToast}
+            onInspectEvidence={setEvidenceTarget}
+            refreshKey={refreshKey}
+          />
+        );
+      case "quotes":
+        return <QuotesView onToast={showToast} onNavigate={navigate} />;
+      case "purchase_orders":
+        return <PurchaseOrdersView onToast={showToast} onNavigate={navigate} />;
+      case "fixed_assets":
+        return <FixedAssetsView onToast={showToast} />;
+      case "onboarding":
+        return <OnboardingWizardView isOwner={isOwner} isDemo={isDemo} onToast={showToast} onFinished={boot} />;
+      case "contacts":
+        return (
+          <ContactsPage
+            isClientRole={isClientRole}
+            onToast={showToast}
+            onNavigate={navigate}
+            onInspectEvidence={setEvidenceTarget}
+          />
+        );
+      case "payroll":
+        return <PayrollPage isOwner={isOwner} canManage={canManage} onToast={showToast} />;
+      case "pnl":
+        return <ProfitLossView onToast={showToast} />;
+      case "balance_sheet":
+        return <BalanceSheetView isOwner={isOwner} onToast={showToast} />;
+      case "cash_flow":
+        return <CashFlowView isOwner={isOwner} onToast={showToast} />;
+      case "tax_summary":
+        return <TaxSummaryView isOwner={isOwner} onToast={showToast} />;
+      case "settings":
+        return <SettingsView isOwner={isOwner} onToast={showToast} onNavigate={navigate} />;
+      case "users_roles":
+        return <UsersRolesView isOwner={isOwner} role={role} onToast={showToast} />;
+      case "audit_log":
+        return <AuditLogView onInspectEvidence={setEvidenceTarget} />;
+      case "integrations":
+        return <IntegrationsView isOwner={isOwner} onToast={showToast} />;
+      case "backups":
+        return <BackupsView onToast={showToast} />;
+      default:
+        return (
+          <DashboardPage
+            businessName={businessName}
+            onNavigate={navigate}
+            onOpenModal={(k) => setModal(k)}
+            onInspectEvidence={setEvidenceTarget}
+            refreshKey={refreshKey}
+          />
+        );
+    }
+  }
+
+  return (
+    <>
+      <SidebarShell
+        businessName={businessName}
+        role={role}
+        userEmail={user.email || ""}
+        userName={fullName}
+        isDemo={isDemo}
+        route={route}
+        subTab={subTab}
+        exceptionCount={exceptionCount}
+        sidebarRail={sidebarRail}
+        onToggleRail={() => setSidebarRail((r) => !r)}
+        mobileOpen={mobileOpen}
+        onSetMobileOpen={setMobileOpen}
+        dark={dark}
+        onToggleDark={() => setDark((d) => !d)}
+        reducedMotion={reducedMotion}
+        onToggleMotion={() => setReducedMotion((m) => !m)}
+        createOpen={createOpen}
+        onSetCreateOpen={setCreateOpen}
+        userMenuOpen={userMenuOpen}
+        onSetUserMenuOpen={setUserMenuOpen}
+        onNavigate={navigate}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onToggleCopilot={() => setCopilotOpen((o) => !o)}
+        onOpenQuickModal={(k) => {
+          setCreateOpen(false);
+          setModal(k);
+        }}
+        onSignOut={signOut}
+      >
+        {renderActiveRoute()}
+      </SidebarShell>
 
       <CommandPalette
         open={paletteOpen}
+        role={role}
         onClose={() => setPaletteOpen(false)}
         onNavigate={navigate}
-        onQuickAction={(act) => {
-          if (act === "copilot") setCopilotOpen(true);
-          else setModal(act);
+        onQuickAction={(a) => {
+          if (a === "copilot") setCopilotOpen(true);
+          else setModal(a);
         }}
       />
 
-      {isManager && (
-        <CopilotDrawer
-          open={copilotOpen}
-          onClose={() => setCopilotOpen(false)}
-          onNavigate={navigate}
-          onToast={showToast}
-        />
-      )}
+      <CopilotDrawer
+        open={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        onNavigate={navigate}
+        onToast={showToast}
+        onLedgerChanged={() => setRefreshKey((k) => k + 1)}
+      />
+
+      <TransactionEvidenceDrawer
+        target={evidenceTarget}
+        onClose={() => setEvidenceTarget(null)}
+      />
 
       {modal === "invoice" && (
-        <Modal title="New Invoice" onClose={() => setModal(null)}>
+        <Modal title="New Draft Sales Invoice" onClose={() => setModal(null)}>
           <form onSubmit={submitInvoice}>
-            <div className="x-modal-body">
-              <div className="x-field">
+            <div className="sd-modal-body">
+              <div className="sd-field">
                 <label>Client</label>
-                <select
-                  className="x-select"
-                  value={invClientId || String(clients[0]?.id || "")}
-                  onChange={(e) => setInvClientId(e.target.value)}
-                  required
-                >
-                  {clients.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {`${c.first_name || ""} ${c.last_name || ""}`.trim() || c.email}
-                    </option>
-                  ))}
+                <select className="sd-select" value={invClientId} onChange={(e) => setInvClientId(e.target.value)} required>
+                  <option value="">Select a client...</option>
+                  {clients.map((c) => <option key={c.id} value={c.id}>{c.first_name} {c.last_name}</option>)}
                 </select>
               </div>
-              <div className="x-field">
-                <label>Description</label>
-                <input className="x-input" required value={invDesc} onChange={(e) => setInvDesc(e.target.value)} placeholder="Consulting / Services" />
-              </div>
-              <div className="x-form-row">
-                <div className="x-field">
-                  <label>Amount</label>
-                  <input className="x-input" required inputMode="decimal" value={invAmt} onChange={(e) => setInvAmt(e.target.value)} placeholder="250.00" />
-                </div>
-                <div className="x-field">
-                  <label>Due Date</label>
-                  <input className="x-input" type="date" required value={invDue} onChange={(e) => setInvDue(e.target.value)} />
-                </div>
+              <div className="sd-field"><label>Line Description</label><input className="sd-input" required value={invDesc} onChange={(e) => setInvDesc(e.target.value)} placeholder="Consulting or service engagement" /></div>
+              <div className="sd-form-grid">
+                <div className="sd-field"><label>Amount</label><input className="sd-input num" type="number" step="0.01" min="0.01" required value={invAmt} onChange={(e) => setInvAmt(e.target.value)} /></div>
+                <div className="sd-field"><label>Due Date</label><input className="sd-input" type="date" required value={invDue} onChange={(e) => setInvDue(e.target.value)} /></div>
               </div>
             </div>
-            <div className="x-modal-foot">
-              <button type="button" className="x-btn" onClick={() => setModal(null)}>Cancel</button>
-              <button type="submit" className="x-btn primary" disabled={saving}>{saving ? "Saving..." : "Create Draft Invoice"}</button>
+            <div className="sd-modal-foot">
+              <button type="button" className="sd-btn" onClick={() => setModal(null)}>Cancel</button>
+              <button type="submit" className="sd-btn primary" disabled={saving}>{saving ? "Saving..." : "Create Draft Invoice"}</button>
             </div>
           </form>
         </Modal>
       )}
 
       {modal === "bill" && (
-        <Modal title="New Supplier Bill" onClose={() => setModal(null)}>
+        <Modal title="Record Supplier Bill" onClose={() => setModal(null)}>
           <form onSubmit={submitBill}>
-            <div className="x-modal-body">
-              <div className="x-form-row">
-                <div className="x-field">
-                  <label>Supplier</label>
-                  <input className="x-input" required value={billSup} onChange={(e) => setBillSup(e.target.value)} placeholder="Supplier name" />
-                </div>
-                <div className="x-field">
-                  <label>Bill Number</label>
-                  <input className="x-input" value={billNum} onChange={(e) => setBillNum(e.target.value)} placeholder="SUP-1042" />
-                </div>
+            <div className="sd-modal-body">
+              <div className="sd-form-grid">
+                <div className="sd-field"><label>Supplier Name</label><input className="sd-input" required value={billSup} onChange={(e) => setBillSup(e.target.value)} /></div>
+                <div className="sd-field"><label>Bill / Reference #</label><input className="sd-input mono" value={billNum} onChange={(e) => setBillNum(e.target.value)} /></div>
               </div>
-              <div className="x-form-row">
-                <div className="x-field">
-                  <label>Amount</label>
-                  <input className="x-input" required inputMode="decimal" value={billAmt} onChange={(e) => setBillAmt(e.target.value)} placeholder="120.00" />
-                </div>
-                <div className="x-field">
-                  <label>Due Date</label>
-                  <input className="x-input" type="date" required value={billDue} onChange={(e) => setBillDue(e.target.value)} />
-                </div>
+              <div className="sd-form-grid">
+                <div className="sd-field"><label>Amount</label><input className="sd-input num" type="number" step="0.01" min="0.01" required value={billAmt} onChange={(e) => setBillAmt(e.target.value)} /></div>
+                <div className="sd-field"><label>Due Date</label><input className="sd-input" type="date" required value={billDue} onChange={(e) => setBillDue(e.target.value)} /></div>
               </div>
             </div>
-            <div className="x-modal-foot">
-              <button type="button" className="x-btn" onClick={() => setModal(null)}>Cancel</button>
-              <button type="submit" className="x-btn primary" disabled={saving}>{saving ? "Saving..." : "Save Bill"}</button>
+            <div className="sd-modal-foot">
+              <button type="button" className="sd-btn" onClick={() => setModal(null)}>Cancel</button>
+              <button type="submit" className="sd-btn primary" disabled={saving}>{saving ? "Saving..." : "Save Supplier Bill"}</button>
             </div>
           </form>
         </Modal>
@@ -494,43 +523,34 @@ export function App() {
       {modal === "expense" && (
         <Modal title="Record Business Expense" onClose={() => setModal(null)}>
           <form onSubmit={submitExpense}>
-            <div className="x-modal-body">
-              <div className="x-form-row">
-                <div className="x-field">
-                  <label>Supplier</label>
-                  <input className="x-input" required value={expSup} onChange={(e) => setExpSup(e.target.value)} placeholder="Officeworks / AWS" />
-                </div>
-                <div className="x-field">
+            <div className="sd-modal-body">
+              <div className="sd-form-grid">
+                <div className="sd-field"><label>Supplier / Merchant</label><input className="sd-input" required value={expSup} onChange={(e) => setExpSup(e.target.value)} /></div>
+                <div className="sd-field">
                   <label>Category</label>
-                  <select className="x-select" value={expCat} onChange={(e) => setExpCat(e.target.value)}>
-                    <option value="general">General</option>
-                    <option value="supplies">Supplies</option>
-                    <option value="software">Software</option>
-                    <option value="rent">Rent &amp; Utilities</option>
-                    <option value="travel">Travel</option>
+                  <select className="sd-select" value={expCat} onChange={(e) => setExpCat(e.target.value)}>
+                    {VALID_EXPENSE_CATEGORIES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
                   </select>
                 </div>
               </div>
-              <div className="x-form-row">
-                <div className="x-field">
-                  <label>Description</label>
-                  <input className="x-input" value={expDesc} onChange={(e) => setExpDesc(e.target.value)} placeholder="What was purchased?" />
-                </div>
-                <div className="x-field">
-                  <label>Amount (incl. tax)</label>
-                  <input className="x-input" required inputMode="decimal" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="85.00" />
-                </div>
+              <div className="sd-form-grid">
+                <div className="sd-field"><label>Description</label><input className="sd-input" value={expDesc} onChange={(e) => setExpDesc(e.target.value)} /></div>
+                <div className="sd-field"><label>Amount (Incl. GST)</label><input className="sd-input num" type="number" step="0.01" min="0.01" required value={expAmt} onChange={(e) => setExpAmt(e.target.value)} /></div>
               </div>
             </div>
-            <div className="x-modal-foot">
-              <button type="button" className="x-btn" onClick={() => setModal(null)}>Cancel</button>
-              <button type="submit" className="x-btn primary" disabled={saving}>{saving ? "Saving..." : "Save Expense"}</button>
+            <div className="sd-modal-foot">
+              <button type="button" className="sd-btn" onClick={() => setModal(null)}>Cancel</button>
+              <button type="submit" className="sd-btn primary" disabled={saving}>{saving ? "Saving..." : "Save Expense"}</button>
             </div>
           </form>
         </Modal>
       )}
 
-      {toastMsg && <div className={`x-toast ${toastMsg.bad ? "bad" : ""}`} role="status">{toastMsg.text}</div>}
-    </div>
+      {toastMsg && (
+        <div className={`sd-toast ${toastMsg.bad ? "bad" : ""}`} role="status" aria-live="polite">
+          {toastMsg.text}
+        </div>
+      )}
+    </>
   );
 }

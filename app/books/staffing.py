@@ -160,11 +160,17 @@ def create_worker(conn, data: dict, *, actor_id: int) -> dict:
         "VALUES(?,?,?,?,?,?,1,?)",
         (email, data["first_name"].strip()[:80], (data.get("last_name") or "").strip()[:80], role, phone, password_hash(pw), ts),
     ).lastrowid
+    rate = max(0, int(data.get("hourly_rate_cents") or 0))
     conn.execute(
         "INSERT INTO staff_profiles(user_id, employee_code, date_of_birth, phone, job_title, emergency_contact, hourly_rate_cents, start_date, updated_at) "
         "VALUES(?,?,?,?,?,?,?,?,?)",
         (uid, code, dob, phone, (data.get("job_title") or "").strip()[:80], (data.get("emergency_contact") or "").strip()[:160],
-         max(0, int(data.get("hourly_rate_cents") or 0)), start_d, ts),
+         rate, start_d, ts),
+    )
+    conn.execute(
+        "INSERT INTO staff_rate_history(staff_id, effective_from, hourly_rate_cents, super_rate_pct, note, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (uid, start_d, rate, 11.5, "Initial engagement rate", actor_id, ts),
     )
     audit(conn, actor_id, "worker_create", "user", uid, f"{code} {email}")
     return next(w for w in list_workers(conn) if w["id"] == uid)
@@ -199,13 +205,77 @@ def update_worker(conn, user_id: int, data: dict, *, actor_id: int) -> dict:
         "UPDATE users SET first_name=?, last_name=?, email=?, phone=? WHERE id=?",
         (data["first_name"].strip()[:80], (data.get("last_name") or "").strip()[:80], email, phone, user_id),
     )
+    new_rate = max(0, int(data.get("hourly_rate_cents") or 0))
+    old_prof = conn.execute("SELECT hourly_rate_cents FROM staff_profiles WHERE user_id=?", (user_id,)).fetchone()
     conn.execute(
         "UPDATE staff_profiles SET employee_code=?, date_of_birth=?, phone=?, job_title=?, emergency_contact=?, hourly_rate_cents=?, start_date=?, updated_at=? WHERE user_id=?",
         (code, dob, phone, (data.get("job_title") or "").strip()[:80], (data.get("emergency_contact") or "").strip()[:160],
-         max(0, int(data.get("hourly_rate_cents") or 0)), start_d, now_iso(), user_id),
+         new_rate, start_d, now_iso(), user_id),
     )
+    if not old_prof or int(old_prof["hourly_rate_cents"] or 0) != new_rate:
+        conn.execute(
+            "INSERT INTO staff_rate_history(staff_id, effective_from, hourly_rate_cents, super_rate_pct, note, created_by, created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (user_id, date.today().isoformat(), new_rate, 11.5, "Profile rate update", actor_id, now_iso()),
+        )
     audit(conn, actor_id, "worker_update", "user", user_id, f"{code} {email}")
     return next(w for w in list_workers(conn) if w["id"] == user_id)
+
+
+def list_rate_history(conn, staff_id: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM staff_rate_history WHERE staff_id=? ORDER BY effective_from DESC, id DESC",
+        (staff_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_rate_history(
+    conn,
+    *,
+    staff_id: int,
+    effective_from: str,
+    hourly_rate_cents: int,
+    super_rate_pct: float = 11.5,
+    note: str = "",
+    actor_id: int,
+) -> dict:
+    try:
+        date.fromisoformat(effective_from)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid effective_from date.") from exc
+    if not conn.execute("SELECT 1 FROM users WHERE id=? AND active=1 AND role IN ('owner','manager','staff')", (staff_id,)).fetchone():
+        raise PortalError(404, "Worker not found.")
+    rid = conn.execute(
+        "INSERT INTO staff_rate_history(staff_id, effective_from, hourly_rate_cents, super_rate_pct, note, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (staff_id, effective_from, max(0, int(hourly_rate_cents)), float(super_rate_pct), (note or "").strip()[:200], actor_id, now_iso()),
+    ).lastrowid
+    # If effective_from <= today and this is the latest effective row, sync active profile rate
+    latest = conn.execute(
+        "SELECT hourly_rate_cents FROM staff_rate_history WHERE staff_id=? AND effective_from<=? ORDER BY effective_from DESC, id DESC LIMIT 1",
+        (staff_id, date.today().isoformat()),
+    ).fetchone()
+    if latest:
+        conn.execute("UPDATE staff_profiles SET hourly_rate_cents=?, updated_at=? WHERE user_id=?",
+                     (int(latest["hourly_rate_cents"]), now_iso(), staff_id))
+    audit(conn, actor_id, "staff_rate_add", "user", staff_id, f"{effective_from} {hourly_rate_cents}c")
+    return dict(conn.execute("SELECT * FROM staff_rate_history WHERE id=?", (rid,)).fetchone())
+
+
+def effective_rate_on(conn, staff_id: int, work_date: str, fallback_rate_cents: int = 0) -> dict:
+    row = conn.execute(
+        "SELECT hourly_rate_cents, super_rate_pct, effective_from FROM staff_rate_history "
+        "WHERE staff_id=? AND effective_from<=? ORDER BY effective_from DESC, id DESC LIMIT 1",
+        (staff_id, work_date[:10]),
+    ).fetchone()
+    if row:
+        return {
+            "hourly_rate_cents": int(row["hourly_rate_cents"] or 0),
+            "super_rate_pct": float(row["super_rate_pct"] or 11.5),
+            "effective_from": row["effective_from"],
+        }
+    return {"hourly_rate_cents": fallback_rate_cents, "super_rate_pct": 11.5, "effective_from": ""}
 
 
 # ---------- Time-Off, Sick Leave & Unavailability ----------

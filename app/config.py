@@ -101,6 +101,7 @@ class Settings:
     client_signup: bool = True
     webauthn_rp_id: str = ""
     stripe_checkout_enabled: bool = False
+    trusted_proxies: str = ""
 
     @property
     def google_enabled(self) -> bool:
@@ -278,4 +279,5 @@ def load_settings() -> Settings:
         apple_private_key=_apple_key(),
         client_signup=_flag("KIT_CLIENT_SIGNUP", "true"),
         webauthn_rp_id=os.environ.get("KIT_WEBAUTHN_RP_ID", "").strip(),
+        trusted_proxies=os.environ.get("KIT_TRUSTED_PROXIES", "").strip(),
     )

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -45,7 +47,8 @@ from .crypto import decrypt_text, encrypt_text, fernet_for
 from .db import Conflict, Database, audit
 from .errors import PortalError
 from .payments import reject_card_material, resolve_link
-from .security import new_token, now_iso, password_verify, session_digest, tokens_match, totp_ok
+from .books import idempotency as idempotency_service, staffing
+from .security import clean_request_id, new_token, now_iso, password_verify, session_digest, tokens_match, totp_ok
 from .presets import PRESETS
 
 COMMON_ZONES = (
@@ -62,6 +65,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MANAGEMENT = {"owner", "manager"}
 MFA_OPEN = auth_routes.MFA_OPEN
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_REQUEST_ID: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
 
 
 def _clock(value: str) -> str:
@@ -532,12 +536,19 @@ def create_app():
             await asyncio.sleep(interval)
             try:
                 await asyncio.to_thread(background_tick)
-            except Exception:  # noqa: BLE001 - keep the loop alive, the queue shows failures
+            except Exception as exc:  # noqa: BLE001 - keep the loop alive, surface failure cleanly
+                app.state.worker_health = {
+                    **app.state.worker_health,
+                    "last_run_at": now_iso(),
+                    "last_status": "error",
+                    "last_error": type(exc).__name__,
+                }
                 logging.getLogger("portal").exception("Background send failed")
 
     onboard: dict = {}
     app = FastAPI(title=settings.business_name, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.settings = settings
+    app.state.worker_health = {"last_run_at": "", "last_status": "idle", "last_error": "", "runs": 0}
     app.state.db = Database(settings)
     app.state.cipher = cipher
     database = app.state.db
@@ -648,6 +659,29 @@ def create_app():
         finally:
             reset_locale(token)
 
+    @app.middleware("http")
+    async def request_correlation_and_logging(request: Request, call_next):
+        req_id = clean_request_id(request.headers.get("x-request-id"))
+        tok = _REQUEST_ID.set(req_id)
+        t0 = time.perf_counter()
+        try:
+            response = await call_next(request)
+        finally:
+            _REQUEST_ID.reset(tok)
+        ms = max(1, round((time.perf_counter() - t0) * 1000))
+        response.headers["X-Request-ID"] = req_id
+        logging.getLogger("portal.http").info(
+            json.dumps({
+                "event": "http_request",
+                "request_id": req_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "duration_ms": ms,
+            })
+        )
+        return response
+
     def session_user(request: Request) -> dict:
         session_id = request.cookies.get("portal_session")
         if not session_id:
@@ -718,8 +752,13 @@ def create_app():
 
     @app.get("/api/ready")
     def ready():
-        """Dependency readiness probe: verifies DB connectivity and core financial schema tables."""
-        checks = {"database": "error", "schema": "error"}
+        """Dependency readiness probe: verifies DB connectivity, core financial schema tables, and background worker health."""
+        worker = dict(getattr(app.state, "worker_health", {"last_status": "idle"}))
+        checks = {
+            "database": "error",
+            "schema": "error",
+            "background_worker": "degraded" if worker.get("last_status") == "error" else "ok",
+        }
         try:
             with database.session() as conn:
                 conn.execute("SELECT 1 AS ok").fetchone()
@@ -728,8 +767,8 @@ def create_app():
                     conn.execute(f"SELECT 1 FROM {tbl} LIMIT 1").fetchone()
                 checks["schema"] = "ok"
         except Exception:
-            raise HTTPException(503, detail={"status": "not_ready", "checks": checks, "time": now_iso()})
-        return {"status": "ready", "database": database.backend, "checks": checks, "time": now_iso()}
+            raise HTTPException(503, detail={"status": "not_ready", "checks": checks, "worker": worker, "time": now_iso()})
+        return {"status": "ready", "database": database.backend, "checks": checks, "worker": worker, "time": now_iso()}
 
     @app.get("/api/public-config")
     def public_config(request: Request):
@@ -1100,7 +1139,9 @@ def create_app():
                 (user["id"],),
             ).fetchone()
             prof = conn.execute("SELECT hourly_rate_cents FROM staff_profiles WHERE user_id=?", (user["id"],)).fetchone()
-            rate = int(prof["hourly_rate_cents"]) if prof and prof["hourly_rate_cents"] else 0
+            fallback_rate = int(prof["hourly_rate_cents"]) if prof and prof["hourly_rate_cents"] else 0
+            today_iso = business_today(conn).isoformat()
+            rate = int(staffing.effective_rate_on(conn, user["id"], today_iso, fallback_rate)["hourly_rate_cents"])
             if payload.action == "in":
                 if open_row:
                     raise HTTPException(409, t("error.alreadyIn"))
@@ -1116,7 +1157,8 @@ def create_app():
             if not open_row:
                 raise HTTPException(409, t("error.notIn"))
             out_ts = now_iso()
-            use_rate = int(open_row["hourly_rate_cents"] or 0) or rate
+            shift_rate = int(staffing.effective_rate_on(conn, user["id"], str(open_row["clock_in"])[:10], fallback_rate)["hourly_rate_cents"])
+            use_rate = int(open_row["hourly_rate_cents"] or 0) or shift_rate
             mins = 0
             try:
                 t_in = datetime.fromisoformat(open_row["clock_in"])
@@ -1221,8 +1263,13 @@ def create_app():
         out = []
         for w in workers:
             sid = int(w["id"])
-            rate = int(w["hourly_rate_cents"] or 0)
+            base_rate = int(w["hourly_rate_cents"] or 0)
+            eff = staffing.effective_rate_on(conn, sid, end_s, base_rate)
+            rate = int(eff["hourly_rate_cents"])
+            super_rate = float(eff.get("super_rate_pct") or pcfg["super_rate_pct"]) / 100.0
             worked_mins, ord_pay = by_time.get(sid, (0, 0))
+            if ord_pay == 0 and worked_mins > 0 and rate > 0:
+                ord_pay = round(worked_mins * rate / 60)
             lv = by_leave.get(sid, {"annual": 0, "sick": 0, "personal": 0, "unpaid": 0})
             paid_leave_days = lv["annual"] + lv["sick"] + lv["personal"]
             paid_leave_hrs = round(paid_leave_days * day_hrs, 2)
@@ -1796,7 +1843,13 @@ def create_app():
         return item
 
     @app.get("/api/invoices")
-    def list_invoices(user: dict = Depends(session_user)):
+    def list_invoices(
+        status: str = "",
+        q: str = "",
+        page: int = 0,
+        page_size: int = 50,
+        user: dict = Depends(session_user),
+    ):
         if user["role"] == "staff":
             raise HTTPException(403, t("error.invoicesLimited"))
         with database.session() as conn:
@@ -1808,11 +1861,33 @@ def create_app():
                     row["payment_note"] = ""
             if user["role"] == "family":
                 keep = ("id", "number", "description", "amount_cents", "status", "created_at", "sent_at", "issue_date", "due_date",
-                        "payment_url", "payment_note", "paid_cents", "balance_cents", "payment_status", "tax_cents", "kind")
+                        "payment_url", "payment_note", "paid_cents", "balance_cents", "payment_status", "tax_cents", "kind", "currency")
                 rows = [{key: row.get(key) for key in keep} for row in rows]
+            if status.strip():
+                st = status.strip().lower()
+                rows = [r for r in rows if (r.get("payment_status") or r.get("status") or "").lower() == st]
+            if q.strip():
+                needle = q.strip().lower()
+                rows = [
+                    r for r in rows
+                    if needle in f"{r.get('number') or ''} {r.get('description') or ''} {r.get('client_first_name') or ''} {r.get('client_last_name') or ''}".lower()
+                ]
+            total = len(rows)
+            clean_size = max(1, min(200, page_size))
+            if page >= 1:
+                off = (page - 1) * clean_size
+                rows = rows[off:off + clean_size]
             currency = currency_for(conn)
             summary = invoicing.money_summary(conn, today) if user["role"] in MANAGEMENT else None
-        return {"invoices": rows, "currency": currency, "payments_enabled": settings.payments_enabled, "summary": summary}
+        return {
+            "invoices": rows,
+            "total": total,
+            "page": max(1, page) if page >= 1 else 1,
+            "page_size": clean_size if page >= 1 else max(total, 1),
+            "currency": currency,
+            "payments_enabled": settings.payments_enabled,
+            "summary": summary,
+        }
 
     @app.get("/api/invoices/{invoice_id}")
     def get_invoice(invoice_id: int, user: dict = Depends(session_user)):
@@ -1822,7 +1897,7 @@ def create_app():
         return http_call(run)
 
     @app.post("/api/invoices")
-    def create_invoice(payload: InvoiceIn, user: dict = Depends(management)):
+    def create_invoice(payload: InvoiceIn, request: Request, user: dict = Depends(management)):
         lines = [line.model_dump() for line in payload.lines]
         if not lines:
             if not payload.description or not payload.amount_cents:
@@ -1831,14 +1906,23 @@ def create_app():
 
         def run():
             with database.session() as conn:
-                created = invoicing.create_invoice(
-                    conn, family_id=payload.family_id, lines=lines, notes=payload.notes, kind="invoice",
-                    booking_id=payload.booking_id, actor_id=user["id"], cfg=tax_cfg(conn),
-                    due_date=payload.due_date,
+                return idempotency_service.run_mutating(
+                    conn,
+                    request=request,
+                    actor_id=user["id"],
+                    payload=payload.model_dump(),
+                    fn=lambda: _do_create_invoice(conn, payload, lines, user["id"]),
                 )
-                audit(conn, user["id"], "draft_invoice", "invoice", created["id"])
-                return created
         return http_call(run)
+
+    def _do_create_invoice(conn, payload: InvoiceIn, lines: list[dict], actor_id: int) -> dict:
+        created = invoicing.create_invoice(
+            conn, family_id=payload.family_id, lines=lines, notes=payload.notes, kind="invoice",
+            booking_id=payload.booking_id, actor_id=actor_id, cfg=tax_cfg(conn),
+            due_date=payload.due_date,
+        )
+        audit(conn, actor_id, "draft_invoice", "invoice", created["id"])
+        return created
 
     @app.post("/api/invoices/{invoice_id}/approve")
     def approve_invoice(invoice_id: int, user: dict = Depends(management)):
@@ -1885,19 +1969,37 @@ def create_app():
                 return result
         return http_call(run)
 
-    @app.post("/api/invoices/{invoice_id}/payments")
-    def add_payment(invoice_id: int, payload: PaymentIn, user: dict = Depends(management)):
+    @app.post("/api/invoices/{invoice_id}/duplicate", status_code=201)
+    def duplicate_invoice(invoice_id: int, user: dict = Depends(management)):
         def run():
             with database.session() as conn:
-                result = invoicing.record_payment(
-                    conn, invoice_id, amount_cents=payload.amount_cents, method=payload.method, kind=payload.kind,
-                    reference=payload.reference, received_on=payload.received_on, actor_id=user["id"],
-                    cfg=tax_cfg(conn), today=business_today(conn),
+                created = invoicing.duplicate_invoice(conn, invoice_id, actor_id=user["id"], cfg=tax_cfg(conn))
+                audit(conn, user["id"], "duplicate_invoice", "invoice", created["id"], f"from#{invoice_id}")
+                return created
+        return http_call(run)
+
+    @app.post("/api/invoices/{invoice_id}/payments")
+    def add_payment(invoice_id: int, payload: PaymentIn, request: Request, user: dict = Depends(management)):
+        def _exec(conn):
+            result = invoicing.record_payment(
+                conn, invoice_id, amount_cents=payload.amount_cents, method=payload.method, kind=payload.kind,
+                reference=payload.reference, received_on=payload.received_on, actor_id=user["id"],
+                cfg=tax_cfg(conn), today=business_today(conn),
+            )
+            audit(conn, user["id"], "record_payment", "invoice", invoice_id, f"{payload.kind} {payload.method} {payload.amount_cents}")
+            if payload.kind == "payment":
+                receipt_email(conn, invoice_id, result)
+            return result
+
+        def run():
+            with database.session() as conn:
+                return idempotency_service.run_mutating(
+                    conn,
+                    request=request,
+                    actor_id=user["id"],
+                    payload={"invoice_id": invoice_id, **payload.model_dump()},
+                    fn=lambda: _exec(conn),
                 )
-                audit(conn, user["id"], "record_payment", "invoice", invoice_id, f"{payload.kind} {payload.method} {payload.amount_cents}")
-                if payload.kind == "payment":
-                    receipt_email(conn, invoice_id, result)
-                return result
         return http_call(run)
 
     @app.post("/api/payments/{payment_id}/void")
@@ -1910,14 +2012,28 @@ def create_app():
         return http_call(run)
 
     @app.get("/api/payments")
-    def list_payments(user: dict = Depends(management)):
+    def list_payments(kind: str = "", q: str = "", page: int = 0, page_size: int = 50, user: dict = Depends(management)):
         with database.session() as conn:
             rows = conn.execute(
                 """SELECT p.*, i.number AS invoice_number, u.first_name, u.last_name FROM payments p
                    LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN users u ON u.id=p.family_id
-                   ORDER BY p.id DESC LIMIT 300"""
+                   ORDER BY p.id DESC LIMIT 500"""
             ).fetchall()
-        return {"payments": rows}
+        items = [dict(r) for r in rows]
+        if kind.strip():
+            items = [r for r in items if (r.get("kind") or "").lower() == kind.strip().lower()]
+        if q.strip():
+            needle = q.strip().lower()
+            items = [
+                r for r in items
+                if needle in f"{r.get('receipt_number') or ''} {r.get('invoice_number') or ''} {r.get('reference') or ''} {r.get('first_name') or ''} {r.get('last_name') or ''}".lower()
+            ]
+        total = len(items)
+        clean_size = max(1, min(200, page_size))
+        if page >= 1:
+            off = (page - 1) * clean_size
+            items = items[off:off + clean_size]
+        return {"payments": items, "total": total, "page": max(1, page) if page >= 1 else 1, "page_size": clean_size if page >= 1 else max(total, 1)}
 
     def _doc_brand(conn, layout: str = "") -> dict:
         kit = dict(brand(conn))
@@ -1998,22 +2114,31 @@ def create_app():
         return http_call(run)
 
     @app.post("/api/refunds")
-    def create_refund(payload: RefundIn, user: dict = Depends(management)):
+    def create_refund(payload: RefundIn, request: Request, user: dict = Depends(management)):
+        def _exec(conn):
+            result = refund_service.create(
+                conn, actor_id=user["id"], invoice_id=payload.invoice_id, kind=payload.kind, reason=payload.reason,
+                method=payload.method, amount_cents=payload.amount_cents,
+                lines=[line.model_dump() for line in payload.lines] or None, notes=payload.notes,
+                items_returned=payload.items_returned, item_condition=payload.item_condition, restock=payload.restock,
+                pack_id=payload.pack_id, pack_sessions=payload.pack_sessions, issue=payload.issue,
+                cfg=tax_cfg(conn), today=business_today(conn),
+            )
+            audit(conn, user["id"], "create_refund", "refund", result["id"],
+                  f"{payload.kind} {payload.method} {result.get('amount_cents', '')} {result.get('number', '')}".strip())
+            if result["status"] == "refunded":
+                result.update(refund_followups(conn, user, result["id"]))
+            return result
+
         def run():
             with database.session() as conn:
-                result = refund_service.create(
-                    conn, actor_id=user["id"], invoice_id=payload.invoice_id, kind=payload.kind, reason=payload.reason,
-                    method=payload.method, amount_cents=payload.amount_cents,
-                    lines=[line.model_dump() for line in payload.lines] or None, notes=payload.notes,
-                    items_returned=payload.items_returned, item_condition=payload.item_condition, restock=payload.restock,
-                    pack_id=payload.pack_id, pack_sessions=payload.pack_sessions, issue=payload.issue,
-                    cfg=tax_cfg(conn), today=business_today(conn),
+                return idempotency_service.run_mutating(
+                    conn,
+                    request=request,
+                    actor_id=user["id"],
+                    payload=payload.model_dump(),
+                    fn=lambda: _exec(conn),
                 )
-                audit(conn, user["id"], "create_refund", "refund", result["id"],
-                      f"{payload.kind} {payload.method} {result.get('amount_cents', '')} {result.get('number', '')}".strip())
-                if result["status"] == "refunded":
-                    result.update(refund_followups(conn, user, result["id"]))
-                return result
         return http_call(run)
 
     @app.post("/api/refunds/request")
@@ -2158,8 +2283,46 @@ def create_app():
         if user["role"] != "owner":
             raise HTTPException(403, t("error.ownerOnly"))
         rows = backup_service.list_backups(settings)
-        return {"latest": rows[0] if rows else None, "count": len(rows), "keep": backup_service.keep_count(),
-                "backend": database.backend}
+        with database.session() as conn:
+            ver_row = conn.execute("SELECT value FROM portal_settings WHERE key='last_backup_verified_at'").fetchone()
+            ver_detail = conn.execute("SELECT value FROM portal_settings WHERE key='last_backup_verified_detail'").fetchone()
+        return {
+            "latest": rows[0] if rows else None,
+            "backups": rows[:20],
+            "count": len(rows),
+            "keep": backup_service.keep_count(),
+            "backend": database.backend,
+            "last_verified_at": ver_row["value"] if ver_row else "",
+            "last_verified_detail": json.loads(ver_detail["value"]) if ver_detail and ver_detail["value"] else None,
+        }
+
+    @app.post("/api/backups/run")
+    def backups_run(user: dict = Depends(session_user)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        try:
+            created = backup_service.run(settings)
+        except SystemExit as exc:
+            raise HTTPException(400, str(exc)) from exc
+        with database.session() as conn:
+            audit(conn, user["id"], "run_backup", "portal", None, created.name)
+        rows = backup_service.list_backups(settings)
+        return {"created": created.name, "latest": rows[0] if rows else None, "count": len(rows)}
+
+    @app.post("/api/backups/verify")
+    def backups_verify(user: dict = Depends(session_user)):
+        if user["role"] != "owner":
+            raise HTTPException(403, t("error.ownerOnly"))
+        try:
+            report = backup_service.verify(settings)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        stamp = now_iso()
+        with database.session() as conn:
+            save_setting(conn, "last_backup_verified_at", stamp)
+            save_setting(conn, "last_backup_verified_detail", json.dumps(report))
+            audit(conn, user["id"], "verify_backup", "portal", None, report["file"])
+        return {**report, "verified_at": stamp}
 
     @app.get("/api/export/database")
     def export_database(user: dict = Depends(session_user)):
@@ -2259,10 +2422,43 @@ def create_app():
         return {"pushed": pushed, "failed": failed, "errors": errors[:5]}
 
     @app.get("/api/audit")
-    def audit_feed(user: dict = Depends(management)):
+    def audit_feed(
+        page: int = 1,
+        page_size: int = 50,
+        action: str = "",
+        entity_type: str = "",
+        q: str = "",
+        user: dict = Depends(management),
+    ):
+        clean_page = max(1, page)
+        clean_size = max(1, min(200, page_size))
+        clauses = ["1=1"]
+        params: list = []
+        if action.strip():
+            clauses.append("LOWER(a.action)=LOWER(?)")
+            params.append(action.strip())
+        if entity_type.strip():
+            clauses.append("LOWER(a.entity_type)=LOWER(?)")
+            params.append(entity_type.strip())
+        if q.strip():
+            like = f"%{q.strip().lower()}%"
+            clauses.append("(LOWER(a.action) LIKE ? OR LOWER(a.entity_type) LIKE ? OR LOWER(COALESCE(a.entity_id,'')) LIKE ? OR LOWER(a.detail) LIKE ?)")
+            params.extend([like, like, like, like])
+        where = " AND ".join(clauses)
+        offset = (clean_page - 1) * clean_size
         with database.session() as conn:
-            rows = conn.execute("SELECT id,user_id,action,entity_type,entity_id,detail,created_at FROM audit_log ORDER BY id DESC LIMIT 100").fetchall()
-        return {"events": rows}
+            total = int(conn.execute(f"SELECT COUNT(*) AS n FROM audit_log a WHERE {where}", tuple(params)).fetchone()["n"] or 0)
+            rows = conn.execute(
+                f"""SELECT a.id, a.user_id, a.action, a.entity_type, a.entity_id, a.detail, a.created_at,
+                           TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) AS actor_name,
+                           u.email AS actor_email, u.role AS actor_role
+                    FROM audit_log a
+                    LEFT JOIN users u ON u.id = a.user_id
+                    WHERE {where}
+                    ORDER BY a.id DESC LIMIT ? OFFSET ?""",
+                tuple([*params, clean_size, offset]),
+            ).fetchall()
+        return {"events": [dict(r) for r in rows], "total": total, "page": clean_page, "page_size": clean_size}
 
     def _device_label(ua: str) -> str:
         low = (ua or "").lower()
@@ -2966,15 +3162,32 @@ def create_app():
         return queued
 
     def background_tick() -> dict:
-        with database.session() as conn:
-            chased = queue_overdue(conn)
-            extra = {}
-            for hook in getattr(app.state, "tick_hooks", []):
-                extra.update(hook(conn) or {})
-            summary = deliver_due(conn)
-        summary["chased"] = chased
-        summary.update(extra)
-        return summary
+        try:
+            with database.session() as conn:
+                chased = queue_overdue(conn)
+                extra = {}
+                for hook in getattr(app.state, "tick_hooks", []):
+                    extra.update(hook(conn) or {})
+                summary = deliver_due(conn)
+            summary["chased"] = chased
+            summary.update(extra)
+            prev_runs = int(app.state.worker_health.get("runs") or 0)
+            app.state.worker_health = {
+                "last_run_at": now_iso(),
+                "last_status": "ok",
+                "last_error": "",
+                "runs": prev_runs + 1,
+            }
+            return summary
+        except Exception as exc:
+            prev_runs = int(app.state.worker_health.get("runs") or 0)
+            app.state.worker_health = {
+                "last_run_at": now_iso(),
+                "last_status": "error",
+                "last_error": type(exc).__name__,
+                "runs": prev_runs + 1,
+            }
+            raise
 
     app.state.background_tick = background_tick
 

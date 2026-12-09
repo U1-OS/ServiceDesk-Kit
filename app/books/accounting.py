@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import calendar
+import json
 from datetime import date, timedelta
 from html import escape
 
@@ -107,9 +108,13 @@ def create_bill(conn, payload: dict, actor_id: int) -> dict:
     except ValueError as exc:
         raise PortalError(400, "Invalid bill date.") from exc
     enforce_lock_date(conn, issue_d)
+    ap_status = payload.get("approval_status") or "approved"
+    if ap_status not in ("draft", "pending_approval", "approved"):
+        ap_status = "approved"
     bid = conn.execute(
         "INSERT INTO supplier_bills(supplier_name, bill_number, account_code, issue_date, due_date, "
-        "amount_cents, tax_cents, status, note, created_by, created_at) VALUES(?,?,?,?,?,?,?,'unpaid',?,?,?)",
+        "amount_cents, tax_cents, status, note, approval_status, approved_by, approved_at, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,?,'unpaid',?,?,?,?,?,?)",
         (
             supplier,
             (payload.get("bill_number") or "").strip()[:60],
@@ -119,12 +124,29 @@ def create_bill(conn, payload: dict, actor_id: int) -> dict:
             amt,
             max(0, int(payload.get("tax_cents") or 0)),
             (payload.get("note") or "").strip()[:400],
+            ap_status,
+            actor_id if ap_status == "approved" else None,
+            now_iso() if ap_status == "approved" else "",
             actor_id,
             now_iso(),
         ),
     ).lastrowid
-    audit(conn, actor_id, "bill_create", "supplier_bill", bid, f"{supplier} {amt}c")
+    audit(conn, actor_id, "bill_create", "supplier_bill", bid, f"{supplier} {amt}c ({ap_status})")
     return dict(conn.execute("SELECT * FROM supplier_bills WHERE id=?", (bid,)).fetchone())
+
+
+def approve_bill(conn, bill_id: int, actor_id: int) -> dict:
+    bill = conn.execute("SELECT * FROM supplier_bills WHERE id=?", (bill_id,)).fetchone()
+    if not bill:
+        raise PortalError(404, "Bill not found.")
+    if bill["status"] == "void":
+        raise PortalError(409, "Cannot approve a void bill.")
+    conn.execute(
+        "UPDATE supplier_bills SET approval_status='approved', approved_by=?, approved_at=? WHERE id=?",
+        (actor_id, now_iso(), bill_id),
+    )
+    audit(conn, actor_id, "bill_approve", "supplier_bill", bill_id)
+    return dict(conn.execute("SELECT * FROM supplier_bills WHERE id=?", (bill_id,)).fetchone())
 
 
 def pay_bill(conn, bill_id: int, *, method: str = "bank", reference: str = "", actor_id: int) -> dict:
@@ -133,6 +155,8 @@ def pay_bill(conn, bill_id: int, *, method: str = "bank", reference: str = "", a
         raise PortalError(404, "Bill not found.")
     if bill["status"] != "unpaid":
         raise PortalError(409, "Bill is already settled or void.")
+    if (bill.get("approval_status") or "approved") != "approved":
+        raise PortalError(409, "Approve this supplier bill before paying it.")
     today_s = date.today().isoformat()
     payout = treasury.record_payout(
         conn,
@@ -456,6 +480,149 @@ def create_journal(conn, payload: dict, actor_id: int) -> dict:
         )
     audit(conn, actor_id, "journal_post", "journal_entry", eid, f"{tot_dr}c {memo[:60]}")
     return next(j for j in list_journals(conn) if j["id"] == eid)
+
+
+def reverse_journal(conn, journal_id: int, *, reverse_date: str = "", reason: str = "", actor_id: int) -> dict:
+    orig = conn.execute("SELECT * FROM journal_entries WHERE id=?", (journal_id,)).fetchone()
+    if not orig:
+        raise PortalError(404, "Journal entry not found.")
+    if orig.get("reversed_by_entry_id"):
+        raise PortalError(409, f"Journal #{journal_id} has already been reversed by Journal #{orig['reversed_by_entry_id']}.")
+    rev_d = (reverse_date or date.today().isoformat()).strip()
+    enforce_lock_date(conn, rev_d)
+    orig_lines = conn.execute("SELECT * FROM journal_lines WHERE entry_id=? ORDER BY id", (journal_id,)).fetchall()
+    if len(orig_lines) < 2:
+        raise PortalError(400, "Original journal has insufficient lines to reverse.")
+    memo = f"Reversal of #{journal_id}: {orig['memo']}" + (f" ({reason.strip()})" if reason.strip() else "")
+    mirrored = [
+        {
+            "account_code": l["account_code"],
+            "debit_cents": int(l["credit_cents"] or 0),
+            "credit_cents": int(l["debit_cents"] or 0),
+            "description": f"Reverse line: {l['description'] or orig['memo']}"[:160],
+        }
+        for l in orig_lines
+    ]
+    rev_entry = create_journal(
+        conn,
+        {"entry_date": rev_d, "reference": f"REV-{orig.get('reference') or journal_id}"[:60], "memo": memo[:240], "lines": mirrored},
+        actor_id,
+    )
+    conn.execute("UPDATE journal_entries SET reverses_entry_id=? WHERE id=?", (journal_id, rev_entry["id"]))
+    conn.execute("UPDATE journal_entries SET reversed_by_entry_id=? WHERE id=?", (rev_entry["id"], journal_id))
+    audit(conn, actor_id, "journal_reverse", "journal_entry", rev_entry["id"], f"reverses=#{journal_id}")
+    return next(j for j in list_journals(conn) if j["id"] == rev_entry["id"])
+
+
+def get_opening_balances(conn) -> dict:
+    ensure_default_coa(conn)
+    batches = [dict(r) for r in conn.execute("SELECT * FROM opening_balance_batches ORDER BY id DESC LIMIT 10").fetchall()]
+    for b in batches:
+        try:
+            b["lines"] = json.loads(b.get("lines_json") or "[]")
+        except ValueError:
+            b["lines"] = []
+    return {"batches": batches, "latest": batches[0] if batches else None}
+
+
+def post_opening_balances(conn, *, as_of_date: str, lines: list[dict], actor_id: int) -> dict:
+    ensure_default_coa(conn)
+    try:
+        date.fromisoformat(as_of_date)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid opening balance date.") from exc
+    enforce_lock_date(conn, as_of_date)
+    journal = create_journal(
+        conn,
+        {
+            "entry_date": as_of_date,
+            "reference": f"OB-{as_of_date}",
+            "memo": f"Opening balances as of {as_of_date}",
+            "lines": lines,
+        },
+        actor_id,
+    )
+    bid = conn.execute(
+        "INSERT INTO opening_balance_batches(as_of_date, journal_id, lines_json, created_by, created_at) VALUES(?,?,?,?,?)",
+        (as_of_date, journal["id"], json.dumps(lines), actor_id, now_iso()),
+    ).lastrowid
+    # Sync bank opening balance if account 1000 appears in the opening entry
+    bank_net = sum(int(l.get("debit_cents") or 0) - int(l.get("credit_cents") or 0) for l in lines if str(l.get("account_code")) == "1000")
+    if bank_net != 0:
+        acct = treasury.get_bank_account(conn)
+        if acct:
+            conn.execute("UPDATE owner_bank_accounts SET opening_balance_cents=?, updated_by=?, updated_at=? WHERE id=?",
+                         (bank_net, actor_id, now_iso(), acct["id"]))
+    audit(conn, actor_id, "opening_balances_post", "opening_balance_batch", bid, f"{as_of_date} journal#{journal['id']}")
+    return {"id": bid, "as_of_date": as_of_date, "journal": journal}
+
+
+def list_recurring_bills(conn) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT * FROM recurring_bills ORDER BY active DESC, next_run_date ASC, id DESC").fetchall()]
+
+
+def create_recurring_bill(conn, payload: dict, actor_id: int) -> dict:
+    supplier = (payload.get("supplier_name") or "").strip()[:120]
+    amt = int(payload.get("amount_cents") or 0)
+    cadence = payload.get("cadence") or "monthly"
+    next_d = (payload.get("next_run_date") or date.today().isoformat()).strip()
+    if not supplier or amt <= 0 or cadence not in ("weekly", "fortnightly", "monthly", "quarterly"):
+        raise PortalError(400, "Invalid recurring bill details.")
+    try:
+        date.fromisoformat(next_d)
+    except ValueError as exc:
+        raise PortalError(400, "Invalid next run date.") from exc
+    rid = conn.execute(
+        "INSERT INTO recurring_bills(supplier_name, account_code, amount_cents, tax_cents, cadence, next_run_date, note, active, created_by, created_at) "
+        "VALUES(?,?,?,?,?,?,?,1,?,?)",
+        (
+            supplier,
+            (payload.get("account_code") or "6900").strip()[:16],
+            amt,
+            max(0, int(payload.get("tax_cents") or 0)),
+            cadence,
+            next_d,
+            (payload.get("note") or "").strip()[:400],
+            actor_id,
+            now_iso(),
+        ),
+    ).lastrowid
+    audit(conn, actor_id, "recurring_bill_create", "recurring_bill", rid, f"{supplier} {amt}c")
+    return dict(conn.execute("SELECT * FROM recurring_bills WHERE id=?", (rid,)).fetchone())
+
+
+def toggle_recurring_bill(conn, rec_id: int, active: bool, actor_id: int) -> dict:
+    if not conn.execute("SELECT 1 FROM recurring_bills WHERE id=?", (rec_id,)).fetchone():
+        raise PortalError(404, "Recurring bill schedule not found.")
+    conn.execute("UPDATE recurring_bills SET active=? WHERE id=?", (1 if active else 0, rec_id))
+    audit(conn, actor_id, "recurring_bill_toggle", "recurring_bill", rec_id, f"active={active}")
+    return dict(conn.execute("SELECT * FROM recurring_bills WHERE id=?", (rec_id,)).fetchone())
+
+
+def run_due_recurring_bills(conn, *, today_d: date, actor_id: int) -> dict:
+    today_s = today_d.isoformat()
+    due = conn.execute("SELECT * FROM recurring_bills WHERE active=1 AND next_run_date <= ? ORDER BY next_run_date ASC", (today_s,)).fetchall()
+    bill_ids = []
+    for r in due:
+        created = create_bill(
+            conn,
+            {
+                "supplier_name": r["supplier_name"],
+                "bill_number": f"RB-{r['id']}-{today_s.replace('-', '')[2:]}",
+                "account_code": r["account_code"],
+                "issue_date": today_s,
+                "due_date": (today_d + timedelta(days=14)).isoformat(),
+                "amount_cents": int(r["amount_cents"]),
+                "tax_cents": int(r["tax_cents"] or 0),
+                "note": r["note"] or f"Recurring bill ({r['cadence']})",
+                "approval_status": "approved",
+            },
+            actor_id,
+        )
+        next_d = _advance_date(date.fromisoformat(r["next_run_date"]), r["cadence"]).isoformat()
+        conn.execute("UPDATE recurring_bills SET next_run_date=?, last_run_at=? WHERE id=?", (next_d, now_iso(), r["id"]))
+        bill_ids.append(created["id"])
+    return {"generated": len(bill_ids), "bill_ids": bill_ids}
 
 
 # ---------- Inventory & Stock Tracking (MYOB / Xero / Square Retail) ----------

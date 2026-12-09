@@ -10,6 +10,7 @@ the key somewhere safe and separate (a password manager), never next to the back
 from __future__ import annotations
 
 import gzip
+import hashlib
 import os
 import shutil
 import sqlite3
@@ -116,6 +117,55 @@ def restore(settings, file: Path) -> None:
     finally:
         staged.unlink(missing_ok=True)
     print(f"Restored {file.name}. Start the portal again.")
+
+
+def verify(settings, file: Path | None = None) -> dict:
+    """Verify the latest (or named) compressed backup archive without touching the live database."""
+    target = file
+    if target is None:
+        listed = list_backups(settings)
+        if not listed:
+            raise ValueError("No backup archives exist yet. Create a backup first.")
+        target = backup_dir(settings) / listed[0]["name"]
+    if not target.is_file():
+        raise ValueError("Backup archive not found.")
+    raw_bytes = target.read_bytes()
+    sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    if target.name.endswith(".sql.gz"):
+        with gzip.open(target, "rt", encoding="utf-8", errors="replace") as gz:
+            head = gz.read(4096)
+            if not head.strip():
+                raise ValueError("PostgreSQL backup archive is empty.")
+            while gz.read(65536):
+                pass
+        return {"verified": True, "file": target.name, "bytes": len(raw_bytes), "sha256": sha256, "backend": "postgresql"}
+    if not target.name.endswith(".db.gz"):
+        raise ValueError("Unsupported backup archive extension.")
+    with tempfile.TemporaryDirectory(dir=target.parent) as work:
+        staged = Path(work) / "verify.db"
+        with staged.open("wb") as out, gzip.open(target, "rb") as src:
+            shutil.copyfileobj(src, out)
+        with staged.open("rb") as raw:
+            if raw.read(16) != b"SQLite format 3\x00":
+                raise ValueError("Backup archive does not contain a valid SQLite database header.")
+        conn = sqlite3.connect(staged.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            res = conn.execute("PRAGMA integrity_check").fetchall()
+            if res != [("ok",)]:
+                raise ValueError(f"SQLite integrity check failed: {res}")
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            required = {"users", "invoices", "payments", "journal_entries", "audit_log"}
+            missing = sorted(required - tables)
+            if missing:
+                raise ValueError(f"Missing core tables in backup: {', '.join(missing)}")
+            counts = {
+                "users": int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]),
+                "invoices": int(conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]),
+                "journals": int(conn.execute("SELECT COUNT(*) FROM journal_entries").fetchone()[0]),
+            }
+        finally:
+            conn.close()
+    return {"verified": True, "file": target.name, "bytes": len(raw_bytes), "sha256": sha256, "backend": "sqlite", "counts": counts}
 
 
 def main(argv: list[str]) -> None:

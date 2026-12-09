@@ -2,137 +2,152 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { IconSearch } from "./Icons";
 import { Modal } from "./Modal";
+import { ALL_NAV_ITEMS, RouteId } from "./nav";
 
 export function CommandPalette({
   open,
+  role,
   onClose,
   onNavigate,
   onQuickAction,
 }: {
   open: boolean;
+  role: string;
   onClose: () => void;
-  onNavigate: (tab: string, sub?: string) => void;
+  onNavigate: (route: RouteId, sub?: string) => void;
   onQuickAction: (action: "invoice" | "bill" | "expense" | "copilot") => void;
 }) {
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<any[]>([]);
+  const [searchErr, setSearchErr] = useState("");
 
   useEffect(() => {
     if (!open) {
       setQ("");
       setHits([]);
+      setSearchErr("");
       return;
     }
     const clean = q.trim();
     if (clean.length < 2) {
       setHits([]);
+      setSearchErr("");
       return;
     }
+    const ac = new AbortController();
     const id = setTimeout(() => {
-      api(`/api/accounting/search?q=${encodeURIComponent(clean)}`)
-        .then((res) => setHits(res?.results || []))
-        .catch(() => setHits([]));
+      api(`/api/accounting/search?q=${encodeURIComponent(clean)}`, { signal: ac.signal })
+        .then((res) => {
+          setHits(res?.results || []);
+          setSearchErr("");
+        })
+        .catch((err) => {
+          if (err?.name !== "AbortError") setSearchErr(err?.message || "Search failed");
+        });
     }, 180);
-    return () => clearTimeout(id);
+    return () => {
+      clearTimeout(id);
+      ac.abort();
+    };
   }, [q, open]);
 
   if (!open) return null;
 
-  const navItems: [string, string, string | undefined][] = [
-    ["Dashboard — Overview", "dashboard", undefined],
-    ["Business — Sales Invoices", "business", "invoices"],
-    ["Business — Quotes & Estimates", "business", "quotes"],
-    ["Business — Bills to Pay", "business", "bills"],
-    ["Business — Expenses", "business", "expenses"],
-    ["Business — Purchase Orders", "business", "pos"],
-    ["Business — Inventory & Stock", "business", "inventory"],
-    ["Accounting — Bank Reconciliation", "accounting", "bank"],
-    ["Accounting — Owner Treasury", "accounting", "treasury"],
-    ["Accounting — Reports & GST/BAS", "accounting", "reports"],
-    ["Accounting — Chart of Accounts & Journals", "accounting", "coa"],
-    ["Accounting — Fixed Assets & Depreciation", "accounting", "assets"],
-    ["Accounting — Lock Dates & Year-End", "accounting", "controls"],
-    ["Accounting — Smart Automations", "accounting", "automations"],
-    ["Payroll — Employees, Clock & Payslips", "payroll", "employees"],
-    ["Contacts — Clients & Loyalty", "contacts", "clients"],
-    ["Contacts — Bookings & Schedule", "contacts", "bookings"],
-    ["Settings — Country Presets, Brand & Security", "settings", "universal"],
-  ];
-
   const clean = q.trim().toLowerCase();
-  const filteredNav = navItems.filter(([label]) => !clean || label.toLowerCase().includes(clean)).slice(0, 8);
+  const visibleRoutes = ALL_NAV_ITEMS.filter((item) => item.roles.includes(role as any));
+  const filteredNav = visibleRoutes
+    .filter((item) => !clean || `${item.section} ${item.label} ${item.keywords || ""}`.toLowerCase().includes(clean))
+    .slice(0, 9);
+
+  function mapHitRoute(hit: any): RouteId {
+    if (hit.type === "bill") return "bills";
+    if (hit.type === "quote") return "quotes";
+    if (hit.type === "account") return "tax_summary";
+    if (hit.type === "client") return "contacts";
+    return "invoices";
+  }
 
   return (
-    <Modal title="Quick Jump & Ledger Search (⌘K)" onClose={onClose} wide>
-      <div className="x-modal-body">
+    <Modal title="Command Search & Quick Jump (⌘K)" onClose={onClose} wide>
+      <div className="sd-modal-body">
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
           <IconSearch size={16} />
           <input
             autoFocus
-            className="x-input"
-            placeholder="Search invoices, bills, clients, accounts, or jump to a page..."
+            className="sd-input"
+            aria-label="Search ledger records or workspace pages"
+            placeholder="Search invoices, bills, clients, accounts, or jump to any view..."
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
         </div>
 
         {!clean && (
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>
-            <button type="button" className="x-chip" onClick={() => { onClose(); onQuickAction("invoice"); }}>
+          <div className="sd-chip-row" style={{ marginBottom: 14 }}>
+            <button type="button" className="sd-chip" onClick={() => { onClose(); onQuickAction("invoice"); }}>
               + New Invoice
             </button>
-            <button type="button" className="x-chip" onClick={() => { onClose(); onQuickAction("bill"); }}>
+            <button type="button" className="sd-chip" onClick={() => { onClose(); onQuickAction("bill"); }}>
               + New Bill
             </button>
-            <button type="button" className="x-chip" onClick={() => { onClose(); onQuickAction("expense"); }}>
+            <button type="button" className="sd-chip" onClick={() => { onClose(); onQuickAction("expense"); }}>
               + Record Expense
             </button>
-            <button type="button" className="x-chip" onClick={() => { onClose(); onQuickAction("copilot"); }}>
-              Ask AI Assistant
+            <button type="button" className="sd-chip" onClick={() => { onClose(); onQuickAction("copilot"); }}>
+              Ask AI Copilot
             </button>
+          </div>
+        )}
+
+        {searchErr && (
+          <div className="sd-alert error" style={{ marginBottom: 12 }}>
+            <span>{searchErr}</span>
           </div>
         )}
 
         {hits.length > 0 && (
           <div style={{ marginBottom: 14 }}>
-            <div className="x-label" style={{ marginBottom: 6 }}>Live Ledger Matches</div>
-            {hits.slice(0, 6).map((h, i) => (
-              <button
-                key={i}
-                type="button"
-                className="x-q-row"
-                onClick={() => {
-                  onClose();
-                  if (h.kind === "invoice" || h.kind === "bill") onNavigate("business", h.kind === "bill" ? "bills" : "invoices");
-                  else if (h.kind === "client") onNavigate("contacts", "clients");
-                  else onNavigate("accounting", "coa");
-                }}
-              >
-                <div>
-                  <strong style={{ display: "block", fontSize: 13 }}>{h.title || h.label}</strong>
-                  <span className="x-label">{h.subtitle || h.kind}</span>
-                </div>
-                <span className="x-pill blue">{h.kind}</span>
-              </button>
-            ))}
+            <div className="sd-label" style={{ marginBottom: 6 }}>Live Ledger Matches</div>
+            <div style={{ display: "grid", gap: 4 }}>
+              {hits.slice(0, 6).map((h, i) => (
+                <button
+                  key={`${h.type}-${h.id}-${i}`}
+                  type="button"
+                  className="sd-btn ghost"
+                  style={{ width: "100%", justifyContent: "space-between" }}
+                  onClick={() => {
+                    onNavigate(mapHitRoute(h));
+                    onClose();
+                  }}
+                >
+                  <span>
+                    <strong style={{ textTransform: "capitalize" }}>{h.type}:</strong> {h.label}
+                  </span>
+                  <span style={{ color: "var(--muted)", fontSize: 12 }}>{h.sub || ""}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
-        <div className="x-label" style={{ marginBottom: 6 }}>Pages &amp; Workflows</div>
-        {filteredNav.map(([label, tab, sub]) => (
-          <button
-            key={label}
-            type="button"
-            className="x-q-row"
-            onClick={() => {
-              onClose();
-              onNavigate(tab, sub);
-            }}
-          >
-            <strong style={{ fontSize: 13 }}>{label}</strong>
-            <span className="x-label">Open →</span>
-          </button>
-        ))}
+        <div className="sd-label" style={{ marginBottom: 6 }}>Workspace Navigation</div>
+        <div style={{ display: "grid", gap: 4 }}>
+          {filteredNav.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="sd-btn ghost"
+              style={{ width: "100%", justifyContent: "space-between" }}
+              onClick={() => {
+                onNavigate(item.id);
+                onClose();
+              }}
+            >
+              <span>{item.section} / <strong>{item.label}</strong></span>
+              <span style={{ fontSize: 12, color: "var(--muted)" }}>Open</span>
+            </button>
+          ))}
+        </div>
       </div>
     </Modal>
   );
