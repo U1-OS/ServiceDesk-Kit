@@ -1346,19 +1346,34 @@ def year_end_close(conn, *, close_date: str, fy_label: str, actor_id: int) -> di
         date.fromisoformat(close_date)
     except ValueError as exc:
         raise PortalError(400, "Invalid closing date.") from exc
-    prev_lock = get_lock_date(conn)
+    # Take a transaction-level write lock before checking the last completed close.
+    conn.execute("INSERT INTO portal_settings(key, value) VALUES('last_year_end_close', '') "
+                 "ON CONFLICT(key) DO NOTHING")
+    marker = conn.execute("UPDATE portal_settings SET value=value WHERE key='last_year_end_close' "
+                          "RETURNING value").fetchone()["value"]
+    if not marker:
+        # Older releases logged even zero-value closes. The date precedes the net amount.
+        history = conn.execute("SELECT detail FROM audit_log WHERE action='year_end_close' ORDER BY id DESC LIMIT 1").fetchone()
+        if history:
+            marker = history["detail"].rsplit(" net=", 1)[0].rsplit(" ", 1)[-1]
+            try:
+                date.fromisoformat(marker)
+            except ValueError as exc:
+                raise PortalError(409, "Review the previous closing date before closing another period.") from exc
+    prev_lock = max(get_lock_date(conn), marker)
     if prev_lock and close_date <= prev_lock:
-        raise PortalError(400, f"Period is already locked through {prev_lock}.")
+        raise PortalError(400, f"Period is already closed or locked through {prev_lock}.")
     rev = int(conn.execute(
         "SELECT COALESCE(SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END), 0) AS s "
         "FROM payments p JOIN invoices i ON i.id=p.invoice_id "
-        "WHERE p.voided_at IS NULL AND i.voided_at IS NULL AND p.received_on <= ?",
-        (close_date,),
+        "WHERE p.voided_at IS NULL AND i.voided_at IS NULL AND p.received_on > ? AND p.received_on <= ?",
+        (marker, close_date),
     ).fetchone()["s"] or 0)
     exp = int(conn.execute(
-        "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses WHERE spent_on <= ?",
-        (close_date,),
+        "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses WHERE voided_at IS NULL AND spent_on > ? AND spent_on <= ?",
+        (marker, close_date),
     ).fetchone()["s"] or 0)
+    conn.execute("UPDATE portal_settings SET value=? WHERE key='last_year_end_close'", (close_date,))
     net_profit = rev - exp
     jid = None
     if net_profit != 0:

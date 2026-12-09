@@ -2053,7 +2053,7 @@ async function timesheetsView() {
   const entries = data.entries || [];
   const open = data.open_entry || null;
   const s = data.summary || {};
-  const pcfg = data.payroll_settings || {pay_cycle: "fortnightly", auto_generate: true, super_rate_pct: 11.5, standard_day_hours: 8.0};
+  const pcfg = data.payroll_settings || {pay_cycle: "fortnightly", auto_generate: true, super_rate_pct: 12.0, standard_day_hours: 8.0};
   const period = data.period || {start: "", end: "", cycle: pcfg.pay_cycle};
   const payslips = data.payslips || [];
   const canViewPay = Boolean(data.can_view_pay);

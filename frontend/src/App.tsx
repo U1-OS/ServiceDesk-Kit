@@ -479,16 +479,19 @@ export function App() {
           <form onSubmit={submitInvoice}>
             <div className="sd-modal-body">
               <div className="sd-field">
-                <label>Client</label>
-                <select className="sd-select" value={invClientId} onChange={(e) => setInvClientId(e.target.value)} required>
+                <label htmlFor="modal-inv-client">Client</label>
+                <select id="modal-inv-client" className="sd-select" value={invClientId} onChange={(e) => setInvClientId(e.target.value)} required>
                   <option value="">Select a client...</option>
                   {clients.map((c) => <option key={c.id} value={c.id}>{c.first_name} {c.last_name}</option>)}
                 </select>
               </div>
-              <div className="sd-field"><label>Line Description</label><input className="sd-input" required value={invDesc} onChange={(e) => setInvDesc(e.target.value)} placeholder="Consulting or service engagement" /></div>
+              <div className="sd-field">
+                <label htmlFor="modal-inv-desc">Line Description</label>
+                <input id="modal-inv-desc" className="sd-input" required value={invDesc} onChange={(e) => setInvDesc(e.target.value)} placeholder="Consulting or service engagement" />
+              </div>
               <div className="sd-form-grid">
-                <div className="sd-field"><label>Amount</label><input className="sd-input num" type="number" step="0.01" min="0.01" required value={invAmt} onChange={(e) => setInvAmt(e.target.value)} /></div>
-                <div className="sd-field"><label>Due Date</label><input className="sd-input" type="date" required value={invDue} onChange={(e) => setInvDue(e.target.value)} /></div>
+                <div className="sd-field"><label htmlFor="modal-inv-amt">Amount</label><input id="modal-inv-amt" className="sd-input num" type="number" step="0.01" min="0.01" required value={invAmt} onChange={(e) => setInvAmt(e.target.value)} /></div>
+                <div className="sd-field"><label htmlFor="modal-inv-due">Due Date</label><input id="modal-inv-due" className="sd-input" type="date" required value={invDue} onChange={(e) => setInvDue(e.target.value)} /></div>
               </div>
             </div>
             <div className="sd-modal-foot">
@@ -504,12 +507,12 @@ export function App() {
           <form onSubmit={submitBill}>
             <div className="sd-modal-body">
               <div className="sd-form-grid">
-                <div className="sd-field"><label>Supplier Name</label><input className="sd-input" required value={billSup} onChange={(e) => setBillSup(e.target.value)} /></div>
-                <div className="sd-field"><label>Bill / Reference #</label><input className="sd-input mono" value={billNum} onChange={(e) => setBillNum(e.target.value)} /></div>
+                <div className="sd-field"><label htmlFor="modal-bill-sup">Supplier Name</label><input id="modal-bill-sup" className="sd-input" required value={billSup} onChange={(e) => setBillSup(e.target.value)} /></div>
+                <div className="sd-field"><label htmlFor="modal-bill-num">Bill / Reference #</label><input id="modal-bill-num" className="sd-input mono" value={billNum} onChange={(e) => setBillNum(e.target.value)} /></div>
               </div>
               <div className="sd-form-grid">
-                <div className="sd-field"><label>Amount</label><input className="sd-input num" type="number" step="0.01" min="0.01" required value={billAmt} onChange={(e) => setBillAmt(e.target.value)} /></div>
-                <div className="sd-field"><label>Due Date</label><input className="sd-input" type="date" required value={billDue} onChange={(e) => setBillDue(e.target.value)} /></div>
+                <div className="sd-field"><label htmlFor="modal-bill-amt">Amount</label><input id="modal-bill-amt" className="sd-input num" type="number" step="0.01" min="0.01" required value={billAmt} onChange={(e) => setBillAmt(e.target.value)} /></div>
+                <div className="sd-field"><label htmlFor="modal-bill-due">Due Date</label><input id="modal-bill-due" className="sd-input" type="date" required value={billDue} onChange={(e) => setBillDue(e.target.value)} /></div>
               </div>
             </div>
             <div className="sd-modal-foot">
@@ -525,17 +528,17 @@ export function App() {
           <form onSubmit={submitExpense}>
             <div className="sd-modal-body">
               <div className="sd-form-grid">
-                <div className="sd-field"><label>Supplier / Merchant</label><input className="sd-input" required value={expSup} onChange={(e) => setExpSup(e.target.value)} /></div>
+                <div className="sd-field"><label htmlFor="modal-exp-sup">Supplier / Merchant</label><input id="modal-exp-sup" className="sd-input" required value={expSup} onChange={(e) => setExpSup(e.target.value)} /></div>
                 <div className="sd-field">
-                  <label>Category</label>
-                  <select className="sd-select" value={expCat} onChange={(e) => setExpCat(e.target.value)}>
+                  <label htmlFor="modal-exp-cat">Category</label>
+                  <select id="modal-exp-cat" className="sd-select" value={expCat} onChange={(e) => setExpCat(e.target.value)}>
                     {VALID_EXPENSE_CATEGORIES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
                   </select>
                 </div>
               </div>
               <div className="sd-form-grid">
-                <div className="sd-field"><label>Description</label><input className="sd-input" value={expDesc} onChange={(e) => setExpDesc(e.target.value)} /></div>
-                <div className="sd-field"><label>Amount (Incl. GST)</label><input className="sd-input num" type="number" step="0.01" min="0.01" required value={expAmt} onChange={(e) => setExpAmt(e.target.value)} /></div>
+                <div className="sd-field"><label htmlFor="modal-exp-desc">Description</label><input id="modal-exp-desc" className="sd-input" value={expDesc} onChange={(e) => setExpDesc(e.target.value)} /></div>
+                <div className="sd-field"><label htmlFor="modal-exp-amt">Amount (Incl. GST)</label><input id="modal-exp-amt" className="sd-input num" type="number" step="0.01" min="0.01" required value={expAmt} onChange={(e) => setExpAmt(e.target.value)} /></div>
               </div>
             </div>
             <div className="sd-modal-foot">

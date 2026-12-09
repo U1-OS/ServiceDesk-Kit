@@ -2014,14 +2014,14 @@ def register(app, *, settings, database, session_user, management, http_call, st
         payroll_accrued = int(
             conn.execute("SELECT COALESCE(SUM(gross_pay_cents), 0) AS s FROM time_entries WHERE status='closed'").fetchone()["s"] or 0
         )
-        clients_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM users WHERE role='family'").fetchone()["c"] or 0)
+        clients_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM users WHERE role='family' AND active=1").fetchone()["c"] or 0)
         bookings_cnt = int(conn.execute(
             "SELECT COUNT(*) AS c FROM bookings WHERE status='booked' AND occurrence_date >= ?",
             (today.isoformat(),),
         ).fetchone()["c"] or 0)
         cfg = universal_config.get_universal_config(conn)
         active_cfg = cfg.get("active", {})
-        tax_rate_pct = float(active_cfg.get("tax_rate_bp", 1000)) / 100.0
+        t_cfg = tax_cfg(conn)
         if clean_basis == "accrual":
             rev_all = int(conn.execute(
                 "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM invoices WHERE voided_at IS NULL AND status <> 'draft'"
@@ -2036,8 +2036,7 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.voided_at IS NULL AND i.voided_at IS NULL"
             ).fetchone()["s"] or 0)
             exp_all = int(conn.execute("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM expenses WHERE voided_at IS NULL").fetchone()["s"] or 0)
-        div = 1.0 + (tax_rate_pct / 100.0) if tax_rate_pct > 0 else 1.0
-        est_tax = int(round((rev_all - exp_all) - ((rev_all - exp_all) / div))) if tax_rate_pct > 0 else 0
+        est_tax = taxsummary.build(conn, start="0001-01-01", end=today.isoformat(), basis=clean_basis, cfg=t_cfg)["bas"]["net"]
 
         # Deterministic Financial Health Score (0-100)
         net_profit = rev_all - exp_all
@@ -2159,7 +2158,7 @@ def register(app, *, settings, database, session_user, management, http_call, st
                 "upcoming_bookings": bookings_cnt,
                 "forecast_30d_net_cents": base_30,
             },
-            "tax_name": active_cfg.get("tax_label") or "GST",
+            "tax_name": active_cfg.get("tax_label") or t_cfg.get("tax_label") or "GST",
             "currency_symbol": sym,
         }
 

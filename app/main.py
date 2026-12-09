@@ -155,7 +155,7 @@ class PayrollSettingsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     pay_cycle: str = Field(default="fortnightly", pattern=r"^(weekly|fortnightly|monthly)$")
     auto_generate: bool = True
-    super_rate_pct: float = Field(default=11.5, ge=0.0, le=30.0)
+    super_rate_pct: float = Field(default=12.0, ge=0.0, le=30.0)
     standard_day_hours: float = Field(default=8.0, ge=1.0, le=16.0)
 
 
@@ -1184,9 +1184,9 @@ def create_app():
         if cycle not in {"weekly", "fortnightly", "monthly"}:
             cycle = "fortnightly"
         try:
-            super_pct = float(kv.get("payroll_super_pct", "11.5"))
+            super_pct = float(kv.get("payroll_super_pct", "12.0"))
         except ValueError:
-            super_pct = 11.5
+            super_pct = 12.0
         try:
             day_hrs = float(kv.get("payroll_day_hours", "8.0"))
         except ValueError:
