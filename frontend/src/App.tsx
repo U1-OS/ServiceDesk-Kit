@@ -145,7 +145,12 @@ export function App() {
             api("/api/accounting/overview").catch(() => null),
             api("/api/accounting/exceptions").catch(() => null),
           ]);
-          if (ac?.clients) setClients(ac.clients);
+          if (ac?.clients) {
+            setClients(ac.clients);
+            if (ac.clients.length > 0) {
+              setInvClientId((cur) => cur || String(ac.clients[0].id));
+            }
+          }
           if (ex && typeof ex.open_count === "number") setExceptionCount(ex.open_count);
         }
       } else {
@@ -480,7 +485,7 @@ export function App() {
             <div className="sd-modal-body">
               <div className="sd-field">
                 <label htmlFor="modal-inv-client">Client</label>
-                <select id="modal-inv-client" className="sd-select" value={invClientId} onChange={(e) => setInvClientId(e.target.value)} required>
+                <select id="modal-inv-client" className="sd-select" value={invClientId || String(clients[0]?.id || "")} onChange={(e) => setInvClientId(e.target.value)} required>
                   <option value="">Select a client...</option>
                   {clients.map((c) => <option key={c.id} value={c.id}>{c.first_name} {c.last_name}</option>)}
                 </select>
